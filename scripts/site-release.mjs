@@ -64,6 +64,9 @@ const publicDocs = () => {
   }
   return [...new Set([...src.matchAll(/\['([A-Za-z0-9._-]+\.md)'/g)].map((m) => m[1]))];
 };
+// Мусор от старых ручных синхронизаций в docs/: бэкапы и текстовая копия
+// страницы просмотрщика. В новые релизы он больше не переезжает.
+const DOCS_JUNK = ['docs/*.bak-*', 'docs/view.txt'];
 const DOC_FILES = [];
 const DOC_NO_SOURCE = [];
 for (const name of publicDocs()) {
@@ -110,7 +113,7 @@ let previous = '';
 try {
   previous = ssh(`readlink -f ${REMOTE_ROOT}/current`).trim();
   if (!previous) throw new Error('current пуст');
-  ssh(`rm -rf ${NEW} && cp -a ${previous} ${NEW} && echo ok`);
+  ssh(`rm -rf ${NEW} && cp -a ${previous} ${NEW} && rm -f ${DOCS_JUNK.map((p) => `${NEW}/${p}`).join(' ')} && echo ok`);
   console.log(`→ релиз ${TAG}: копия ${path.basename(previous)}`);
 } catch (e) {
   console.error('✗ не удалось подготовить релиз:', String(e.message || e).trim());

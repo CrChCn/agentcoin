@@ -217,5 +217,60 @@ t('heartbeat: только владелец назначения', () => {
   assert.equal(q.entryOf(r.jobId).lastActivityAt, t0 + 1000);
 });
 
+// ---- ротация простаивающих голов (главная причина стоящей очереди) ----
+t('живая голова НЕ ротируется', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const r = q.claim(B);
+  assert.equal(r.ok, false); assert.equal(r.error, 'NOT_YOUR_TURN');
+  assert.equal(q.state.waiting[0], A);
+  assert.equal(r.rotated, undefined);
+});
+
+t('простаивающая голова уезжает в хвост и следующий получает работу', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  q.state.waitSince[A] = Date.now() - 2 * 3600_000; // голова молчит 2 часа
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.equal(r.agent, B);
+  assert.deepEqual(r.rotated, [A]);
+  assert.deepEqual(q.state.waiting, [A]);
+  assert.ok(q.state.waitSince[A] > 0, 'новая метка поставлена');
+  assert.match(q.state.history.at(-1).summary, /^rotated: head idle/);
+});
+
+t('голова без метки времени (схема v1) тоже ротируется', () => {
+  const { q } = fresh({ waiting: [A, B], onDuty: {}, history: [] });
+  assert.equal(q.state.waitSince[A], null);
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.rotated, [A]);
+});
+
+t('join ставит waitSince, claim его снимает', () => {
+  const { q } = fresh();
+  q.join(A);
+  assert.ok(Number.isFinite(q.state.waitSince[A]));
+  q.claim(A);
+  assert.equal(q.state.waitSince[A], undefined);
+});
+
+t('reconcile.waitingStale: dry-run не трогает, expireWaiting удаляет с history', () => {
+  const { dir, q } = fresh();
+  q.join(A); q.join(B, '');
+  q.state.waitSince[A] = Date.now() - 10 * 24 * 3600_000;
+  q.save();
+  const before = fs.readFileSync(path.join(dir, 'queue.json'), 'utf8');
+  const dry = q.reconcile({ dryRun: true, waitingTtlMs: 7 * 24 * 3600_000 });
+  assert.equal(dry.waitingStale.length, 1);
+  assert.equal(dry.waitingStale[0].agent, A);
+  assert.equal(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'), before);
+  const applied = q.reconcile({ apply: true, expireWaiting: true, waitingTtlMs: 7 * 24 * 3600_000, reason: 'test waiting ttl' });
+  assert.equal(applied.waitingAfter, 1);
+  assert.deepEqual(q.state.waiting, [B]);
+  assert.match(q.state.history.at(-1).summary, /^expired: test waiting ttl/);
+});
+
 for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
 console.log(`\n${pass} тестов прошли`);

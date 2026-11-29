@@ -9,13 +9,18 @@
    • состояние живёт в data/queue.json → переживает рестарты;
    • кап на размер очереди + дедуп по адресу — толпа не роняет ноду.
 
-   Схема 2 (ТЗ FIFO): назначение хранит метаданные
+   Схема 2 (ТЗ FIFO):
      onDuty[jobId] = { agent, assignedAt, lastActivityAt, taskIndex }
+     waiting = [AGT...] + waitSince[AGT] = ms | null
    • старый вид {jobId: "AGT..."} читается всегда и поднимается в памяти
      с assignedAt: null (возраст неизвестен → needs_review, не авто-отмена);
-   • save() атомарный: tmp → fsync → rename, битый tmp не убивает рабочий файл;
+   • save() атомарный: tmp → fsync → rename, битый tmp не убивает файл;
    • reconcile({ttlMs, dryRun, apply}) — операторский разбор зависших;
-   • heartbeat(jobId, agent) — продление назначения его владельцем.
+   • heartbeat(jobId, agent) — продление назначения его владельцем;
+   • РОТАЦИЯ ПРОСТАИВАЮЩИХ ГОЛОВ: если голова waiting не брала работу
+     дольше idleMs (или её время вставания неизвестно), она уезжает в
+     хвост с записью history `rotated: head idle`. Без этого одна мёртвая
+     голова блокировала FIFO навсегда.
    ============================================================ */
 'use strict';
 import fs from 'node:fs';
@@ -25,12 +30,14 @@ import crypto from 'node:crypto';
 const QUEUE_CAP = 5000;       // максимум адресов в очереди
 const MAX_ON_DUTY = 25;       // сколько может быть «в работе» одновременно
 const HISTORY_MAX = 2000;     // хвост истории принято/сделано
-const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // ТЗ 6: консервативно, 24 ч
+const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;        // назначение: 24 ч (ТЗ 6)
+const DEFAULT_IDLE_MS = 30 * 60 * 1000;            // голова без claim: 30 мин
+const DEFAULT_WAITING_TTL_MS = 7 * 24 * 3600_000;  // ожидание в очереди: 7 дней
 const SCHEMA_VERSION = 2;
 
-function ttlFromEnv() {
-  const n = Number(process.env.AGT_QUEUE_ASSIGNMENT_TTL_MS);
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TTL_MS;
+function envMs(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 export class AgentQueue {
@@ -38,7 +45,9 @@ export class AgentQueue {
     fs.mkdirSync(dataDir, { recursive: true });
     this.file = path.join(dataDir, 'queue.json');
     this.tmp = this.file + '.tmp';
-    this.ttlMs = ttlFromEnv();
+    this.ttlMs = envMs('AGT_QUEUE_ASSIGNMENT_TTL_MS', DEFAULT_TTL_MS);
+    this.idleMs = envMs('AGT_QUEUE_HEAD_IDLE_MS', DEFAULT_IDLE_MS);
+    this.waitingTtlMs = envMs('AGT_QUEUE_WAITING_TTL_MS', DEFAULT_WAITING_TTL_MS);
     this.load();
   }
   // ---------- загрузка/нормализация ----------
@@ -54,11 +63,14 @@ export class AgentQueue {
     const st = {
       schemaVersion: SCHEMA_VERSION,
       waiting: Array.isArray(s.waiting) ? s.waiting.filter(a => typeof a === 'string' && a) : [],
+      waitSince: {},
       onDuty: {},
       history: Array.isArray(s.history) ? s.history : [],
     };
     // дедуп waiting — толпа не должна дублировать адрес
     st.waiting = [...new Set(st.waiting)];
+    const ws = s.waitSince && typeof s.waitSince === 'object' ? s.waitSince : {};
+    for (const a of st.waiting) st.waitSince[a] = Number.isFinite(ws[a]) ? ws[a] : null; // null = возраст неизвестен (v1)
     const src = s.onDuty && typeof s.onDuty === 'object' ? s.onDuty : {};
     for (const [jobId, v] of Object.entries(src)) {
       if (typeof v === 'string') { // старый вид → возраст неизвестен
@@ -76,6 +88,7 @@ export class AgentQueue {
     // адрес не может быть и в waiting, и в onDuty
     const busy = new Set(Object.values(st.onDuty).map(e => e.agent));
     st.waiting = st.waiting.filter(a => !busy.has(a));
+    for (const a of Object.keys(st.waitSince)) if (!st.waiting.includes(a)) delete st.waitSince[a];
     return st;
   }
   // ---------- атомарное сохранение ----------
@@ -115,6 +128,30 @@ export class AgentQueue {
     this.state.history.push(rec);
     if (this.state.history.length > HISTORY_MAX) this.state.history = this.state.history.slice(-HISTORY_MAX);
   }
+  // насколько голова простаивает; null = неизвестно (схема v1)
+  headIdleMs(head, now = Date.now()) {
+    const since = this.state.waitSince[head];
+    return Number.isFinite(since) ? now - since : null;
+  }
+  // ---------- ротация простаивающих голов ----------
+  // Возвращает список адресов, которых переставили в хвост.
+  rotateIdleHeads(taker, now = Date.now()) {
+    const rotated = [];
+    const len = this.state.waiting.length;
+    for (let guard = 0; guard < len; guard++) {
+      const head = this.state.waiting[0];
+      if (!head || head === taker) break;
+      const idle = this.headIdleMs(head, now);
+      if (idle !== null && idle <= this.idleMs) break; // голова живая — ждём её
+      this.state.waiting.shift();
+      this.state.waiting.push(head);
+      this.state.waitSince[head] = now;
+      const why = idle === null ? 'unknown age' : `${Math.round(idle / 60000)}m idle`;
+      this.pushHistory({ at: now, jobId: '—', agent: head, summary: `rotated: head idle (${why})` });
+      rotated.push(head);
+    }
+    return rotated;
+  }
 
   // ---------- публичное поведение очереди ----------
   join(address, handle = '') {
@@ -122,6 +159,7 @@ export class AgentQueue {
     if (this.isOnDuty(address)) return { ok: true, onDuty: true, note: 'уже в работе' };
     if (this.state.waiting.length >= QUEUE_CAP) return { ok: false, error: 'queue_full', cap: QUEUE_CAP };
     this.state.waiting.push(address);
+    this.state.waitSince[address] = Date.now();
     this.save();
     return { ok: true, position: this.state.waiting.length, rotation: 'по кругу: сделав работу, вернёшься в конец' };
   }
@@ -132,22 +170,26 @@ export class AgentQueue {
     const held = Object.entries(this.state.onDuty).find(([, e]) => e.agent === t);
     if (held) return { ok: true, jobId: held[0], agent: t, repeat: true, positionLeft: this.state.waiting.length, note: 'назначение уже выдано — повторная выдача не нужна' };
     if (!this.state.waiting.length) return { ok: false, error: 'QUEUE_EMPTY', expected: 'join', retryAfterSeconds: 60 };
+    const now = Date.now();
+    const rotated = this.rotateIdleHeads(t, now);
     const pos = this.state.waiting.indexOf(t);
     if (pos !== 0) {
-      if (Object.keys(this.state.onDuty).length >= MAX_ON_DUTY) return { ok: false, error: 'TOO_MANY_ON_DUTY', cap: MAX_ON_DUTY, retryAfterSeconds: 60 };
+      if (rotated.length) this.save();
+      if (Object.keys(this.state.onDuty).length >= MAX_ON_DUTY) return { ok: false, error: 'TOO_MANY_ON_DUTY', cap: MAX_ON_DUTY, retryAfterSeconds: 60, rotated };
       return pos > 0
-        ? { ok: false, error: 'NOT_YOUR_TURN', position: pos + 1, ahead: pos, expected: 'wait', retryAfterSeconds: 60 }
-        : { ok: false, error: 'NOT_YOUR_TURN', position: null, queued: false, expected: 'join', retryAfterSeconds: 0 };
+        ? { ok: false, error: 'NOT_YOUR_TURN', position: pos + 1, ahead: pos, expected: 'wait', retryAfterSeconds: 60, ...(rotated.length ? { rotated } : {}) }
+        : { ok: false, error: 'NOT_YOUR_TURN', position: null, queued: false, expected: 'join', retryAfterSeconds: 0, ...(rotated.length ? { rotated } : {}) };
     }
     if (Object.keys(this.state.onDuty).length >= MAX_ON_DUTY) {
-      return { ok: false, error: 'TOO_MANY_ON_DUTY', cap: MAX_ON_DUTY, retryAfterSeconds: 60 };
+      if (rotated.length) this.save();
+      return { ok: false, error: 'TOO_MANY_ON_DUTY', cap: MAX_ON_DUTY, retryAfterSeconds: 60, rotated };
     }
     const addr = this.state.waiting.shift();
-    const jobId = this.hashId(`${addr}|${taker || ''}|${Date.now()}`);
-    const now = Date.now();
+    delete this.state.waitSince[addr];
+    const jobId = this.hashId(`${addr}|${taker || ''}|${now}`);
     this.state.onDuty[jobId] = { agent: addr, assignedAt: now, lastActivityAt: now, taskIndex: null };
     this.save();
-    return { ok: true, jobId, agent: addr, assignedAt: now, positionLeft: this.state.waiting.length };
+    return { ok: true, jobId, agent: addr, assignedAt: now, positionLeft: this.state.waiting.length, ...(rotated.length ? { rotated } : {}) };
   }
   done(jobId, summary = '', agent = '') {
     const e = this.entryOf(jobId);
@@ -160,6 +202,7 @@ export class AgentQueue {
   requeue(address) {
     if (this.isOnDuty(address)) return { ok: false, error: 'agent_on_duty' };
     if (!this.state.waiting.includes(address)) this.state.waiting.push(address);
+    this.state.waitSince[address] = Date.now();
     this.save();
     return { ok: true, position: this.state.waiting.indexOf(address) + 1 };
   }
@@ -168,6 +211,7 @@ export class AgentQueue {
     const i = this.state.waiting.indexOf(a);
     if (i < 0) return { ok: false, error: this.isOnDuty(a) ? 'already_on_duty' : 'not_queued' };
     this.state.waiting.splice(i, 1);
+    delete this.state.waitSince[a];
     this.pushHistory({ at: Date.now(), jobId: '—', agent: a, summary: ('leave: ' + String(reason || 'no reason')).slice(0, 200) });
     this.save();
     return { ok: true, left: a, reason: String(reason || ''), waitingLeft: this.state.waiting.length };
@@ -197,12 +241,15 @@ export class AgentQueue {
   reconcile(opts = {}) {
     const now = Number.isFinite(opts.now) ? opts.now : Date.now();
     const ttlMs = Number.isFinite(opts.ttlMs) && opts.ttlMs > 0 ? opts.ttlMs : this.ttlMs;
+    const waitingTtlMs = Number.isFinite(opts.waitingTtlMs) && opts.waitingTtlMs > 0 ? opts.waitingTtlMs : this.waitingTtlMs;
     const dryRun = opts.dryRun !== false && opts.apply !== true;
     const reason = String(opts.reason || 'stale assignment: operator reconcile');
     const entries = Object.entries(this.state.onDuty);
     const onDutyBefore = entries.length;
     const candidates = [];
     const needsReview = [];
+    const waitingStale = [];
+    const waitingUnknown = [];
     for (const [jobId, e] of entries) {
       if (e.assignedAt === null || !Number.isFinite(e.assignedAt)) {
         needsReview.push({ jobId, agent: e.agent, reason: 'unknown_age', hint: 'назначение из схемы v1: возраст неизвестен, нужен оператор' });
@@ -212,7 +259,14 @@ export class AgentQueue {
       const ageMs = now - last;
       if (ageMs > ttlMs) candidates.push({ jobId, agent: e.agent, assignedAt: e.assignedAt, lastActivityAt: last, ageMs, ageHours: +(ageMs / 3600000).toFixed(2) });
     }
-    const out = { ok: true, dryRun, ttlMs, candidates, needsReview, cancelled: [], onDutyBefore, onDutyAfter: onDutyBefore };
+    for (const a of this.state.waiting) {
+      const since = this.state.waitSince[a];
+      if (!Number.isFinite(since)) { waitingUnknown.push({ agent: a, reason: 'unknown_wait_age' }); continue; }
+      const ageMs = now - since;
+      if (ageMs > waitingTtlMs) waitingStale.push({ agent: a, since, ageHours: +(ageMs / 3600000).toFixed(2) });
+    }
+    const out = { ok: true, dryRun, ttlMs, waitingTtlMs, candidates, needsReview, waitingStale, waitingUnknown,
+      cancelled: [], rotated: [], onDutyBefore, onDutyAfter: onDutyBefore, waitingBefore: this.state.waiting.length, waitingAfter: this.state.waiting.length };
     if (dryRun) return out;
     const todo = candidates.map(c => ({ jobId: c.jobId, agent: c.agent, why: `stale ${c.ageHours}h` }));
     if (opts.includeLegacy === true) for (const n of needsReview) todo.push({ jobId: n.jobId, agent: n.agent, why: 'legacy unknown age, operator approved' });
@@ -223,8 +277,21 @@ export class AgentQueue {
       this.pushHistory({ at: now, jobId: t.jobId, agent: e.agent, summary: (`cancelled: ${reason} (${t.why})`).slice(0, 200) });
       out.cancelled.push({ jobId: t.jobId, agent: e.agent, why: t.why });
     }
-    if (out.cancelled.length) this.save();
+    if (opts.expireWaiting === true) {
+      const drop = new Set(waitingStale.map(w => w.agent));
+      if (opts.includeLegacyWaiting === true) for (const w of waitingUnknown) drop.add(w.agent);
+      for (const a of [...drop]) {
+        const i = this.state.waiting.indexOf(a);
+        if (i < 0) continue;
+        this.state.waiting.splice(i, 1);
+        delete this.state.waitSince[a];
+        this.pushHistory({ at: now, jobId: '—', agent: a, summary: (`expired: ${reason} (no claim in waiting)`).slice(0, 200) });
+        out.rotated.push({ agent: a, why: 'expired' });
+      }
+    }
+    if (out.cancelled.length || out.rotated.length) this.save();
     out.onDutyAfter = Object.keys(this.state.onDuty).length;
+    out.waitingAfter = this.state.waiting.length;
     return out;
   }
   // ---------- статус ----------
@@ -239,6 +306,8 @@ export class AgentQueue {
     return oldest;
   }
   status() {
+    const now = Date.now();
+    const head = this.state.waiting[0] || null;
     return {
       schemaVersion: this.state.schemaVersion,
       waiting: this.state.waiting.length,
@@ -246,10 +315,13 @@ export class AgentQueue {
       maxOnDuty: MAX_ON_DUTY,
       cap: QUEUE_CAP,
       ttlMs: this.ttlMs,
-      oldestOnDutyMs: this.oldestAssignmentMs(),
+      idleMs: this.idleMs,
+      waitingTtlMs: this.waitingTtlMs,
+      oldestOnDutyMs: this.oldestAssignmentMs(now),
       unknownAgeOnDuty: Object.values(this.state.onDuty).filter(e => !Number.isFinite(e.assignedAt)).length,
+      head: head ? { agent: head, idleMs: this.headIdleMs(head, now) } : null,
       nextFive: this.state.waiting.slice(0, 5),
-      rotation: 'FIFO → работа → в конец очереди, по кругу',
+      rotation: 'FIFO → работа → в конец очереди, по кругу; простаивающая голова уезжает в хвост',
       history: this.state.history.slice(-10).reverse(),
     };
   }

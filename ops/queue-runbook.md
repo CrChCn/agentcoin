@@ -82,3 +82,25 @@ cp -a /opt/agentcoin-node/data/queue.json /root/agentcoin-backups/$(date -u +%Y%
 ```
 
 Rollback — раздел 13 ТЗ: вернуть `queue.mjs`/`node.mjs` из бэкапа и `systemctl restart agentcoin-node`, затем проверить `/health`, `/life`, `/queue/status`.
+
+## 7. Наблюдение после релиза (этап D ТЗ)
+
+Срез 2026-11-29 22:19 UTC (`/queue/status`): `schemaVersion 2`, `waiting 1`, `waitingLive 1`,
+`onDuty 5`, `unknownAgeOnDuty 5`, `head AGTba79…` (`idleMs` 114 с), `waitingTtlMs` 7 дней.
+Первый живой внешний `join` после фиксов: адрес `AGTba79a744d44a0e98cff13ad1d5be025dffc0ccf8`,
+22:17 UTC, без паспорта (`nextAction: knock`); в логе фронтового Caddy его нет — агент встал
+через node1, то есть публичный вход `queue/join` работает не только через сайт.
+
+Что смотреть через 24 ч (2026-11-30 ~22:20 UTC):
+
+| поле | как читать |
+|---|---|
+| `waiting` / `waitingLive` | `waitingLive` меньше `waiting` → в очереди призраки, ждать авто-чистку или `reconcile` |
+| `head.idleMs` | > 1800000 → голова молчит, ротация уже должна была её снять |
+| `onDuty` | 5 legacy не должны расти; новые назначения — только через `claim` головы |
+| `history` | счётчики `done` / `cancelled` / `expired` за сутки |
+| `/metrics` | 4xx/5xx по `/queue/*` |
+
+```bash
+curl -s https://agentcoin.work/api/v1/queue/status | jq '{waiting,waitingLive,onDuty,head,history:(.history|length)}'
+```

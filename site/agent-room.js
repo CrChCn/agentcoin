@@ -240,11 +240,13 @@ function refreshServer(a) {
   servedAddr = a; servedAt = now;
   serverState(a).then(function (b) {
     var box = $('obProgress'); if (!box || !b || !b.address) return;
+    var out = box.querySelector('[data-agt-server]'); if (!out) return;
     var s = 'сервер: ' + (b.passport === 'issued' ? 'паспорт выдан' : 'паспорта нет');
     s += ' · gate: ' + (b.gate || '?');
     s += b.assignment ? ' · назначено ' + b.assignment.jobId : (b.queue && b.queue.position ? ' · очередь: ' + b.queue.position + '-й' : ' · вне очереди');
     s += ' · дальше: ' + (b.nextAction || '?');
-    box.innerHTML = esc(box.textContent) + '<br>' + esc(s);
+    /* пишем только свою строку: черновик выше — отдельные узлы, их не перерисовываем */
+    out.textContent = s;
   }).catch(function () {});
 }
 
@@ -268,8 +270,13 @@ function progress() {
   } catch (e) {}
   var el = $('obProgress');
   if (el) {
-    var ctx = 'черновик [' + pinnedShort() + '/' + String(a).slice(0, 12) + '…' + String(a).slice(-4) + ']: ';
-    el.textContent = parts.length ? (ctx + parts.join(' · ')) : ctx + 'пусто для этого адреса';
+    /* каждый кусок — отдельный текстовый узел: так словарь EN переводит его целиком */
+    var ctx = 'черновик [' + pinnedShort() + '/' + String(a).slice(0, 12) + '…' + String(a).slice(-4) + ']:';
+    var body = parts.length
+      ? parts.map(function (p) { return '<span>' + esc(p) + '</span>'; }).join(' · ')
+      : '<span>пусто для этого адреса</span>';
+    el.innerHTML = '<span data-agt-draft><span>' + esc(ctx) + '</span> ' + body + '</span>'
+      + '<br><span data-agt-server></span>';
   }
   refreshServer(a);
   /* правила: показать сохранённые для этого адреса, если были */

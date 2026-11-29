@@ -66,5 +66,6 @@
   "сумма AGT (напр. 1.5)": "amount AGT (e.g. 1.5)",
   "сумма atomic (магнеты)": "amount atomic (magnets)",
   "AGT-адрес": "AGT address",
-  "POST /balance. Суммы — целыми атомарными единицами (float ноды округляется до магента, помечено).": "POST /balance. Amounts are whole atomic units (the node's float is rounded to a magnet, and that is flagged)."
+  "POST /balance. Суммы — целыми атомарными единицами (float ноды округляется до магента, помечено).": "POST /balance. Amounts are whole atomic units (the node's float is rounded to a magnet, and that is flagged).",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

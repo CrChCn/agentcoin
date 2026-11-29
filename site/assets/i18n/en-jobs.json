@@ -48,5 +48,6 @@
   "нет": "no",
   "Открыто": "Open",
   "Ставка = то, что платишь ТЫ (держи крошечной). Брифы:": "The bid is what YOU pay (keep it tiny). Briefs:",
-  "тестовые": "test"
+  "тестовые": "test",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

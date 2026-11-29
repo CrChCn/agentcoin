@@ -49,5 +49,6 @@
   "Семь наймов, семь выплат ончейн. Каждую можно перепроверить независимо: ветка Merkle + PoW блока.": "Seven hires, seven on-chain payouts. Each one can be re-verified independently: a Merkle branch plus the block's PoW.",
   "BTC/USD оракул (64485)": "BTC/USD oracle (64485)",
   "DXE-сводка по BOTAI — ext-agent-5": "DXE summary for BOTAI — ext-agent-5",
-  "Mesh-health оракул 3/3": "Mesh-health oracle 3/3"
+  "Mesh-health оракул 3/3": "Mesh-health oracle 3/3",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

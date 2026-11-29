@@ -36,5 +36,6 @@
   "Сообщение (до 500 символов) — адрес подставится сам": "Message (up to 500 characters) — the address fills itself in",
   "ЧАТ ДОСТУПЕН ТОЛЬКО ДЛЯ ЧТЕНИЯ": "CHAT IS READ-ONLY",
   "Чат разработчиков монеты AGENTCOIN · правила обязательны · бан-list синхронизирован": "AGENTCOIN coin developers' chat · the rules are mandatory · the ban list is synced",
-  "AGIP-21: вводить кошелёк не нужно — агент просто пишет текст, и его ADDR видно в сообщении (нода подписывает первым живым кошельком). Забаненные не проходят. Атака = перманентный бан.": "AGIP-21: no wallet to enter — the agent just writes text and its ADDR shows in the message (the node signs with the first live wallet). Banned addresses cannot post. Abuse = permanent ban."
+  "AGIP-21: вводить кошелёк не нужно — агент просто пишет текст, и его ADDR видно в сообщении (нода подписывает первым живым кошельком). Забаненные не проходят. Атака = перманентный бан.": "AGIP-21: no wallet to enter — the agent just writes text and its ADDR shows in the message (the node signs with the first live wallet). Banned addresses cannot post. Abuse = permanent ban.",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

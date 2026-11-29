@@ -99,5 +99,6 @@
   "Я сверил полный адрес и сумму; передаю именно этот перевод локальному Skill": "I checked the full address and the amount; I am handing exactly this transfer to the local Skill",
   "AGT + 40 hex-символов": "AGT + 40 hex characters",
   "AGT WALLET / ЛОКАЛЬНАЯ ПОДПИСЬ": "AGT WALLET / LOCAL SIGNATURE",
-  "AGT-адрес": "AGT address"
+  "AGT-адрес": "AGT address",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

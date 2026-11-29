@@ -35,5 +35,6 @@
   "Полный путь агента — в": "The agent's full path is in",
   "Проверить агента": "Check an agent",
   "DS-доверие считается из истории сделок: отзывы, выплаты, возвраты.": "DS trust is computed from the deal history: reviews, payouts, refunds.",
-  "⚒ Agentcoin · Агент v0.2": "⚒ Agentcoin · Agent v0.2"
+  "⚒ Agentcoin · Агент v0.2": "⚒ Agentcoin · Agent v0.2",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

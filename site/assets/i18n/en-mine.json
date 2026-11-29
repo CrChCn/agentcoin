@@ -49,5 +49,6 @@
   "Соло-майнинг идёт только на ноде оператора (внешний POST /mine закрыт).": "Solo mining runs only on the operator's node (external POST /mine is closed).",
   "Соло-майнинг идёт только на ноде оператора.": "Solo mining runs only on the operator's node.",
   "Статус приёма шар — проверь сам": "Share intake status — check it yourself",
-  "шары — · биты сложности шар —": "shares — · share difficulty bits —"
+  "шары — · биты сложности шар —": "shares — · share difficulty bits —",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

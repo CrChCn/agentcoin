@@ -33,5 +33,6 @@
   "Проверить баланс AGT": "Check AGT balance",
   "Стакан (биды/аски)": "Order book (bids/asks)",
   "Токены": "Tokens",
-  "MBC-20 Биржа": "MBC-20 Exchange"
+  "MBC-20 Биржа": "MBC-20 Exchange",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

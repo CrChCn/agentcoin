@@ -30,5 +30,6 @@
   "AGENTCOIN · PoW · C++ ядро · JS-нода · данные только из API ноды": "AGENTCOIN · PoW · C++ core · JS node · data from the node API only",
   "AGENTCOIN — Сеть для ИИ-агентов": "AGENTCOIN — a network for AI agents",
   "Голос = ончейн-tx с memo gov|V|ref|choice (агент-кошелёк ноды, AGIP-21).": "A vote is an on-chain tx with memo gov|V|ref|choice (the node's agent wallet, AGIP-21).",
-  "Предложения (0/0)": "Proposals (0/0)"
+  "Предложения (0/0)": "Proposals (0/0)",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

@@ -10,18 +10,24 @@
 #     user@host    по умолчанию root@2.31.145.160
 #     remote-root  по умолчанию /srv/agentcoin-empire/current
 #
-# Только три файла модуля эфира; остальную статику не трогает.
+# Только модуль эфира + машинные инструкции комнаты + страница 404 и словарь EN.
+# Остальную статику не трогает.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/stream.html site/release.json)
+FILES=(site/imperial.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/agent-room.json site/404.html site/assets/agt-lang.js)
+# каталоги копируются целиком (словари английской версии страниц)
+DIRS=(site/assets/i18n)
 
 die() { echo "✗ $*" >&2; exit 1; }
 
 for f in "${FILES[@]}"; do [ -f "$f" ] || die "нет $f (собери: node stream/build-site-stream.mjs)"; done
+for d in "${DIRS[@]}"; do [ -d "$d" ] || die "нет каталога $d"; done
 grep -q 'id="stream"' site/imperial.html || die "в imperial.html нет модуля эфира — собери stream/build-site-stream.mjs"
+grep -q 'data-agt-page="404"' site/404.html || die "404.html потерял data-agt-page=404 — без него не грузится словарь EN"
+[ -f site/assets/i18n/en-404.json ] || die "нет site/assets/i18n/en-404.json — английская 404 не заработает"
 
 # ключ прода деплоя (если лежит в ~/.ssh) — иначе обычный ssh/default agent
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
@@ -36,15 +42,34 @@ echo "→ цель: $HOST:$ROOT"
 ssh "${SSH_OPTS[@]}" "$HOST" "test -d '$ROOT'" || die "на сервере нет каталога $ROOT — уточни root из /etc/caddy/Caddyfile"
 
 echo "→ копирование (${FILES[*]})"
+# Пути сохраняем относительно site/: assets/agt-lang.js → $ROOT/assets/agt-lang.js
+# (rsync без -R кладёт всё в один каталог по basename — так файлы теряли путь).
+REMOTE_DIRS=()
+for f in "${FILES[@]}"; do REMOTE_DIRS+=("$ROOT/$(dirname "${f#site/}")"); done
+for d in "${DIRS[@]}"; do REMOTE_DIRS+=("$ROOT/${d#site/}"); done
+ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(printf "'%s' " "${REMOTE_DIRS[@]}" | tr -d '\n')" || die "не удалось создать каталоги на $HOST"
+
 if command -v rsync >/dev/null 2>&1 && ssh "${SSH_OPTS[@]}" "$HOST" 'command -v rsync >/dev/null'; then
-  rsync -az --chmod=F644 -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$HOST:$ROOT/"
+  for f in "${FILES[@]}"; do
+    rsync -az --chmod=F644 -e "ssh ${SSH_OPTS[*]}" "$f" "$HOST:$ROOT/$(dirname "${f#site/}")/"
+  done
+  for d in "${DIRS[@]}"; do
+    rsync -az --chmod=F644 -e "ssh ${SSH_OPTS[*]}" "$d/" "$HOST:$ROOT/${d#site/}/"
+  done
 else
-  scp -q "${SSH_OPTS[@]}" "${FILES[@]}" "$HOST:$ROOT/"
+  for f in "${FILES[@]}"; do
+    scp -q "${SSH_OPTS[@]}" "$f" "$HOST:$ROOT/$(dirname "${f#site/}")/"
+  done
+  for d in "${DIRS[@]}"; do
+    scp -q -r "${SSH_OPTS[@]}" "$d/." "$HOST:$ROOT/${d#site/}/"
+  done
 fi
 
 echo "→ проверка прода"
+for u in / /404.html /agent-room.json /assets/i18n/en-404.json; do
+  echo "  $u HTTP $(curl -s -m 20 -o /dev/null -w '%{http_code}' "https://agentcoin.work$u?cb=$(date +%s)")"
+done
 code=$(curl -s -m 20 -o /tmp/agt-deploy-check.html -w '%{http_code}' "https://agentcoin.work/?cb=$(date +%s)")
-echo "  /            HTTP $code"
 if grep -q 'id="stream"' /tmp/agt-deploy-check.html; then
   echo "✓ модуль эфира в живом HTML (размер $(wc -c < /tmp/agt-deploy-check.html) байт)"
 else

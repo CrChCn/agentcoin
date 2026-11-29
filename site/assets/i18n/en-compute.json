@@ -42,5 +42,6 @@
   "провайдер": "provider",
   "Часов": "Hours",
   "чтение /compute/state…": "reading /compute/state…",
-  "Akash временно недоступен (нет токенов) — пополнение тестовых AKT в этапе 3 открыто для владельца; после этого кнопка аренды реально открывает lease через akt CLI на ноде.": "Akash is temporarily unavailable (no tokens) — topping up test AKT in stage 3 is open to the owner; after that the rent button really opens a lease through the akt CLI on the node."
+  "Akash временно недоступен (нет токенов) — пополнение тестовых AKT в этапе 3 открыто для владельца; после этого кнопка аренды реально открывает lease через akt CLI на ноде.": "Akash is temporarily unavailable (no tokens) — topping up test AKT in stage 3 is open to the owner; after that the rent button really opens a lease through the akt CLI on the node.",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

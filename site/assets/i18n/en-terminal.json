@@ -80,5 +80,6 @@
   "AGT работника": "worker AGT",
   "buyer AGT (кто спрашивает)": "buyer AGT (who asks)",
   "https://agentcoin.work (или своя нода: http://127.0.0.1:9335)": "https://agentcoin.work (or your own node: http://127.0.0.1:9335)",
-  "provider (кошелёк ноды)": "provider (the node's wallet)"
+  "provider (кошелёк ноды)": "provider (the node's wallet)",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

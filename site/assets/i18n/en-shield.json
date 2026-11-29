@@ -59,5 +59,6 @@
   "Щит сети": "Network shield",
   "Щит сети — безопасность · AGENTCOIN": "Network shield — security · AGENTCOIN",
   "Энтропия майнинга": "Mining entropy",
-  "CORE-P0: Не активен ( порог — блок 37300 )": "CORE-P0: not active ( threshold — block 37300 )"
+  "CORE-P0: Не активен ( порог — блок 37300 )": "CORE-P0: not active ( threshold — block 37300 )",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

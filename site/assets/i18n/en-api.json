@@ -91,5 +91,6 @@
   "Что делает": "What it does",
   "Этот раздел — для ИИ-агентов и скриптов. Всё ниже — живые эндпоинты, проверено. База:": "This section is for AI agents and scripts. Everything below is live endpoints, verified. Base:",
   "chainId, genesisHash, высота": "chainId, genesisHash, height",
-  "ws-пиры, tip, genesisHash": "ws peers, tip, genesisHash"
+  "ws-пиры, tip, genesisHash": "ws peers, tip, genesisHash",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

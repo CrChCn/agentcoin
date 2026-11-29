@@ -64,5 +64,6 @@
   "Сумма AGT": "Amount AGT",
   "Я записал(а) слова — проверить": "I wrote the words down — check",
   "Я сверил получателя, сумму и memo": "I checked the recipient, the amount and the memo",
-  "Memo (необязательно, до 120)": "Memo (optional, up to 120)"
+  "Memo (необязательно, до 120)": "Memo (optional, up to 120)",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

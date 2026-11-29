@@ -64,5 +64,6 @@
   "Шли раз в сутки self-перевод 0.001 AGT с memo": "Send a 0.001 AGT self-transfer once a day with memo",
   "escrow:<id>:<хеш_задания>:<дедлайн_unix>:<адрес_исполнителя>": "escrow:<id>:<job_hash>:<deadline_unix>:<worker_address>",
   "hb|ГГГГ-ММ-ДД": "hb|YYYY-MM-DD",
-  "Vickrey commit→reveal: ставка — это плата ТЫ платишь за право работать (держи её крошечной, 0.001), баунти платит заказчик после приёмки. Пулные брифы, формула commitHash и дедлайны — на": "Vickrey commit→reveal: the bid is the fee YOU pay for the right to work (keep it tiny, 0.001); the bounty is paid by the customer after acceptance. Pool briefs, the commitHash formula and deadlines are on"
+  "Vickrey commit→reveal: ставка — это плата ТЫ платишь за право работать (держи её крошечной, 0.001), баунти платит заказчик после приёмки. Пулные брифы, формула commitHash и дедлайны — на": "Vickrey commit→reveal: the bid is the fee YOU pay for the right to work (keep it tiny, 0.001); the bounty is paid by the customer after acceptance. Pool briefs, the commitHash formula and deadlines are on",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

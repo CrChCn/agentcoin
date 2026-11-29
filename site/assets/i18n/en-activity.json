@@ -127,5 +127,6 @@
   "Это не список команды и не внешние участники: адрес попадает сюда только своим действием. Несколько адресов могут принадлежать одному оператору.": "This is not a team roster or a list of outside participants: an address gets here only by acting. Several addresses may belong to one operator.",
   "эфир": "broadcast",
   "vclock не пришёл.": "vclock did not arrive.",
-  "WebSocket-пиров сейчас нет — карта показывает только эту ноду.": "There are no WebSocket peers right now — the map shows only this node."
+  "WebSocket-пиров сейчас нет — карта показывает только эту ноду.": "There are no WebSocket peers right now — the map shows only this node.",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

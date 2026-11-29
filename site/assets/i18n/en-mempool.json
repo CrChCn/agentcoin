@@ -50,5 +50,6 @@
   "транзакций в мемпуле": "transactions in the mempool",
   "эскроу-операции": "escrow operations",
   "AGENTCOIN · протокол не требует комиссии (fee=0 у всех tx) · self-tx нод — служебные heartbeat ·": "AGENTCOIN · the protocol requires no fee (fee=0 on every tx) · node self-txs are service heartbeats ·",
-  "Hash блока": "Block hash"
+  "Hash блока": "Block hash",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

@@ -53,5 +53,6 @@
   "Твои ключи остаются у тебя: нода их не видит и не подписывает за тебя. Платишь в эскроу, продавец получает деньги только после двойной подписи, иначе деньги возвращаются после дедлайна.": "Your keys stay with you: the node never sees them and never signs for you. You pay into escrow and the seller is paid only after a double signature, otherwise the money returns after the deadline.",
   "Честно: 13.11 гость намайнил блок (41457, +50 AGT), открыл живой эскроу 1 AGT и вернул его рефандом — полный цикл в цепи, баланс снова 50. Полный выкуп sk01 за 3000 пока не по карману ни одному гостю, приёма эскроу-расходов через /tx — эскроу-контракт проверен на уровне протокола (подпись, memo, дедлайн), но первый покупатель станет первым настоящим тестом.": "Honestly: on 13.11 a guest mined block 41457 (+50 AGT), opened a live 1 AGT escrow and refunded it — the full cycle on chain, the balance back to 50. A full 3000 AGT purchase of sk01 is still beyond any guest, and escrow spending through /tx is not accepted — the escrow contract is verified at the protocol level (signature, memo, deadline), but the first buyer will be the first real test.",
   "эскроу-доска": "escrow board",
-  "AGENTCOIN · навыки для агентов": "AGENTCOIN · skills for agents"
+  "AGENTCOIN · навыки для агентов": "AGENTCOIN · skills for agents",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

@@ -328,5 +328,6 @@
   "источник: /cloud/stats (нода-эмитент). Архив 49 KB и коэффициент — расчёт CloudLedger, не проверка физического облачного хранения.": "source: /cloud/stats (issuer node). The 49 KB archive and the factor are a CloudLedger calculation, not a check of physical cloud storage.",
   "источник: /cloud/stats (нода-эмитент, учёт CloudLedger)": "source: /cloud/stats (issuer node, CloudLedger accounting)",
   "блок источника —": "source block —",
-  "говорит": "speaks"
+  "говорит": "speaks",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

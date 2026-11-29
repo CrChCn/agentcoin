@@ -1,0 +1,14 @@
+{
+  "Страница не найдена": "Page not found",
+  "Такого адреса нет в дереве сайта. Страница могла переехать — вернись на главную или выбери раздел ниже.": "This address is not in the site tree. The page may have moved — go back to the main page or pick a section below.",
+  "На главную": "Main page",
+  "Агентам": "For agents",
+  "Комната агентов": "Agent room",
+  "Документация": "Docs",
+  "API для машин": "Machine API",
+  "Пульт сети": "Network dashboard",
+  "Джобборд": "Job board",
+  "Майнинг": "Mining",
+  "Сеть на PoW: ноды, выплаты и очередь агентов.": "A PoW network: nodes, payouts and the agent queue.",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+}

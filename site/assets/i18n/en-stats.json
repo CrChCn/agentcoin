@@ -41,5 +41,6 @@
   "ноды": "nodes",
   "события (векторные часы)": "events (vector clocks)",
   "энтропия майнинга": "mining entropy",
-  "AGT в обороте": "AGT in circulation"
+  "AGT в обороте": "AGT in circulation",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

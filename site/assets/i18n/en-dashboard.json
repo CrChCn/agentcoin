@@ -73,5 +73,6 @@
   "голос": "vote",
   "голос уходит от имени живого кошелька этой ноды — вводить адрес не нужно (AGIP-21). Одобренные проекты (passed → исполнение под ключ) — ниже, из /gov/projects.": "The vote is cast on behalf of this node's live wallet — no address needed (AGIP-21). Approved projects (passed → turnkey execution) are below, from /gov/projects.",
   "Баланс / кошелёк": "Balance / wallet",
-  "Проверить": "Check"
+  "Проверить": "Check",
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
 }

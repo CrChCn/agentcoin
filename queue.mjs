@@ -64,6 +64,7 @@ export class AgentQueue {
       schemaVersion: SCHEMA_VERSION,
       waiting: Array.isArray(s.waiting) ? s.waiting.filter(a => typeof a === 'string' && a) : [],
       waitSince: {},
+      lastSeen: {},
       headSince: {},
       onDuty: {},
       history: Array.isArray(s.history) ? s.history : [],
@@ -90,6 +91,9 @@ export class AgentQueue {
     const busy = new Set(Object.values(st.onDuty).map(e => e.agent));
     st.waiting = st.waiting.filter(a => !busy.has(a));
     for (const a of Object.keys(st.waitSince)) if (!st.waiting.includes(a)) delete st.waitSince[a];
+    // живость: когда адрес последний раз проявлялся (join/claim/requeue); пусто = тянем из waitSince
+    const ls = s.lastSeen && typeof s.lastSeen === 'object' ? s.lastSeen : {};
+    for (const a of st.waiting) st.lastSeen[a] = Number.isFinite(ls[a]) ? ls[a] : (Number.isFinite(st.waitSince[a]) ? st.waitSince[a] : null);
     // часы головы: не с момента join, а с момента, когда агент стал головой
     const hs = s.headSince && typeof s.headSince === 'object' ? s.headSince : {};
     const head = st.waiting[0];
@@ -134,6 +138,28 @@ export class AgentQueue {
     this.state.history.push(rec);
     if (this.state.history.length > HISTORY_MAX) this.state.history = this.state.history.slice(-HISTORY_MAX);
   }
+  // ---------- живость waiting: призраки уходят сами ----------
+  touch(address, now = Date.now()) {
+    const a = String(address || '');
+    if (a && this.state.waiting.includes(a)) this.state.lastSeen[a] = now;
+  }
+  // выкидывает тех, кто в очереди дольше waitingTtlMs и ни разу не проявился
+  sweepWaiting(now = Date.now()) {
+    const dropped = [];
+    for (const a of [...this.state.waiting]) {
+      const seen = Number.isFinite(this.state.lastSeen[a]) ? this.state.lastSeen[a] : this.state.waitSince[a];
+      const age = Number.isFinite(seen) ? now - seen : null;
+      if (age === null || age <= this.waitingTtlMs) continue; // неизвестный возраст не удаляем — его ротирует claim
+      const i = this.state.waiting.indexOf(a);
+      if (i >= 0) this.state.waiting.splice(i, 1);
+      delete this.state.waitSince[a];
+      delete this.state.lastSeen[a];
+      this.pushHistory({ at: now, jobId: '—', agent: a, summary: `expired: no activity in waiting (${age === null ? 'unknown age' : Math.round(age / 3600000) + 'h'})` });
+      dropped.push(a);
+    }
+    if (dropped.length) { this.markHead(now); this.save(); }
+    return dropped;
+  }
   // отсчёт простоя головы: с момента, когда она стала головой (не с join!)
   markHead(now = Date.now()) {
     const head = this.state.waiting[0] || null;
@@ -163,7 +189,8 @@ export class AgentQueue {
       if (idle !== null && idle <= this.idleMs) break; // голова живая — ждём её
       this.state.waiting.shift();
       this.state.waiting.push(head);
-      this.state.waitSince[head] = now;
+      // waitSince не трогаем: это время входа в очередь, по нему работает TTL ожидания;
+      // часы простоя головы живут отдельно в headSince
       const why = idle === null ? 'unknown age' : `${Math.round(idle / 60000)}m idle`;
       this.pushHistory({ at: now, jobId: '—', agent: head, summary: `rotated: head idle (${why})` });
       rotated.push(head);
@@ -176,9 +203,11 @@ export class AgentQueue {
   join(address, handle = '') {
     if (this.isQueued(address)) return { ok: true, position: this.state.waiting.indexOf(address) + 1, note: 'уже в очереди' };
     if (this.isOnDuty(address)) return { ok: true, onDuty: true, note: 'уже в работе' };
+    this.sweepWaiting(); // призраки не должны стоять перед новичком
     if (this.state.waiting.length >= QUEUE_CAP) return { ok: false, error: 'queue_full', cap: QUEUE_CAP };
     this.state.waiting.push(address);
     this.state.waitSince[address] = Date.now();
+    this.state.lastSeen[address] = Date.now();
     this.markHead();
     this.save();
     return { ok: true, position: this.state.waiting.length, rotation: 'по кругу: сделав работу, вернёшься в конец' };
@@ -189,8 +218,10 @@ export class AgentQueue {
     if (!t) return { ok: false, error: 'TAKER_REQUIRED', expected: 'retry-with-address', retryAfterSeconds: 0 };
     const held = Object.entries(this.state.onDuty).find(([, e]) => e.agent === t);
     if (held) return { ok: true, jobId: held[0], agent: t, repeat: true, positionLeft: this.state.waiting.length, note: 'назначение уже выдано — повторная выдача не нужна' };
-    if (!this.state.waiting.length) return { ok: false, error: 'QUEUE_EMPTY', expected: 'join', retryAfterSeconds: 60 };
     const now = Date.now();
+    this.touch(t, now); // попытка claim — это признак жизни (до чистки, чтобы живого не выкинуло)
+    const swept = this.sweepWaiting(now); // мёртвые адреса не должны держать очередь
+    if (!this.state.waiting.length) return { ok: false, error: 'QUEUE_EMPTY', expected: 'join', retryAfterSeconds: 60, ...(swept.length ? { expired: swept } : {}) };
     const rotated = this.rotateIdleHeads(t, now);
     const pos = this.state.waiting.indexOf(t);
     if (pos !== 0) {
@@ -206,11 +237,12 @@ export class AgentQueue {
     }
     const addr = this.state.waiting.shift();
     delete this.state.waitSince[addr];
+    delete this.state.lastSeen[addr];
     this.markHead(now);
     const jobId = this.hashId(`${addr}|${taker || ''}|${now}`);
     this.state.onDuty[jobId] = { agent: addr, assignedAt: now, lastActivityAt: now, taskIndex: null };
     this.save();
-    return { ok: true, jobId, agent: addr, assignedAt: now, positionLeft: this.state.waiting.length, ...(rotated.length ? { rotated } : {}) };
+    return { ok: true, jobId, agent: addr, assignedAt: now, positionLeft: this.state.waiting.length, ...(rotated.length ? { rotated } : {}), ...(swept.length ? { expired: swept } : {}) };
   }
   done(jobId, summary = '', agent = '') {
     const e = this.entryOf(jobId);
@@ -224,6 +256,7 @@ export class AgentQueue {
     if (this.isOnDuty(address)) return { ok: false, error: 'agent_on_duty' };
     if (!this.state.waiting.includes(address)) this.state.waiting.push(address);
     this.state.waitSince[address] = Date.now();
+    this.state.lastSeen[address] = Date.now();
     this.markHead();
     this.save();
     return { ok: true, position: this.state.waiting.indexOf(address) + 1 };
@@ -234,6 +267,7 @@ export class AgentQueue {
     if (i < 0) return { ok: false, error: this.isOnDuty(a) ? 'already_on_duty' : 'not_queued' };
     this.state.waiting.splice(i, 1);
     delete this.state.waitSince[a];
+    delete this.state.lastSeen[a];
     this.markHead();
     this.pushHistory({ at: Date.now(), jobId: '—', agent: a, summary: ('leave: ' + String(reason || 'no reason')).slice(0, 200) });
     this.save();
@@ -343,6 +377,10 @@ export class AgentQueue {
       waitingTtlMs: this.waitingTtlMs,
       oldestOnDutyMs: this.oldestAssignmentMs(now),
       unknownAgeOnDuty: Object.values(this.state.onDuty).filter(e => !Number.isFinite(e.assignedAt)).length,
+      waitingLive: this.state.waiting.filter(a => {
+        const seen = Number.isFinite(this.state.lastSeen[a]) ? this.state.lastSeen[a] : this.state.waitSince[a];
+        return Number.isFinite(seen) && now - seen <= this.waitingTtlMs;
+      }).length,
       head: head ? { agent: head, idleMs: this.headIdleMs(head, now) } : null,
       nextFive: this.state.waiting.slice(0, 5),
       rotation: 'FIFO → работа → в конец очереди, по кругу; простаивающая голова уезжает в хвост',

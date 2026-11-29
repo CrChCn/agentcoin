@@ -329,5 +329,68 @@ t('headSince переживает перезапуск и не сбрасыва�
   assert.equal(q2.state.headSince[A] <= Date.now() - 19 * 60_000, true);
 });
 
+// ---- призраки в waiting уходят сами, без оператора ----
+t('claim чистит призраков: неактивный > waitingTtlMs вылетает с history', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  q.state.lastSeen[A] = Date.now() - 8 * 24 * 3600_000;
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.expired, [A]);
+  assert.deepEqual(q.state.waiting, [], 'B ушла в работу, A вычищена');
+  assert.match(q.state.history.at(-1).summary, /^expired: no activity in waiting \(192h\)/);
+  assert.equal(q.state.lastSeen[A], undefined);
+});
+
+t('join чистит призраков: новичок получает позицию 1, а не 12-ю', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const old = Date.now() - 12 * 24 * 3600_000;
+  q.state.lastSeen[A] = old; q.state.lastSeen[B] = old;
+  const r = q.join('AGTccc777');
+  assert.equal(r.position, 1);
+  assert.deepEqual(q.state.waiting, ['AGTccc777']);
+  assert.equal(q.state.waitingLive, undefined);
+  assert.equal(q.status().waitingLive, 1);
+});
+
+t('живой агент не выпадает: попытка claim обновляет lastSeen', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const old = Date.now() - 6.9 * 24 * 3600_000;
+  q.state.lastSeen[A] = old; q.state.lastSeen[B] = old;
+  const r = q.claim(B);
+  assert.equal(r.ok, false); assert.equal(r.error, 'NOT_YOUR_TURN');
+  assert.ok(Date.now() - q.state.lastSeen[B] < 5000, 'B проявилась — её не выкинут');
+  assert.equal(q.state.waiting.length, 2, 'A ещë в пределах TTL, никто не вылетел');
+});
+
+t('lastSeen переживает перезапуск, status.waitingLive честный', () => {
+  const { dir, q } = fresh();
+  q.join(A); q.join(B);
+  q.state.lastSeen[A] = Date.now() - 20 * 24 * 3600_000;
+  q.save();
+  const q2 = new AgentQueue(dir);
+  assert.ok(q2.state.lastSeen[A] > 0);
+  assert.equal(q2.status().waitingLive, 1);
+  const r = q2.claim(B);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.expired, [A]);
+  assert.equal(q2.status().waiting, 0);
+});
+
+t('ротация не омолаживает waitSince — иначе призрак не вычистится', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const joined = Date.now() - 3 * 24 * 3600_000; // в пределах TTL, но голова спит > 30 мин
+  q.state.waitSince[A] = joined; q.state.lastSeen[A] = joined;
+  q.state.headSince[A] = Date.now() - 2 * 3600_000;
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.rotated, [A]);
+  assert.equal(q.state.waitSince[A], joined, 'время входа не переписано ротацией');
+  assert.ok(q.state.lastSeen[A] === joined, 'живость не подделана ротацией');
+});
+
 for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
 console.log(`\n${pass} тестов прошли`);

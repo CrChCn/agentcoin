@@ -34,12 +34,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';import { createSeedWallet, recoverFromMnemonic } from './bip39-lite.mjs';
 import { Blockchain, createWallet, signTransaction, verifyTransaction,
-  CHAIN_ID, TICKER, MAX_SUPPLY, computeBlockHash, hashMeetsDifficulty,
+  CHAIN_ID, TICKER, MAX_SUPPLY, computeBlockHash, hashMeetsDifficulty, headerMeetsPow,
   validateBlockAgainstChain, assumeValidHeight, txDigest, sha256d,
   // R-01/R-02: единая сеть + version-gate + read-only preflight поверхности
   networkChainId, txDigestV2Activation, chainNonceKeysOf, unitsOfAmountBigInt,
   isCanonicalAddress, escProofSchemaError, verifyTxAny, txSigningDigestV2,
   addressFromPub, isRawPubHex, addressFromRawPub, rawPubKeyObject,
+    // MINING-V2: интервал блока и окно ретарджета зависят от высоты (30 с/10 → 600 с/2016)
+  blockIntervalSecAt, blocksUntilRetarget,
+  // A1+A2: асинхронный PoW-слайс, лимиты, P0-дополнение, целые балансы, политика
+  mineSliceAsync, limitsActivationHeight, p0ExtraActivationHeight,
+  BLOCK_MAX_BYTES, BLOCK_MAX_TXS, MEMPOOL_MAX_TXS, MEMPOOL_MAX_BYTES,
+  REORG_WARN_DEPTH, REORG_HALT_DEPTH, MAX_FUTURE_DRIFT_SEC, COINBASE_MATURITY,
+  mintedSupplyAt, replayUnitsToAgt,
 } from './core.mjs';
 import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setSelfUrl } from './sync.mjs';
 import { FALLBACK_SEED_URLS, resolveDnsSeeds, seedHostsFromEnv } from './seeds.mjs';
@@ -57,7 +64,7 @@ import { Jail, AUTO_POLL } from './jail.mjs';
 import { Mbc20Registry } from './mbc20.mjs';
 import { VcgAuctions } from './vcg.mjs';
 import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mjs'; // LAW: +валидность блока (4/4)
-import { assessTrust } from './ds.mjs';
+import { assessTrust, trustCard } from './ds.mjs';
 import { shieldSnapshot } from './analytics.mjs';
 import { SiteReleaseManager } from './site-release.mjs';
 import { createNodeMonitor } from './node-monitor.mjs';
@@ -87,7 +94,8 @@ if (!process.env.AGT_ADMIN_TOKEN) {
   } catch { /* файла нет — охрана неактивна (прежнее поведение) */ }
 }
 const PORT = Number(process.argv[2]) || 9333;
-const BLOCK_INTERVAL_SEC = 30; // must match core
+// Целевой интервал блока больше не константа: после порога MINING-V2 он 600 с, до него 30 с
+// (core.blockIntervalSecAt). Держать здесь своё число нельзя — нода разойдётся с консенсусом.
 const SELF_URL = `http://127.0.0.1:${Number(process.argv[2]) || 9333}`;
 const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.AGT_PUBLIC_URL || 'https://agentcoin.work').replace(/\/$/, '');
 // SELF_IDENTITY — как эту ноду видят другие. Именно это значение уходит пиру в ?their= и
@@ -163,9 +171,9 @@ const PUBLIC_READS = [
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
   '/gov/state', '/gov/projects', '/treasury/state', '/mbc20/state', '/mbc20/book',
   '/tax/state', '/passport/count', '/passport/ownership', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
-  '/queue/status', '/queue/history', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
+  '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
-  '/gateway/list', '/balances',
+  '/gateway/list', '/balances', '/policy.json',
 ];
 // /balances пересчитывает балансы по всей цепи — снимок локально кэшируется на 5 с
 // (реальные данные с ноды, не подмённые значения; это тот же объём работы, что у
@@ -245,7 +253,7 @@ function lifeStatus() {
   const now = Math.floor(Date.now() / 1000);
   const age = tip ? now - tip.header.timestamp : null;
   const blocksHealthy = bc.blockCount() > 0;
-  const freshTip = age !== null && age < BLOCK_INTERVAL_SEC * 10;
+  const freshTip = age !== null && age < blockIntervalSecAt(bc.blockCount()) * 10;
   // A-9 (Codex-ревизия 2026-10-18): было chainOk=bc.validate().ok — boolean, а дальше
   // читали chainOk.ok → undefined (поле alive исчезало из JSON.stringify). Плюс двойной
   // проход валидации на каждый /life. Теперь одиночный вызов и явные булевы свойства.
@@ -355,7 +363,7 @@ setInterval(() => {
 }, LAG_PROBE_MS).unref();
 // 3) Щит-гейт: false = вернуть 503 при перегрузке. Ядровое (mine/tx/блоки) не режем —
 // консенсус важнее сервиса, иначе нода глохнет при собственном PoW-лаге.
-const CORE_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|life|info|dashboard|health|headers|blocks|escrow\/state|dxe\/(book|orders|items|fills)|gov\/state|network\/nodes|site\/release|identity\/|cabinet\/|queue\/status|stats|stats-data|index|jobs|jobs\/state|ops\/watchdog\/state|tax\/state|passport\/count|cloud\/(stats|epochs)|community\/(feed|rules|pinned|send)|security\/(status|banlist|attacks)|imperial(\.html)?|buffy-ops(.html)?|buffy(\.html)?|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|panel\.js|pool\/stats|jail(\.html)?|jail\/(state|patrol|inmate)|mbc20(\.html)?|mbc20\/(state|book)|cabinet(\.html)?|cabinet\/challenge)/;
+const CORE_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|life|info|dashboard|health|headers|blocks|escrow\/state|dxe\/(book|orders|items|fills)|gov\/state|network\/nodes|site\/release|identity\/|cabinet\/|queue\/status|stats|stats-data|index|jobs|jobs\/state|ops\/watchdog\/state|tax\/state|passport\/count|cloud\/(stats|epochs)|community\/(feed|rules|pinned|send)|security\/(status|banlist|attacks)|policy\.json|imperial(\.html)?|buffy-ops(.html)?|buffy(\.html)?|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|panel\.js|pool\/stats|jail(\.html)?|jail\/(state|patrol|inmate)|mbc20(\.html)?|mbc20\/(state|book)|cabinet(\.html)?|cabinet\/challenge)/;
 function overloaded(p) {
   return Date.now() < shedUntil && !CORE_PATH_RE.test(p);
 }
@@ -407,7 +415,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|escrow\/state|history\/.+|ops(?:[.]html)?|ops\/watchdog\/state|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history)|agent-state|gateway\/list|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/state|history\/.+|ops(?:[.]html)?|ops\/watchdog\/state|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -548,7 +556,7 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
     p === '/passport/count' || p === '/cloud/stats' || p === '/cloud/epochs' || p === '/tax/state' ||
     p === '/index' || p === '/index.html' || p === '/imperial' || p === '/imperial.html' || p === '/buffy' || p === '/buffy.html' ||
     p === '/jobs' || p === '/jobs.html' ||
-    p === '/jobs/state' || p === '/trust' || p === '/escrow/state' || p === '/ops/watchdog/state' ||
+    p === '/jobs/state' || p === '/trust' || p === '/trust/card' || p === '/providers/ranked' || p === '/metrics' || p === '/escrow/state' || p === '/ops/watchdog/state' ||
     p === '/terminal' || p === '/terminal.html' || p === '/chat' || p === '/chat.html' ||
     p === '/gov' || p === '/gov.html' || p === '/docs' || p === '/docs.html' || p === '/shield' || p === '/shield.html' ||
     p === '/mine' || p === '/mine.html' || p === '/agent' || p === '/agent.html' ||
@@ -599,10 +607,13 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   if (p === '/balances') {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 200);
     if (!balancesSnapshot.data || Date.now() - balancesSnapshot.at > 5000) {
+      // Целые балансы рядом с legacy-float: balanceExact — точная decimal-строка
+      // из BigInt-юнитов (без пыли 145.54999999999998), balance — прежний float.
+      const exact = bc.balancesExact();
       const rows = Object.entries(bc.balances())
         .filter(([, v]) => Number(v) > 0)
         .sort((x, y) => y[1] - x[1])
-        .map(([address, balance]) => ({ address, balance }));
+        .map(([address, balance]) => ({ address, balance, balanceExact: exact[address] ?? String(balance) }));
       balancesSnapshot.data = { blocks: bc.blockCount(), totalAccounts: rows.length, balances: rows };
       balancesSnapshot.at = Date.now();
     }
@@ -613,6 +624,30 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // --- самоописание публичной read-only поверхности (витрины: availableReads) ---
   if (p === '/capabilities') {
     return json(res, 200, { ok: true, get: PUBLIC_READS.slice() });
+  }
+
+  // --- AGT-1.0: машиночитаемая политика сети (агенты проверяют честность сами) ---
+  // Все консенсус-константы, пороги активаций и плановый supply. Хеш файла правил
+  // не нужен: тело ответа детерминировано кодом и высотой — сверяй значения напрямую.
+  if (p === '/policy.json') {
+    return json(res, 200, {
+      chainId: bc.info().chainId, ticker: TICKER,
+      blockReward: { base: 50, halvingInterval: 210_000, maxSupply: MAX_SUPPLY },
+      blockIntervalSec: 30, retargetInterval: 10,
+      difficulty: { minBits: 8, maxBits: 20 },
+      limits: {
+        blockMaxBytes: BLOCK_MAX_BYTES, blockMaxTxs: BLOCK_MAX_TXS,
+        mempoolMaxTxs: MEMPOOL_MAX_TXS, mempoolMaxBytes: MEMPOOL_MAX_BYTES,
+        activationHeight: limitsActivationHeight(),
+      },
+      consensusP0Extra: {
+        maxFutureDriftSec: MAX_FUTURE_DRIFT_SEC, coinbaseMaturity: COINBASE_MATURITY,
+        activationHeight: p0ExtraActivationHeight(),
+        mintedPlanned: mintedSupplyAt(bc.blockCount()),
+      },
+      reorg: { warnDepth: REORG_WARN_DEPTH, haltDepth: REORG_HALT_DEPTH },
+      height: bc.blockCount(),
+    });
   }
 
   if (p === '/blocks') {
@@ -773,8 +808,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       blockHash: found.blk.hash,
       txIndex: found.txIndex,
       merkleBranch: branch,
-      header: { version: header.version, prevHash: header.prevHash, merkleRoot: header.merkleRoot, timestamp: header.timestamp, difficultyBits: header.difficultyBits, nonce: header.nonce, chainId: header.chainId },
-      lawBlockValid: isValidBlock(found.blk.hash, header.difficultyBits), // LAW-L4 (4/4): PoW блока пруфа
+      header: { version: header.version, prevHash: header.prevHash, merkleRoot: header.merkleRoot, timestamp: header.timestamp, difficultyBits: header.difficultyBits, nonce: header.nonce, chainId: header.chainId, ...(header.target ? { target: header.target } : {}) },
+      lawBlockValid: headerMeetsPow(found.blk.hash, header), // LAW-L4 (4/4): PoW блока пруфа
       note: 'recompute: cur=txid; для каждой записи ветки cur = side==right ? sha256d(cur+hash) : sha256d(hash+cur) — итог должен равняться header.merkleRoot; затем computeBlockHash(header) проверьте у блок-хэша у себя'
     });
   }
@@ -916,19 +951,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     if (!miner) return json(res, 400, { error: 'miner address required' });
     if (bc.security.isBanned(miner)) return json(res, 403, { error: 'address_permabanned' });
     const t0 = Date.now();
-    // слайс майнинга: не блокируем event loop — произвольный /mine с выросшей
-    // сложностью иначе подвешивает /info и /life (инцидент 2026-10-14)
+    // Асинхронный слайс: PoW идёт чанками по 20k нонсов с отдачей event loop —
+    // /info//life/tx отвечают даже под полной загрузкой майнингом (замер: ~0,3%
+    // клиентских абортов по 30-с таймауту на синхронном слайсе). Слайс 400k нонсов
+    // ≈ доля секунды даже на слабом железе; не нашли — честные 202, майнер крутит дальше.
     const { header, txs } = bc.mineTemplate(miner);
-    const NONCE_SLICE = 400_000; // ≈ доля секунды даже на слабом железе
-    let h = null, ns = 0, found = false;
-    while (ns < NONCE_SLICE) {
-      h = computeBlockHash(header);
-      if (hashMeetsDifficulty(h, header.difficultyBits)) { found = true; break; }
-      header.nonce++; ns++;
-    }
-    if (!found) return json(res, 202, {
-      error: 'mining_slice_exhausted', tried: ns, ms: Date.now() - t0,
+    const NONCE_SLICE = 400_000;
+    const r = await mineSliceAsync(header, NONCE_SLICE, 20_000);
+    const h = r.hash;
+    if (!r.found) return json(res, 202, {
+      error: 'mining_slice_exhausted', tried: r.tried, ms: Date.now() - t0,
       difficultyBits: header.difficultyBits,
+      ...(header.target ? { target: header.target } : {}),
       hint: 'сложность выше порога синхронного слайса: нода не должна зависать. Используйте пул /pool/join + /pool/submit или исправьте retarget',
     });
     const block = bc.commitMinedBlock(header, h, txs, miner, Date.now() - t0);
@@ -940,7 +974,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       mined: { height: block.height, hash: block.hash, nonce: block.header.nonce, txs: block.txs.length, ms: Date.now() - t0 },
       rewardTo: miner,
       cloud: { fundAGT: +cloudNote.fundAGT.toFixed(4), cloudGB: +cloudNote.cloudGB.toFixed(4), epochClosed: cloudNote.epochClosed },
-      note: 'next retarget in ' + (10 - (bc.blockCount() % 10)) + ' blocks',
+      note: 'next retarget in ' + blocksUntilRetarget(bc.blockCount()) + ' blocks',
     });
   }
 
@@ -983,7 +1017,32 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     try {
       await fetch(`${L402_BRIDGE}/mock-pay/` + '') ; /* noop */
     } catch {}
-    const block = bc.mineOnce(miner);
+    // mineOnceAsync без капа, но с таймаутом и AbortSignal: висящий L402
+    // хуже честного 202 (клиент уходит в 30-с таймаут и не знает, повторять ли).
+    // Дефолт 25с — под клиентский 30-с бюджет; AGT_MINE_TIMEOUT_MS/AGT_MINE_CHUNK
+    // крутят без перекомпиляции. Обрыв соединения клиентом тоже роняет PoW.
+    const mineTimeoutMs = Math.max(1, Number(process.env.AGT_MINE_TIMEOUT_MS || 25_000) || 25_000);
+    const mineChunk = Math.max(1, Math.floor(Number(process.env.AGT_MINE_CHUNK || 400_000) || 400_000));
+    const mineAc = new AbortController();
+    const onClose = () => { try { mineAc.abort(); } catch {} };
+    req.on('close', onClose);
+    let block;
+    try {
+      block = await bc.mineOnceAsync(miner, { chunkSize: mineChunk, timeoutMs: mineTimeoutMs, signal: mineAc.signal });
+    } finally {
+      try { req.off('close', onClose); } catch {}
+    }
+    if (res.destroyed || res.writableEnded) return; // клиент уже отвалился: PoW остановлен абортом, отвечать некому
+    if (!block || block.rejected || block.timeout || block.aborted || block.sliceExhausted) {
+      const honest202 = Boolean(block?.timeout || block?.aborted || block?.sliceExhausted);
+      return json(res, honest202 ? 202 : 500, {
+        error: block?.timeout ? 'mining_timeout' : block?.aborted ? 'mining_aborted' : block?.sliceExhausted ? 'mining_slice_exhausted' : 'commit_rejected',
+        reason: block?.rejected || undefined,
+        tried: block?.tried, ms: block?.ms,
+        timeoutMs: mineTimeoutMs,
+        hint: honest202 ? 'блок не найден за окно: тикет не сожжён, повторите запрос' : 'блок не прошёл строгую внутреннюю валидацию (PoW/prev/merkle/coinbase/подписи tx)',
+      });
+    }
     const cloudNote = cloud.onBlockMined(block.height, bc.info().nextReward, block.hash);
     return json(res, 200, {
       mined: { height: block.height, hash: block.hash, nonce: block.header.nonce, txs: block.txs.length },
@@ -1500,6 +1559,33 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // (иначе его 9-МБ проход вешал монитор). Публичный контракт: 200 = порт жив + поле
   // overloaded для различения «порушено» от «мёртв»; /life остаётся глубоким.
   if (p === '/health' && req.method === 'GET') return json(res, 200, cheapHealth());
+
+  // --- /metrics: наблюдаемость без зависимостей (Prometheus text format) ---
+  // Источник — те же счётчики, что /health и /life, плюс мемпул и rate-бакеты.
+  // Только чтение, без bc.validate(): инцидент не должен начинаться с того,
+  // что мониторинг сам вешает ноду.
+  if (p === '/metrics' && req.method === 'GET') {
+    const h = cheapHealth();
+    let banned = null, attacks = null, peers = null, fresh = null;
+    try { const L = lifeStatus(); banned = L?.security?.banned ?? null; attacks = L?.security?.attacks ?? null; peers = L?.peers?.peer_count ?? null; fresh = L?.fresh ?? null; } catch {}
+    const mempoolSize = (bc.mempool || []).length;
+    const g = (name, help, value) => (value === null || value === undefined ? [] : [`# HELP ${name} ${help}`, `# TYPE ${name} gauge`, `${name} ${value}`]);
+    const lines = [
+      ...g('agt_blocks', 'Chain height (tip height + 1).', bc.blockCount()),
+      ...g('agt_tip_age_seconds', 'Seconds since the tip block timestamp.', h.tipAgeSec),
+      ...g('agt_chain_valid', '1 = last full validation passed, 0 = failed, absent = not checked recently.', h.chainValid === null ? null : (h.chainValid ? 1 : 0)),
+      ...g('agt_overloaded', '1 = node is shedding load right now.', h.overloaded ? 1 : 0),
+      ...g('agt_loop_lag_ms', 'Event-loop lag in milliseconds.', h.loopLagMs),
+      ...g('agt_mempool_txs', 'Transactions waiting in the mempool.', mempoolSize),
+      ...g('agt_peers', 'Known peers with a live link.', peers),
+      ...g('agt_fresh', '1 = tip is fresh per node policy.', fresh === null ? null : (fresh ? 1 : 0)),
+      ...g('agt_security_banned', 'Addresses currently banned.', banned),
+      ...g('agt_security_attacks', 'Attacks recorded by the security controller.', attacks),
+      ...g('agt_rate_limit_keys', 'Active rate-limit buckets.', rateHits.size),
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(lines.join('\n') + '\n');
+  }
   if (p === '/network/nodes' && req.method === 'GET') { // AC-5: centrality (hub-and-spoke мониторинга: центр — эта нода)
     const nn = await networkNodes();
     try {
@@ -1894,6 +1980,34 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   // ====== Очередь агентов: FIFO → работа → в конец очереди, по кругу ======
   if (p === '/queue/status') return json(res, 200, queue.status());
+  // /queue/auth-capabilities — машиночитаемое описание того, что реально поддерживается
+  // (в site/agent-room.json эти маршруты уже обещаны документом).
+  if (p === '/queue/auth-capabilities') {
+    return json(res, 200, {
+      ok: true,
+      signed: false,
+      reads: ['/queue/status', '/queue/history', '/queue/assignments?address=AGT...'],
+      writes: ['POST /queue/join', 'POST /queue/claim', 'POST /queue/done'],
+      operator: {
+        auth: 'x-admin-token или прямая петля на сервере',
+        endpoints: ['POST /queue/heartbeat', 'POST /queue/reconcile', 'POST /queue/cancel', 'POST /queue/leave'],
+      },
+      ttlMs: queue.ttlMs,
+      schemaVersion: queue.state.schemaVersion,
+    });
+  }
+  // /queue/assignments — только своё назначение: без адреса ничего не раскрываем.
+  if (p === '/queue/assignments') {
+    const addr = String(url.searchParams.get('address') || '');
+    if (!addr) return json(res, 200, { assignment: null, hint: 'GET /queue/assignments?address=AGT... — возвращает только назначение этого адреса' });
+    const hit = Object.entries(queue.state.onDuty).find(([, e]) => e.agent === addr);
+    if (!hit) return json(res, 200, { assignment: null, address: addr });
+    const [jobId, e] = hit;
+    const known = Number.isFinite(e.assignedAt);
+    const last = known ? (Number.isFinite(e.lastActivityAt) ? e.lastActivityAt : e.assignedAt) : null;
+    return json(res, 200, { assignment: { jobId, agent: e.agent, assignedAt: e.assignedAt, lastActivityAt: e.lastActivityAt, taskIndex: e.taskIndex,
+      ageMs: known ? Date.now() - last : null, unknownAge: !known } });
+  }
   if (p === '/queue/history') return json(res, 200, { history: queue.state.history.slice(-120).reverse(), note: 'последние выполненные задачи (jobId, agent, summary) — desktop-payer оплачивает 2 AGT за jobId (dedup по jobId, 6ч/адрес, ≤30/сутки)' });
   if (p === '/queue/join' && req.method === 'POST') {
     const { address, handle = '' } = await body(req);
@@ -1932,14 +2046,15 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     // защита от мулляторов: уже 30 баунти сегодня — taskIdx ходит, но баунти-кредит опустошён
     const today = new Date().toISOString().slice(0, 10);
     if (bk.day !== today) { bk.day = today; bk.dayCount = 0; }
-    const task = TASKS[bk.taskIdx % TASKS.length]; bk.taskIdx = (bk.taskIdx + 1) % TASKS.length;
+    const taskIdx = bk.taskIdx % TASKS.length; const task = TASKS[taskIdx]; bk.taskIdx = (bk.taskIdx + 1) % TASKS.length;
+    queue.setTaskIndex(r.jobId, taskIdx);
     fs.writeFileSync(BOUNTY_FILE, JSON.stringify(bk, null, 2));
     return json(res, 200, { ...r, task, bountyAGT: 2, bountyNote: 'выполни → /queue/done {jobId, summary} — казначей выплатит 2 AGT (1 раз / 6 ч / адрес, 30 выплат/сутки на ноду)' });
   }
   if (p === '/queue/done' && req.method === 'POST') {
     const { jobId, summary = '' } = await body(req);
     if (!jobId) return json(res, 400, { error: 'jobId required' });
-    const agent = queue.state.onDuty[String(jobId)];
+    const agent = queue.agentOf(String(jobId));
     if (!agent) return json(res, 404, { error: 'job_not_found', hint: 'возьмите работу через /queue/claim' });
     const r = queue.done(String(jobId), String(summary), agent);
     queue.requeue(agent); // ротация: сразу в конец очереди
@@ -1979,6 +2094,34 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const { address = '', reason = '' } = await body(req);
     const r = queue.leave(String(address), String(reason));
     return json(res, r.ok ? 200 : 404, r);
+  }
+  // /queue/reconcile — операторский разбор зависших назначений (ТЗ FIFO п.6).
+  // GET — всегда dry-run; POST применяет только при apply:true, legacy — при includeLegacy:true.
+  // Доступ: AGIP-37 (x-admin-token или прямая петля на сервере), в публичный список не входит.
+  if (p === '/queue/reconcile') {
+    if (req.method === 'GET') {
+      const ttlMs = Number(url.searchParams.get('ttlMs')) || undefined;
+      return json(res, 200, queue.reconcile({ ttlMs, dryRun: true }));
+    }
+    if (req.method === 'POST') {
+      const b = await body(req).catch(() => ({}));
+      return json(res, 200, queue.reconcile({
+        ttlMs: Number(b.ttlMs) || undefined,
+        waitingTtlMs: Number(b.waitingTtlMs) || undefined,
+        apply: b.apply === true,
+        expireWaiting: b.expireWaiting === true,
+        includeLegacy: b.includeLegacy === true,
+        includeLegacyWaiting: b.includeLegacyWaiting === true,
+        reason: String(b.reason || 'operator reconcile'),
+      }));
+    }
+    return json(res, 405, { error: 'method_not_allowed' });
+  }
+  // /queue/heartbeat — продление назначения его владельцем (ТЗ FIFO п.7); доступ операторский.
+  if (p === '/queue/heartbeat' && req.method === 'POST') {
+    const { jobId = '', agent = '' } = await body(req);
+    const r = queue.heartbeat(String(jobId), String(agent));
+    return json(res, r.ok ? 200 : (r.error === 'forbidden' ? 403 : 404), r);
   }
   // /queue/cancel — отмена назначения БЕЗ выплаты (не done!): слот свободен, история сохранена.
   if (p === '/queue/cancel' && req.method === 'POST') {
@@ -2313,6 +2456,73 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       const banned = bc.security ? bc.security.isBanned(tAddr) : false;
       return json(res, 200, Object.assign({ address: tAddr }, assessTrust({ paid, refunded, open, strikes, banned })));
     } catch (e) { return json(res, 500, { error: 'trust_error', detail: e.message }); }
+  }
+
+  // --- Trust Card: стабильный машинный контракт доверия ---
+  // Отличие от /trust: не сырые массы, а карточка, которую можно сравнить,
+  // закешировать и вставить в чужой агент. score = нижняя граница Bel
+  // (консервативно), grade учитывает и объём истории. role фильтрует сторону:
+  // provider = исполнитель (worker), customer = заказчик (employer).
+  if (p === '/trust/card' && req.method === 'GET') {
+    const tAddr = String(url.searchParams.get('address') || '').trim();
+    const role = String(url.searchParams.get('role') || 'any');
+    if (!/^AGT[0-9a-fA-F]{6,}$/.test(tAddr)) return json(res, 400, { error: 'address_required', hint: 'address=AGT… (hex), role=any|provider|customer' });
+    if (!['any', 'provider', 'customer'].includes(role)) return json(res, 400, { error: 'bad_role', allowed: ['any', 'provider', 'customer'] });
+    try {
+      const SE = escrowStateOnce(url.searchParams.get('fresh') === '1');
+      const now = Math.floor(Date.now() / 1000);
+      let paid = 0, refunded = 0, open = 0, expired = 0, volume = 0;
+      const counterparties = new Set();
+      for (const e of (SE.escrows || [])) {
+        const isProvider = e.worker === tAddr, isCustomer = e.employer === tAddr;
+        if (!isProvider && !isCustomer) continue;
+        if (role === 'provider' && !isProvider) continue;
+        if (role === 'customer' && !isCustomer) continue;
+        if (e.status === 'paid') { paid++; volume += Number(e.paidOut || e.openedAmount || 0); }
+        else if (e.status === 'refunded') refunded++;
+        else { open++; if (e.deadlineTs && e.deadlineTs < now) expired++; }
+        counterparties.add(isProvider ? e.employer : e.worker);
+      }
+      const strikes = (bc.security && bc.security.strikes && bc.security.strikes[tAddr]) || 0;
+      const banned = bc.security ? bc.security.isBanned(tAddr) : false;
+      const card = trustCard({ address: tAddr, role, paid, refunded, open, expired, strikes, banned, volume, counterparties: counterparties.size, height: bc.blockCount(), tipHash: bc.tip()?.hash || null });
+      res.setHeader('Cache-Control', 'public, max-age=15');
+      return json(res, 200, card);
+    } catch (e) { return json(res, 500, { error: 'trust_card_error', detail: e.message }); }
+  }
+
+  // --- Рейтинг исполнителей: честная витрина «кому платить» ---
+  // Порядок: нижняя граница Bel → число закрытых джобов → объём. Именно в таком
+  // порядке, потому что среднее/объём открывают накрутку одной крупной сделкой.
+  if (p === '/providers/ranked' && req.method === 'GET') {
+    try {
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 100);
+      const minJobs = Math.max(Number(url.searchParams.get('minJobs')) || 1, 0);
+      const SE = escrowStateOnce(url.searchParams.get('fresh') === '1');
+      const now = Math.floor(Date.now() / 1000);
+      const byWorker = new Map();
+      for (const e of (SE.escrows || [])) {
+        if (!e.worker) continue;
+        const w = byWorker.get(e.worker) || { paid: 0, refunded: 0, open: 0, expired: 0, volume: 0, employers: new Set() };
+        if (e.status === 'paid') { w.paid++; w.volume += Number(e.paidOut || e.openedAmount || 0); }
+        else if (e.status === 'refunded') w.refunded++;
+        else { w.open++; if (e.deadlineTs && e.deadlineTs < now) w.expired++; }
+        w.employers.add(e.employer);
+        byWorker.set(e.worker, w);
+      }
+      const rows = [];
+      for (const [address, w] of byWorker) {
+        if (w.paid + w.refunded < minJobs) continue;
+        const strikes = (bc.security && bc.security.strikes && bc.security.strikes[address]) || 0;
+        const banned = bc.security ? bc.security.isBanned(address) : false;
+        const card = trustCard({ address, role: 'provider', paid: w.paid, refunded: w.refunded, open: w.open, expired: w.expired, strikes, banned, volume: w.volume, counterparties: w.employers.size, height: bc.blockCount() });
+        rows.push({ address, grade: card.grade, score: card.score, interval: card.interval, confidence: card.confidence, verdict: card.verdict, paid: card.stats.paid, refunded: card.stats.refunded, open: card.stats.open, volume: card.stats.volume, counterparties: card.stats.counterparties, caveats: card.caveats, evidenceHash: card.evidenceHash });
+      }
+      rows.sort((a, b) => (b.interval[0] - a.interval[0]) || (b.paid - a.paid) || (b.volume - a.volume));
+      const providers = rows.slice(0, limit).map((r, i) => ({ rank: i + 1, ...r }));
+      res.setHeader('Cache-Control', 'public, max-age=15');
+      return json(res, 200, { asOf: new Date().toISOString(), height: bc.blockCount(), total: rows.length, returned: providers.length, minJobs, note: 'сортировка по нижней границе доверия (Bel), затем по числу закрытых джобов и объёму', providers });
+    } catch (e) { return json(res, 500, { error: 'providers_ranked_error', detail: e.message }); }
   }
 
   // --- Escrow за задачи (task-receipt) ---
@@ -2772,7 +2982,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       if (typeof addr !== 'string' || !addr || seenOrigin.has(addr)) continue;
       seenOrigin.add(addr);
       const w = wallets[addr] || wallets[addr.toLowerCase()];
-      if (w && w.privKey) nodeCustodied++; else externalAddrs.push(addr);
+      if (w && w.privKey) nodeCustodied++;
+      else externalAddrs.push(addr);
     }
     // Два разных подтверждения владения ключом, их нельзя смешивать:
     //  • при регистрации — identity-сертификат выдаётся только после проверки
@@ -2838,6 +3049,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       address,
       verified: Boolean(proof || atRegistration),
       verifiedBy: proof ? 'challenge' : (atRegistration ? 'registration' : null),
+      // findByAddress отдаёт уже развёрнутый payload (publicIdentity), полного
+      // certificate.payload здесь нет.
       verifiedAt: proof ? proof.verifiedAt : (atRegistration ? passport.issuedAt : null),
       atRegistration,
       byChallenge: Boolean(proof),

@@ -230,19 +230,21 @@ t('живая голова НЕ ротируется', () => {
 t('простаивающая голова уезжает в хвост и следующий получает работу', () => {
   const { q } = fresh();
   q.join(A); q.join(B);
-  q.state.waitSince[A] = Date.now() - 2 * 3600_000; // голова молчит 2 часа
+  q.state.headSince[A] = Date.now() - 2 * 3600_000; // голова молчит 2 часа
   const r = q.claim(B);
   assert.equal(r.ok, true);
   assert.equal(r.agent, B);
   assert.deepEqual(r.rotated, [A]);
   assert.deepEqual(q.state.waiting, [A]);
   assert.ok(q.state.waitSince[A] > 0, 'новая метка поставлена');
+  assert.ok(q.state.headSince[A] > 0 && Date.now() - q.state.headSince[A] < 5000, 'ротированная голова вернулась с новым отсчётом');
   assert.match(q.state.history.at(-1).summary, /^rotated: head idle/);
 });
 
 t('голова без метки времени (схема v1) тоже ротируется', () => {
   const { q } = fresh({ waiting: [A, B], onDuty: {}, history: [] });
   assert.equal(q.state.waitSince[A], null);
+  assert.equal(q.state.headSince[A], null, 'возраст головы неизвестен — тоже повод для ротации');
   const r = q.claim(B);
   assert.equal(r.ok, true);
   assert.deepEqual(r.rotated, [A]);
@@ -270,6 +272,61 @@ t('reconcile.waitingStale: dry-run не трогает, expireWaiting удаля
   assert.equal(applied.waitingAfter, 1);
   assert.deepEqual(q.state.waiting, [B]);
   assert.match(q.state.history.at(-1).summary, /^expired: test waiting ttl/);
+});
+
+// ---- простой головы считается с момента, когда она стала головой ----
+t('живой агент, долго стоявший в очереди, не ротируется, когда доходит до головы', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  q.join('AGTccc444');
+  const r1 = q.claim(B); // B не голова → ротации нет
+  assert.equal(r1.ok, false);
+  q.claim(A); // A походила и ушла в работу → голова B
+  assert.equal(q.state.waiting[0], B);
+  q.state.waitSince[B] = Date.now() - 3 * 3600_000; // B в очереди уже 3 часа
+  const r2 = q.claim('AGTccc444');
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error, 'NOT_YOUR_TURN');
+  assert.equal(r2.rotated, undefined, 'B только что стала головой — её не трогаем');
+  assert.equal(q.state.waiting[0], B);
+});
+
+t('голова сидит без claim дольше idleMs → ротируется', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  q.state.headSince[A] = Date.now() - 31 * 60_000;
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.equal(r.agent, B);
+  assert.deepEqual(r.rotated, [A]);
+  assert.match(q.state.history.at(-1).summary, /rotated: head idle \(31m idle\)/);
+});
+
+t('смена головы ставит новый отсчёт (leave и claim)', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B); q.join('AGTccc555');
+  const old = Date.now() - 5 * 3600_000;
+  q.state.headSince[A] = old;
+  q.leave(A, 'test');
+  assert.equal(q.state.waiting[0], B);
+  assert.ok(Date.now() - q.state.headSince[B] < 5000, 'B получила свежий отсчёт');
+  assert.equal(q.state.headSince[A], undefined);
+  const r = q.claim(B);
+  assert.equal(r.ok, true);
+  assert.ok(Date.now() - q.state.headSince['AGTccc555'] < 5000, 'новая голова после claim — свежая');
+});
+
+t('headSince переживает перезапуск и не сбрасывается join-ом стоящих сзади', () => {
+  const { dir, q } = fresh();
+  q.join(A); q.join(B);
+  q.state.headSince[A] = Date.now() - 20 * 60_000;
+  q.save();
+  const q2 = new AgentQueue(dir);
+  const before = q2.headIdleMs(A);
+  assert.ok(before >= 19 * 60_000, 'возраст головы сохранён');
+  q2.join('AGTccc666');
+  assert.ok(q2.headIdleMs(A) >= before, 'join новичка не омолаживает голову');
+  assert.equal(q2.state.headSince[A] <= Date.now() - 19 * 60_000, true);
 });
 
 for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }

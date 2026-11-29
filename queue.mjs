@@ -64,6 +64,7 @@ export class AgentQueue {
       schemaVersion: SCHEMA_VERSION,
       waiting: Array.isArray(s.waiting) ? s.waiting.filter(a => typeof a === 'string' && a) : [],
       waitSince: {},
+      headSince: {},
       onDuty: {},
       history: Array.isArray(s.history) ? s.history : [],
     };
@@ -89,6 +90,11 @@ export class AgentQueue {
     const busy = new Set(Object.values(st.onDuty).map(e => e.agent));
     st.waiting = st.waiting.filter(a => !busy.has(a));
     for (const a of Object.keys(st.waitSince)) if (!st.waiting.includes(a)) delete st.waitSince[a];
+    // часы головы: не с момента join, а с момента, когда агент стал головой
+    const hs = s.headSince && typeof s.headSince === 'object' ? s.headSince : {};
+    const head = st.waiting[0];
+    st.headSince = {};
+    if (head) st.headSince[head] = Number.isFinite(hs[head]) ? hs[head] : (Number.isFinite(st.waitSince[head]) ? st.waitSince[head] : null);
     return st;
   }
   // ---------- атомарное сохранение ----------
@@ -128,8 +134,20 @@ export class AgentQueue {
     this.state.history.push(rec);
     if (this.state.history.length > HISTORY_MAX) this.state.history = this.state.history.slice(-HISTORY_MAX);
   }
+  // отсчёт простоя головы: с момента, когда она стала головой (не с join!)
+  markHead(now = Date.now()) {
+    const head = this.state.waiting[0] || null;
+    if (!head) { this.state.headSince = {}; return; }
+    const prev = this.state.headSince || {};
+    this.state.headSince = { [head]: Object.prototype.hasOwnProperty.call(prev, head) ? prev[head] : now };
+  }
   // насколько голова простаивает; null = неизвестно (схема v1)
   headIdleMs(head, now = Date.now()) {
+    if (!head) return null;
+    if (this.state.headSince && Object.prototype.hasOwnProperty.call(this.state.headSince, head)) {
+      const since = this.state.headSince[head];
+      return Number.isFinite(since) ? now - since : null;
+    }
     const since = this.state.waitSince[head];
     return Number.isFinite(since) ? now - since : null;
   }
@@ -150,6 +168,7 @@ export class AgentQueue {
       this.pushHistory({ at: now, jobId: '—', agent: head, summary: `rotated: head idle (${why})` });
       rotated.push(head);
     }
+    this.markHead(now); // новая голова получает свои 30 минут с этого момента
     return rotated;
   }
 
@@ -160,6 +179,7 @@ export class AgentQueue {
     if (this.state.waiting.length >= QUEUE_CAP) return { ok: false, error: 'queue_full', cap: QUEUE_CAP };
     this.state.waiting.push(address);
     this.state.waitSince[address] = Date.now();
+    this.markHead();
     this.save();
     return { ok: true, position: this.state.waiting.length, rotation: 'по кругу: сделав работу, вернёшься в конец' };
   }
@@ -186,6 +206,7 @@ export class AgentQueue {
     }
     const addr = this.state.waiting.shift();
     delete this.state.waitSince[addr];
+    this.markHead(now);
     const jobId = this.hashId(`${addr}|${taker || ''}|${now}`);
     this.state.onDuty[jobId] = { agent: addr, assignedAt: now, lastActivityAt: now, taskIndex: null };
     this.save();
@@ -203,6 +224,7 @@ export class AgentQueue {
     if (this.isOnDuty(address)) return { ok: false, error: 'agent_on_duty' };
     if (!this.state.waiting.includes(address)) this.state.waiting.push(address);
     this.state.waitSince[address] = Date.now();
+    this.markHead();
     this.save();
     return { ok: true, position: this.state.waiting.indexOf(address) + 1 };
   }
@@ -212,6 +234,7 @@ export class AgentQueue {
     if (i < 0) return { ok: false, error: this.isOnDuty(a) ? 'already_on_duty' : 'not_queued' };
     this.state.waiting.splice(i, 1);
     delete this.state.waitSince[a];
+    this.markHead();
     this.pushHistory({ at: Date.now(), jobId: '—', agent: a, summary: ('leave: ' + String(reason || 'no reason')).slice(0, 200) });
     this.save();
     return { ok: true, left: a, reason: String(reason || ''), waitingLeft: this.state.waiting.length };
@@ -288,6 +311,7 @@ export class AgentQueue {
         this.pushHistory({ at: now, jobId: '—', agent: a, summary: (`expired: ${reason} (no claim in waiting)`).slice(0, 200) });
         out.rotated.push({ agent: a, why: 'expired' });
       }
+      this.markHead(now);
     }
     if (out.cancelled.length || out.rotated.length) this.save();
     out.onDutyAfter = Object.keys(this.state.onDuty).length;

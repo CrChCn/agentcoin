@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+/* Тесты очереди AgentCoin (ТЗ FIFO, п. 9: пункты 1–15 — unit на AgentQueue).
+   Запуск: node test/queue-v2.mjs
+   Пункты 16–17 (операторские роуты закрыты) проверяются на live-ноде:
+     curl -s -o /dev/null -w '%{http_code}' https://agentcoin.work/queue/reconcile            # 403
+     curl -s -o /dev/null -w '%{http_code}' -H 'x-admin-token: wrong' https://agentcoin.work/queue/reconcile # 403
+     ssh ... curl -s 'http://127.0.0.1:9335/queue/reconcile?dryRun=1'                          # 200
+*/
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { AgentQueue } from '../queue.mjs';
+
+const A = 'AGTaaa111', B = 'AGTbbb222', C = 'AGTccc333';
+let pass = 0;
+const dirs = [];
+function fresh(raw = null) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agtq-'));
+  dirs.push(dir);
+  if (raw !== null) fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify(raw, null, 2));
+  return { dir, q: new AgentQueue(dir) };
+}
+function t(name, fn) { fn(); pass++; console.log('ok ' + pass + ' - ' + name); }
+
+// 1
+t('пустая очередь → QUEUE_EMPTY', () => {
+  const { q } = fresh();
+  const r = q.claim(A);
+  assert.equal(r.ok, false); assert.equal(r.error, 'QUEUE_EMPTY');
+});
+
+// 2
+t('не голова FIFO → NOT_YOUR_TURN', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const r = q.claim(B);
+  assert.equal(r.ok, false); assert.equal(r.error, 'NOT_YOUR_TURN'); assert.equal(r.position, 2);
+});
+
+// 3
+t('claim головы создаёт назначение с timestamp', () => {
+  const { q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  assert.equal(r.ok, true);
+  const e = q.entryOf(r.jobId);
+  assert.equal(e.agent, A);
+  assert.ok(Number.isFinite(e.assignedAt));
+  assert.ok(Number.isFinite(e.lastActivityAt));
+  assert.equal(q.state.onDuty[r.jobId].taskIndex, null);
+});
+
+// 4
+t('повторный claim своего назначения → тот же jobId', () => {
+  const { q } = fresh();
+  q.join(A);
+  const first = q.claim(A);
+  const again = q.claim(A);
+  assert.equal(again.ok, true); assert.equal(again.repeat, true); assert.equal(again.jobId, first.jobId);
+});
+
+// 5
+t('done закрывает job и позволяет вернуть агента в конец', () => {
+  const { q } = fresh();
+  q.join(A); q.join(B);
+  const r = q.claim(A);
+  q.done(r.jobId, 's'.repeat(50), A);
+  assert.equal(q.entryOf(r.jobId), null);
+  assert.equal(q.state.history.at(-1).jobId, r.jobId);
+  q.requeue(A);
+  assert.deepEqual(q.state.waiting, [B, A]);
+});
+
+// 6
+t('cancel освобождает слот и пишет history', () => {
+  const { q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const c = q.cancel(r.jobId, 'test reason');
+  assert.equal(c.ok, true);
+  assert.equal(q.state.onDuty[r.jobId], undefined);
+  const last = q.state.history.at(-1);
+  assert.equal(last.jobId, r.jobId);
+  assert.match(last.summary, /^cancelled: test reason/);
+  assert.equal(q.cancel(r.jobId).ok, false);
+});
+
+// 7
+t('старый формат onDuty {jobId: "AGT..."} грузится', () => {
+  const { q } = fresh({ waiting: [B], onDuty: { job_old: A }, history: [] });
+  const e = q.entryOf('job_old');
+  assert.equal(e.agent, A);
+  assert.equal(e.assignedAt, null);
+  assert.equal(e.legacy, true);
+  assert.equal(q.isOnDuty(A), true);
+  // адрес из onDuty не остаётся в waiting
+  assert.deepEqual(q.state.waiting, [B]);
+});
+
+// 8
+t('старое назначение без возраста → needs_review', () => {
+  const { q } = fresh({ waiting: [], onDuty: { job_old: A }, history: [] });
+  const r = q.reconcile({ apply: false });
+  assert.deepEqual(r.candidates, []);
+  assert.equal(r.needsReview.length, 1);
+  assert.equal(r.needsReview[0].jobId, 'job_old');
+});
+
+// 9
+t('свежий job не stale', () => {
+  const { q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const rec = q.reconcile({ ttlMs: 24 * 3600_000, apply: false });
+  assert.deepEqual(rec.candidates, []);
+  assert.equal(rec.onDutyAfter, 1);
+  assert.equal(q.entryOf(r.jobId).agent, A);
+});
+
+// 10
+t('старый job — кандидат только в dry-run', () => {
+  const { q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const old = Date.now() - 30 * 24 * 3600_000;
+  q.state.onDuty[r.jobId].assignedAt = old;
+  q.state.onDuty[r.jobId].lastActivityAt = old;
+  const dry = q.reconcile({ ttlMs: 24 * 3600_000, dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.candidates.length, 1);
+  assert.equal(dry.cancelled.length, 0);
+  assert.ok(q.entryOf(r.jobId));
+});
+
+// 11
+t('dry-run не меняет queue.json', () => {
+  const { dir, q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const old = Date.now() - 48 * 3600_000;
+  q.state.onDuty[r.jobId].assignedAt = old;
+  q.state.onDuty[r.jobId].lastActivityAt = old;
+  q.save();
+  const before = fs.readFileSync(path.join(dir, 'queue.json'), 'utf8');
+  q.reconcile({ ttlMs: 3600_000, dryRun: true });
+  assert.equal(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'), before);
+});
+
+// 12
+t('apply меняет состояние и пишет history', () => {
+  const { dir, q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const old = Date.now() - 48 * 3600_000;
+  q.state.onDuty[r.jobId].assignedAt = old;
+  q.state.onDuty[r.jobId].lastActivityAt = old;
+  q.save();
+  const res = q.reconcile({ ttlMs: 3600_000, apply: true, reason: 'operator-reviewed stale assignments' });
+  assert.equal(res.dryRun, false);
+  assert.equal(res.cancelled.length, 1);
+  assert.equal(res.onDutyAfter, 0);
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'));
+  assert.deepEqual(onDisk.onDuty, {});
+  assert.match(onDisk.history.at(-1).summary, /^cancelled: operator-reviewed stale assignments/);
+  assert.equal(q.state.waiting.length, 0, 'stale-агент не вставляется в голову');
+});
+
+// 13
+t('битый tmp не уничтожает рабочий queue.json', () => {
+  const { dir, q } = fresh();
+  q.join(A);
+  const before = fs.readFileSync(path.join(dir, 'queue.json'), 'utf8');
+  // превращаем tmp в каталог → запись невозможна
+  fs.mkdirSync(path.join(dir, 'queue.json.tmp'));
+  const ok = q.save();
+  assert.equal(ok, false);
+  assert.equal(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'), before);
+});
+
+// 14
+t('перезапуск сохраняет waiting/onDuty/history', () => {
+  const { dir, q } = fresh();
+  q.join(A); q.join(B);
+  const r = q.claim(A);
+  q.setTaskIndex(r.jobId, 4);
+  const q2 = new AgentQueue(dir);
+  assert.deepEqual(q2.state.waiting, [B]);
+  assert.equal(q2.agentOf(r.jobId), A);
+  assert.equal(q2.entryOf(r.jobId).taskIndex, 4);
+  assert.equal(q2.state.schemaVersion, 2);
+});
+
+// 15
+t('дубли адресов в waiting/onDuty не создаются', () => {
+  const { q } = fresh({ waiting: [A, A, B], onDuty: {}, history: [] });
+  assert.deepEqual(q.state.waiting, [A, B]);
+  q.join(A); q.join(A);
+  assert.deepEqual(q.state.waiting, [A, B]);
+  const r = q.claim(A);
+  q.join(A); // уже в работе
+  assert.equal(q.state.waiting.includes(A), false);
+  assert.equal(q.state.onDuty[r.jobId].agent, A);
+  assert.equal(q.requeue(A).ok, false, 'requeue работающего агента запрещён');
+});
+
+// бонус: heartbeat владельца продлевает, чужой — 403-эквивалент
+t('heartbeat: только владелец назначения', () => {
+  const { q } = fresh();
+  q.join(A);
+  const r = q.claim(A);
+  const t0 = q.entryOf(r.jobId).lastActivityAt;
+  const bad = q.heartbeat(r.jobId, B, t0 + 1000);
+  assert.equal(bad.ok, false); assert.equal(bad.error, 'forbidden');
+  const good = q.heartbeat(r.jobId, A, t0 + 1000);
+  assert.equal(good.ok, true);
+  assert.equal(q.entryOf(r.jobId).lastActivityAt, t0 + 1000);
+});
+
+for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
+console.log(`\n${pass} тестов прошли`);

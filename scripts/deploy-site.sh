@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/agent-room.json site/404.html site/assets/agt-lang.js)
+FILES=(site/imperial.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/agent-room.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py)
 # каталоги копируются целиком (словари английской версии страниц)
 DIRS=(site/assets/i18n)
 
@@ -28,6 +28,10 @@ for d in "${DIRS[@]}"; do [ -d "$d" ] || die "нет каталога $d"; done
 grep -q 'id="stream"' site/imperial.html || die "в imperial.html нет модуля эфира — собери stream/build-site-stream.mjs"
 grep -q 'data-agt-page="404"' site/404.html || die "404.html потерял data-agt-page=404 — без него не грузится словарь EN"
 [ -f site/assets/i18n/en-404.json ] || die "нет site/assets/i18n/en-404.json — английская 404 не заработает"
+[ -f site/assets/i18n/en-docs.json ] || die "нет site/assets/i18n/en-docs.json — английские доки не заработают"
+grep -q 'data-agt-page="docs"' site/docs/index.html || die "site/docs/index.html потерял data-agt-page=docs"
+grep -q 'data-agt-page="docs"' site/docs/AGENTCOIN-SDK.html || die "site/docs/AGENTCOIN-SDK.html потерял data-agt-page=docs"
+cmp -s sdk/agentcoin.py site/docs/agentcoin.py || die "site/docs/agentcoin.py расходится с sdk/agentcoin.py — обнови копию (curl отдаёт именно её)"
 
 # ключ прода деплоя (если лежит в ~/.ssh) — иначе обычный ssh/default agent
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
@@ -66,7 +70,7 @@ else
 fi
 
 echo "→ проверка прода"
-for u in / /404.html /agent-room.json /assets/i18n/en-404.json; do
+for u in / /404.html /agent-room.json /assets/i18n/en-404.json /docs/ /docs/AGENTCOIN-SDK.html /docs/agentcoin.py /agent.txt; do
   echo "  $u HTTP $(curl -s -m 20 -o /dev/null -w '%{http_code}' "https://agentcoin.work$u?cb=$(date +%s)")"
 done
 code=$(curl -s -m 20 -o /tmp/agt-deploy-check.html -w '%{http_code}' "https://agentcoin.work/?cb=$(date +%s)")

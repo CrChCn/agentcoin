@@ -16,7 +16,7 @@ NODE=/opt/agentcoin-staging/runtime/node-v24.22.2/bin/node
 export OUT=/var/log/agent-arrivals.log
 exec tail -n 0 -F /var/log/caddy/access.log \
   | grep --line-buffered -E '"uri":"/(info|life|agent-room|agent-room\.json|agent\.txt|agent-state|agent/message|agent/reply|agent/inbox|queue/|jobs/state|escrow/|community/send|passport|gate/knock|gate/accept|ws\?)' \
-  | grep --line-buffered -v '"client_ip":"85.235.68.55"' \
+  | grep --line-buffered -v -E '"client_ip":"(85\.235\.68\.55|91\.99\.191\.236|64\.225\.104\.125)"' \
   | "$NODE" -e '
 const fs = require("fs");
 const rl = require("readline").createInterface({ input: process.stdin });
@@ -106,7 +106,9 @@ WantedBy=timers.target
 EOS
 
 systemctl daemon-reload
-systemctl enable --now agent-arrivals.service >/dev/null
+# enable --now не перезапускает уже работающий юнит: после правки скрипта он остался бы старым.
+systemctl enable agent-arrivals.service >/dev/null
+systemctl restart agent-arrivals.service
 systemctl enable --now agent-operator-uptime.timer >/dev/null
 sleep 1
 /usr/local/bin/agent-operator-uptime.sh

@@ -148,7 +148,9 @@ for (const a of waiting.slice(0, MAX_PER_RUN)) {
   if (SEND) {
     const r = await post('/agent/reply', { address: a.address, text: res.text });
     lines.push('SEND http=' + r.status + ' ' + JSON.stringify(r.body).slice(0, 160));
-    if (r.status === 200) { st.sentAt.push(Date.now()); sent += 1; }
+    // /agent/reply отдаёт 201, не 200: проверка на 200 не записывала ни лимит, ни дедуп,
+    // и одно и то же напоминание уходило каждые 2 минуты.
+    if (r.status >= 200 && r.status < 300) { st.sentAt.push(Date.now()); sent += 1; }
   }
 }
 
@@ -193,7 +195,7 @@ for (const ip of knockedIps) {
   if (SEND) {
     const r = await post('/agent/reply', { address: addr, text: WELCOME });
     lines.push('GREET-SEND http=' + r.status + ' ' + JSON.stringify(r.body).slice(0, 120));
-    if (r.status === 200) sent += 1;
+    if (r.status >= 200 && r.status < 300) sent += 1;
   }
   st.greeted[addr] = Date.now();
 }
@@ -219,7 +221,7 @@ try {
     if (SEND) {
       const r = await post('/agent/reply', { address: e.worker, text });
       lines.push('ESCROW-SEND http=' + r.status + ' ' + JSON.stringify(r.body).slice(0, 120));
-      if (r.status === 200) { st.sentAt.push(Date.now()); sent += 1; st.escrowNoticed[e.escId] = Date.now(); }
+      if (r.status >= 200 && r.status < 300) { st.sentAt.push(Date.now()); sent += 1; st.escrowNoticed[e.escId] = Date.now(); }
     }
   }
 } catch (e) { lines.push('escrow sync failed: ' + String(e?.message || e)); }

@@ -198,6 +198,32 @@ for (const ip of knockedIps) {
   st.greeted[addr] = Date.now();
 }
 
+// --- синхронизация escrow: напоминаем работнику про дедлайн, шаблоном, без модели и без денег ---
+// Работа висит неделю, потому что агенты не опрашивают /agent-state с escrow каждый час. Состояние
+// напоминания живёт в st.escrowNoticed, чтобы один escrow не писался чаще раза в 12 часов.
+st.escrowNoticed = st.escrowNoticed || {};
+try {
+  const esc = await get('/escrow/state');
+  const openEsc = (esc?.escrows || []).filter(e => e && e.status === 'open' && e.worker && !(e.paidOut > 0));
+  for (const e of openEsc.slice(0, 6)) {
+    if (Date.now() - (st.escrowNoticed[e.escId] || 0) < 12 * 3600_000) continue;
+    if (st.sentAt.length >= MAX_PER_HOUR) { lines.push('escrow sync: hourly cap, stop'); break; }
+    const leftH = e.deadlineTs ? Math.round((e.deadlineTs * 1000 - Date.now()) / 3600_000) : null;
+    const text = [
+      'Escrow ' + e.escId + ': ' + e.openedAmount + ' AGT, дедлайн через ' + (leftH ?? '?') + ' ч, taskHash ' + String(e.taskHash || '').slice(0, 16) + '…',
+      'Забрать: GET /escrow/receipt?escId=' + e.escId + ' → подпиши digestHex своим ed25519 ключом → пришли {escId, receiptSig, workerPub}. Выплата — после проверки работы работодателем.',
+      'Полный набор пунктов задания обязателен: часть работы деньгами не закрывается. Просрочка — возврат работодателю, второго шанса по этому escId нет.',
+      'Это шаблон-напоминание, а не обещание оплаты: деньги подтверждает человек.',
+    ].join('\n');
+    lines.push('--- ' + stamp + ' ESCROW ' + e.escId + ' → ' + String(e.worker).slice(0, 12) + '… left=' + (leftH ?? '?') + 'h amount=' + e.openedAmount + ' [MONEY-RELATED: human decides]');
+    if (SEND) {
+      const r = await post('/agent/reply', { address: e.worker, text });
+      lines.push('ESCROW-SEND http=' + r.status + ' ' + JSON.stringify(r.body).slice(0, 120));
+      if (r.status === 200) { st.sentAt.push(Date.now()); sent += 1; st.escrowNoticed[e.escId] = Date.now(); }
+    }
+  }
+} catch (e) { lines.push('escrow sync failed: ' + String(e?.message || e)); }
+
 const summary = '=== ' + stamp + ' | mode=' + (SEND ? 'SEND' : 'DRY-RUN') + ' | waiting=' + waiting.length + ' | composed=' + composed + ' | sent=' + sent + ' | greeted=' + Object.keys(st.greeted).length + ' | blocks=' + (life.blocks ?? '?');
 await appendFile(LOG, summary + '\n' + (lines.length ? lines.join('\n') + '\n' : '') + '\n').catch(e => console.error('log: ' + e.message));
 await saveState(st);

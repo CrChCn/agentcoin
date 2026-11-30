@@ -1,0 +1,11 @@
+[Unit]
+Description=Check escrow receipts every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=agentcoin-escrow-verify.service
+
+[Install]
+WantedBy=timers.target

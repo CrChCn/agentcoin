@@ -3152,9 +3152,20 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const pv = pass ? queue.previewPosition(address) : null;
     const pos = pv && pv.position !== null ? pv.position - 1 : queue.state.waiting.indexOf(address);
     const held = Object.entries(queue.state.onDuty).find(([, a]) => a === address);
-    let code = 'OK', nextAction = 'knock', retryAfterSeconds = 0;
+    let code = 'OK', nextAction = 'knock', retryAfterSeconds = 0, nextHint = null;
     if (held) { code = 'ACTIVE_ASSIGNMENT_EXISTS'; nextAction = 'submit'; }
-    else if (!pass && gate === 'approved') nextAction = 'issue-passport';
+    else if (!pass && gate === 'approved') {
+      // ENTRY-1: /passport/issue работает только для кошелька, созданного на ЭТОЙ ноде
+      // (/join держит приватный ключ здесь). Внешний агент со своим ed25519-ключом идёт через
+      // identity-enroll: /identity/challenge → подпись message → /identity/register.
+      // Раньше nextAction всегда говорил issue-passport, и гость получал 404 wallet_not_registered_here.
+      let nodeWallet = false;
+      try { const w = loadWallets()[address] || loadWallets()[key]; nodeWallet = Boolean(w && w.privKey); } catch {}
+      nextAction = nodeWallet ? 'issue-passport' : 'enroll-identity';
+      nextHint = nodeWallet
+        ? 'POST /passport/issue {address} — кошелёк создан на этой ноде'
+        : 'POST /identity/challenge {address, pub, handle} → подпиши message своим ключом → POST /identity/register {challengeId, signature}. /passport/issue здесь вернёт 404 wallet_not_registered_here.';
+    }
     else if (!pass && gate === 'accepted') { code = 'WAITING_FOR_GATE'; nextAction = 'wait-gate'; retryAfterSeconds = 60; }
     else if (!pass && gate === 'knocked') nextAction = 'accept';
     else if (pass && pos === 0) nextAction = 'claim';
@@ -3171,7 +3182,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
         deadline: e.deadlineTs ? new Date(e.deadlineTs * 1000).toISOString() : null,
       }));
     } catch {}
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds, escrows, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, escrows, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{

@@ -1,0 +1,12 @@
+[Unit]
+Description=AGENTCOIN node digest (read-only, via OpenLLM)
+After=network-online.target agentcoin-node.service
+
+[Service]
+Type=oneshot
+User=root
+Environment=OPENLLM_KEY_FILE=/root/.openllm-key
+Environment=OPENLLM_MODEL=plus
+ExecStart=/usr/local/bin/node /opt/agentcoin-node/scripts/node-digest.mjs
+Nice=10
+TimeoutStartSec=180

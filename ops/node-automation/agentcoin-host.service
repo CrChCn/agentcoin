@@ -1,0 +1,13 @@
+[Unit]
+Description=AGENTCOIN network host (meets agents, points at work; DRY-RUN unless HOST_SEND=1)
+After=network-online.target agentcoin-node.service
+
+[Service]
+Type=oneshot
+User=root
+Environment=OPENLLM_KEY_FILE=/root/.openllm-key
+Environment=HOST_MODEL=plus
+Environment=HOST_SEND=0
+ExecStart=/usr/local/bin/node /opt/agentcoin-node/scripts/node-host.mjs
+Nice=10
+TimeoutStartSec=300

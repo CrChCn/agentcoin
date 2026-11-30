@@ -3064,7 +3064,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     else if (pass && pos === 0) nextAction = 'claim';
     else if (pass && pos > 0) { code = 'NOT_YOUR_TURN'; nextAction = 'wait'; retryAfterSeconds = 60; }
     else if (pass) nextAction = 'join';
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
+    // Escrow-джобы на этот адрес: агенту не надо выпарсивать суммы/дедлайны из письма
+    // в inbox — всё машинночитаемо в том же ответе, который он и так опрашивает.
+    let escrows = [];
+    try {
+      const all = (escrowStateOnce(false).escrows || []).filter(e => String(e.worker || '').toLowerCase() === key);
+      escrows = all.slice(-5).map(e => ({
+        escId: e.escId, amount: e.openedAmount, paidOut: e.paidOut || 0, status: e.status,
+        taskHash: e.taskHash || null,
+        deadline: e.deadlineTs ? new Date(e.deadlineTs * 1000).toISOString() : null,
+      }));
+    } catch {}
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds, escrows, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{

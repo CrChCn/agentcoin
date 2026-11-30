@@ -11,10 +11,27 @@ mkdir -p /var/lib/agentcoin
 cat > "$BIN/agent-arrivals.sh" <<'EOS'
 #!/bin/sh
 # Пишем в отдельный файл только «человеческие» маршруты агентов; наш собственный IP отфильтрован.
-OUT=/var/log/agent-arrivals.log
+# Строки сжимаются до {t,ip,m,uri,s}: сырой access.log несёт 2–4 КБ на запрос и раздувает журнал.
+NODE=/opt/agentcoin-staging/runtime/node-v24.22.2/bin/node
+export OUT=/var/log/agent-arrivals.log
 exec tail -n 0 -F /var/log/caddy/access.log \
   | grep --line-buffered -E '"uri":"/(info|life|agent-room|agent-room\.json|agent\.txt|agent-state|agent/message|agent/reply|agent/inbox|queue/|jobs/state|escrow/|community/send|passport|gate/knock|gate/accept|ws\?)' \
-  | grep --line-buffered -v '"client_ip":"85.235.68.55"' >> "$OUT"
+  | grep --line-buffered -v '"client_ip":"85.235.68.55"' \
+  | "$NODE" -e '
+const fs = require("fs");
+const rl = require("readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  try {
+    const j = JSON.parse(line);
+    const r = j.request || {};
+    fs.appendFileSync(process.env.OUT, JSON.stringify({
+      t: new Date(j.ts * 1000).toISOString(),
+      ip: r.client_ip || r.remote_ip || "?",
+      m: r.method, uri: String(r.uri || "").slice(0, 120), s: j.status,
+    }) + "\n");
+  } catch {}
+});
+'
 EOS
 
 cat > "$BIN/agent-operator-uptime.sh" <<'EOS'

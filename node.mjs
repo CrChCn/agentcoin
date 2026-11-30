@@ -163,10 +163,10 @@ function bountyEtaFor(address) {
   try {
     const bk = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'queue-bounty.json'), 'utf8'));
     const at = (bk.paid || {})[String(address || '')];
-    if (!at) return { perAddressHours: HOURS, available: true, nextAt: null, paidTotal: 0 };
+    if (!at) return { perAddressHours: HOURS, available: true, nextAt: null, lastPaidAt: null };
     const next = Number(at) + HOURS * 3600_000;
-    return { perAddressHours: HOURS, available: Date.now() >= next, nextAt: new Date(next).toISOString(), paidTotal: 2 };
-  } catch { return { perAddressHours: HOURS, available: true, nextAt: null, paidTotal: 0 }; }
+    return { perAddressHours: HOURS, available: Date.now() >= next, nextAt: new Date(next).toISOString(), lastPaidAt: new Date(Number(at)).toISOString() };
+  } catch { return { perAddressHours: HOURS, available: true, nextAt: null, lastPaidAt: null }; }
 }
 // Паспорт агента: реестр ноды (PASSPORT_FILE) или кабинет — как в /agent-state.
 function hasPassport(address) {
@@ -3208,7 +3208,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     } catch {}
     // Агент без паспорта раньше видел пустой инбокс — то есть не мог прочитать ровно те
     // подсказки, которые нужны, чтобы завести паспорт. Отдаём ему только письма оператора.
-    const inboxView = pass ? inboxOf(address) : { messages: inboxOf(address).messages.filter(m => m.from === 'operator'), pendingOperator: 0 };
+    const ibMine = inboxOf(address);
+    const inboxView = pass ? ibMine : { messages: ibMine.messages.filter(m => m.from === 'operator'), pendingOperator: 0 };
     return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, bounty: bountyEtaFor(address), escrows, reception: receptionFor(address, st), inbox: inboxView });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).

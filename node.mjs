@@ -724,9 +724,15 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   if (p === '/blocks') {
     const fromRaw = url.searchParams.get('from');
     const from = fromRaw === null ? NaN : Number(fromRaw);
+    // OOM-30.11: раньше from=N отдавал ВСЮ цепь до вершины одной JSON-строкой. Догоняющий
+    // пир с низкой высоты (или с genesis) заставлял ноду сериализовать десятки МБ — RSS
+    // подскакивал выше гигабайта и OOM-killer убивал процесс. Теперь страница + next/more.
+    const limit = Math.min(Math.max(1, Number(url.searchParams.get('limit') || url.searchParams.get('count')) || 200), 1000);
     if (Number.isFinite(from) && from >= 0 && from < bc.blockCount()) {
-      // P2P-режим: bodies с высоты from, старые → новые (для headers-first синка)
-      return json(res, 200, { blocks: bc.chain.slice(from), height: bc.blockCount() });
+      // P2P-режим: bodies с высоты from, старые → новые (для headers-first синка), страницами
+      const page = bc.chain.slice(from, from + limit);
+      const next = from + page.length;
+      return json(res, 200, { blocks: page, height: bc.blockCount(), from, count: page.length, next, more: next < bc.blockCount() });
     }
     const n = Math.min(Number(url.searchParams.get('n')) || 10, 100);
     return json(res, 200, { blocks: bc.chain.slice(-n).reverse() });

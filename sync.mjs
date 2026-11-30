@@ -445,9 +445,10 @@ export async function syncOne(bc, peerUrl) {
       return log;
     }
 
-    // ---- Линейный append: грузим тела и валидируем КАЖДЫЙ блок строго ----
-    const bodies = await fetchStable(`${peerUrl}/blocks?from=${myH}`);
-    const incoming = (bodies.blocks || []).sort((a, b) => a.height - b.height);
+    // ---- Линейный append: грузим тела СТРАНИЦАМИ и валидируем КАЖДЫЙ блок строго ----
+    // OOM-30.11: один /blocks?from=N отдавал всю цепь и ронял ноду по памяти.
+    // Теперь берём по PAGE блоков, пока сервер говорит more, и применяем сразу.
+    const PAGE = 200;
     let accepted = 0;    const interim = chainAtStart.slice();
     // CORE-P0: инкрементальные replay/balance-контексты — одна цена на весь синк:
     // known = txid стартовой цепи; bal = последовательные балансы, обновляются по мере приёмки.
@@ -455,6 +456,11 @@ export async function syncOne(bc, peerUrl) {
     for (const b of chainAtStart) for (const t of (b.txs || [])) if (t && t.txid) knownTx.add(t.txid);
     const bal = balancesOf(chainAtStart);
     const balUnits = chainBalanceUnitsOf(chainAtStart); // точный контекст в REPLAY-юнитах (C-6)
+    let cursor = myH;
+    while (cursor < peerH) {
+      const bodies = await fetchStable(`${peerUrl}/blocks?from=${cursor}&limit=${PAGE}`);
+      const incoming = (bodies.blocks || []).sort((a, b) => a.height - b.height);
+      if (!incoming.length) break;
     for (const blk of incoming) {
       // дешёвая (headers-only) проверка уже была; здесь — полная, против нарастающего префикса
       const known = headers && headers.find(hd => hd.height === blk.height);
@@ -469,6 +475,11 @@ export async function syncOne(bc, peerUrl) {
       for (const t of (blk.txs || [])) if (t && t.txid) knownTx.add(t.txid);
       for (const t of (blk.txs || [])) { applyTxToBalances(bal, t); applyTxToBalanceUnits(balUnits, t); }
       accepted++;
+    }
+      const next = Number.isFinite(bodies.next) ? bodies.next : cursor + incoming.length;
+      if (bodies.more === false || next <= cursor) break;
+      cursor = next;
+      ensureUnchanged(); // цепь ушла вперёд посреди синка → отложим, не смешиваем снимки
     }
     if (accepted) {
       ensureUnchanged();

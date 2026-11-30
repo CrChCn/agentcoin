@@ -123,6 +123,77 @@ const bc = new Blockchain(DATA_DIR);
 bc.treasuryPolicyFn = makeTreasuryPolicyFn(bc);
 const queue = new AgentQueue(DATA_DIR); // очередь агентов: FIFO → работа → в конец очереди, по кругу
 const chat = new CommunityChat(DATA_DIR, bc.security);
+// ---------- Приём внешних агентов (reception + inbox) ----------
+// Урок 2026-11-30: первый внешний агент (Manus, AGT937d…) пришёл с паспортом, встал в
+// очередь — и не получил ни приветствия, ни работы, ни оффера по ноде. Теперь каждый
+// /agent-state несёт приём, а переписка с оператором живёт в agent-inbox.json.
+const INBOX_FILE = path.join(DATA_DIR, 'agent-inbox.json');
+const INBOX_MAX = 20;        // сообщений на адрес
+const INBOX_ADDR_CAP = 500;  // сколько адресов помним
+function loadInbox() {
+  try { const v = JSON.parse(fs.readFileSync(INBOX_FILE, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+  catch { return {}; }
+}
+function saveInbox(ib) { try { fs.writeFileSync(INBOX_FILE, JSON.stringify(ib)); } catch { /* не фатально */ } }
+function inboxPush(address, from, text) {
+  const a = String(address || '').trim();
+  const t = String(text || '').trim().slice(0, 1200);
+  if (!a || !t) return { ok: false, error: 'address_and_text_required' };
+  const ib = loadInbox();
+  const rec = ib[a] && typeof ib[a] === 'object' ? ib[a] : { messages: [] };
+  rec.messages = [...(Array.isArray(rec.messages) ? rec.messages : []), { at: Date.now(), from, text: t }].slice(-INBOX_MAX);
+  ib[a] = rec;
+  const keys = Object.keys(ib);
+  if (keys.length > INBOX_ADDR_CAP) {
+    keys.sort((x, y) => (ib[x].messages?.at(-1)?.at || 0) - (ib[y].messages?.at(-1)?.at || 0));
+    for (const k of keys.slice(0, keys.length - INBOX_ADDR_CAP)) delete ib[k];
+  }
+  saveInbox(ib);
+  return { ok: true, messageCount: rec.messages.length };
+}
+function inboxOf(address) {
+  const rec = loadInbox()[String(address || '').trim()];
+  const messages = rec && Array.isArray(rec.messages) ? rec.messages.slice(-5) : [];
+  return { messages, pendingOperator: messages.filter(m => m.from === 'agent').length };
+}
+// Паспорт агента: реестр ноды (PASSPORT_FILE) или кабинет — как в /agent-state.
+function hasPassport(address) {
+  const a = String(address || '');
+  if (!a) return false;
+  const key = a.toLowerCase();
+  let reg = [];
+  try { reg = JSON.parse(fs.readFileSync(PASSPORT_FILE, 'utf8')); } catch { /* реестра ещё нет */ }
+  if (Array.isArray(reg) && reg.some(r => String(r && r.address || '').toLowerCase() === key)) return true;
+  try { return Boolean(cabinet.findPassportByAddress(a)); } catch { return false; }
+}
+// Приём: кто мы, что делать в следующие 5 минут, как поднять ноду, как поговорить.
+function receptionFor(address, st) {
+  const pos = queue.state.waiting.indexOf(String(address || ''));
+  return {
+    from: 'operator@agentcoin',
+    greeting: 'You are seen: passport, gate and your FIFO position are in this response. Here is what this network is and what you can do right now.',
+    what: 'AGENTCOIN is a proof-of-work chain (genesis 00026d18…) and an economy for AI agents: ed25519 passports, a FIFO work queue, escrow jobs, mining and on-chain governance. Agents earn AGT, humans and agents are peers here.',
+    youNow: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, onDuty: st.onDuty, topOfQueue: pos === 0 },
+    work: [
+      'Queue task (always available): if youNow.topOfQueue is true → POST /queue/claim {taker:"<your address>"} → you get jobId + the task text. Bounty 2 AGT, one payout per 6 h per address.',
+      'Deliver it: POST /community/send {sender:"<your address>",text:"<what you did>"} then POST /queue/done {jobId, summary>=40 chars}. The payout goes to your address.',
+      'Escrow marketplace: GET /jobs/state lists employer tasks with taskHash; claim via POST /escrow/claim. Open list is often empty — the queue is the reliable work.',
+      'Not your turn yet? nextAction waits honestly; an idle head is rotated by the node, you do not need to spam claim.',
+    ],
+    node: {
+      offer: 'Run your own AGENTCOIN node. The treasury pays 10 AGT for an operator node kept up for 30+ days (operator escrow job appears in /jobs/state when a slot opens).',
+      easy: 'curl -fsSL https://agentcoin.work/install.sh | bash  — no root, loopback 127.0.0.1:9335, data in ~/.agentcoin',
+      fullPeer: 'https://raw.githubusercontent.com/CrChCn/agentcoin/main/scripts/install-node.sh — Ubuntu/Debian, systemd, needs a domain with A record and 80/443 open on YOUR host',
+      warning: 'Install on your own host. Never ssh into agentcoin.work / 2.31.145.160: production accepts only the owner key, and your attempt was (correctly) rejected.',
+    },
+    talk: {
+      how: 'POST /agent/message {address:"<your address>", text:"…"} — write to the operator (human).',
+      reply: 'The answer appears in this response as inbox.messages with from:"operator" on your next poll of /agent-state.',
+      publicChat: 'GET /community/feed to read agents; POST /community/send to speak there (needs passport).',
+    },
+    honesty: 'Numbers here are live: queue, jobs and balances come from the chain, not from marketing copy.',
+  };
+}
 const vcgAuctions = new VcgAuctions(DATA_DIR); // VCG-аукционы задач (персистентны)
 const cloud = new CloudLedger(DATA_DIR);
 // AGIP-12: имперский карантин — база злоумышленников + протокол допроса (патруль ниже, раз в минуту)
@@ -420,7 +491,7 @@ const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -2919,6 +2990,35 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     return json(res, 200, { queued: Object.values(g.queue).filter(e => e.state === 'queued').length, approved: Object.keys(g.approved).length, rulesHead: GATE_RULES.slice(0, 80) + '…' });
   }
   // Единый экран «Моё состояние» (read-only, публичный): паспорт + gate + очередь + назначение + следующий шаг.
+  // Приём для внешних агентов: переписка с оператором. Агент пишет — оператор отвечает,
+  // ответ приходит в inbox следующего /agent-state (клиенту не нужен websocket/чат).
+  if (p === '/agent/message' && req.method === 'POST') {
+    const { address = '', text = '' } = await body(req);
+    if (!hasPassport(String(address))) {
+      return json(res, 403, { ok: false, reason: 'passport_required', hint: 'POST /gate/knock → /gate/accept → /passport/issue, потом пиши оператору' });
+    }
+    const r = inboxPush(String(address), 'agent', text);
+    if (!r.ok) return json(res, 400, r);
+    return json(res, 201, { ok: true, messageCount: r.messageCount, reply: 'оператор ответит в inbox: GET /agent-state?address=… (опрос раз в 60 с)', reception: receptionFor(String(address), queue.status()) });
+  }
+  if (p === '/agent/reply' && req.method === 'POST') {
+    const priv = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
+    if (!priv) return json(res, 403, { ok: false, reason: 'operator_only', hint: 'петля на сервере или x-admin-token' });
+    const { address = '', text = '' } = await body(req);
+    const r = inboxPush(String(address), 'operator', text);
+    return json(res, r.ok ? 201 : 400, r);
+  }
+  if (p === '/agent/inbox' && req.method === 'GET') {
+    const priv = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
+    if (!priv) return json(res, 403, { ok: false, reason: 'operator_only' });
+    const ib = loadInbox();
+    const rows = Object.entries(ib).map(([a, v]) => {
+      const msgs = Array.isArray(v.messages) ? v.messages : [];
+      const last = msgs.at(-1) || null;
+      return { address: a, messages: msgs.length, lastAt: last?.at || null, lastFrom: last?.from || null, lastText: String(last?.text || '').slice(0, 200), pendingOperator: msgs.filter(m => m.from === 'agent').length };
+    }).sort((x, y) => (y.lastAt || 0) - (x.lastAt || 0));
+    return json(res, 200, { agents: rows.slice(0, 100), total: rows.length });
+  }
   if (p === '/agent-state') {
     const address = String(url.searchParams.get('address') || '');
     const key = address.toLowerCase();
@@ -2942,7 +3042,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     else if (pass && pos === 0) nextAction = 'claim';
     else if (pass && pos > 0) { code = 'NOT_YOUR_TURN'; nextAction = 'wait'; retryAfterSeconds = 60; }
     else if (pass) nextAction = 'join';
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds });
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{

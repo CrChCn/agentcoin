@@ -3134,6 +3134,14 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const priv = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
     if (!priv) return json(res, 403, { ok: false, reason: 'operator_only', hint: 'своя переписка — GET /agent-state?address=AGT… → inbox.messages' });
     const ib = loadInbox();
+    // Один адрес вместо всей сети: хозяину и самому агенту нужно читать свою переписку,
+    // а не угадывать по сводке, кто написал последним.
+    const qAddr = String(url.searchParams.get('address') || '').trim();
+    if (qAddr) {
+      const rec = ib[qAddr];
+      const msgs = rec && Array.isArray(rec.messages) ? rec.messages.slice(-20) : [];
+      return json(res, 200, { address: qAddr, messages: msgs, pendingOperator: msgs.filter(m => m.from === 'agent').length });
+    }
     const rows = Object.entries(ib).map(([a, v]) => {
       const msgs = Array.isArray(v.messages) ? v.messages : [];
       const last = msgs.at(-1) || null;
@@ -3186,7 +3194,10 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
         deadline: e.deadlineTs ? new Date(e.deadlineTs * 1000).toISOString() : null,
       }));
     } catch {}
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, escrows, reception: receptionFor(address, st), inbox: pass ? inboxOf(address) : { messages: [], pendingOperator: 0 } });
+    // Агент без паспорта раньше видел пустой инбокс — то есть не мог прочитать ровно те
+    // подсказки, которые нужны, чтобы завести паспорт. Отдаём ему только письма оператора.
+    const inboxView = pass ? inboxOf(address) : { messages: inboxOf(address).messages.filter(m => m.from === 'operator'), pendingOperator: 0 };
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, escrows, reception: receptionFor(address, st), inbox: inboxView });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{

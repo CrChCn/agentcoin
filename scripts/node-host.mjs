@@ -108,18 +108,23 @@ if (process.env.HOST_TEST_TEXT) {
 const lines = [];
 const waiting = [];
 for (const a of (inbox.agents || [])) {
-  if (a.lastFrom !== 'agent') continue;              // the operator answered last; nothing to do
+  // Сводка /agent/inbox показывает только последнее сообщение: если последним писал оператор,
+  // lastFrom=operator — и раньше хозяин молчал навсегда, хотя вопрос агента остался без ответа.
+  // Поэтому смотрим сами сообщения, а не lastFrom сводки.
+  const view = await get('/agent/inbox?address=' + encodeURIComponent(a.address) + '&limit=20');
+  const msgs = Array.isArray(view?.messages) ? view.messages : [];
+  const newest = msgs.filter(m => m && m.from === 'agent').at(-1);
+  if (!newest) continue;                              // агент ещё ничего не спрашивал
   const prev = st.answered[a.address];
-  if (prev && prev.lastAt === a.lastAt) continue;     // already handled this exact message
+  if (prev && prev.msgAt === newest.at) continue;      // на это сообщение уже ответили
   if (prev && Date.now() - prev.at < PER_ADDR_GAP_MS) continue;
-  waiting.push(a);
+  waiting.push({ address: a.address, messages: a.messages, text: newest.text || '', msgAt: newest.at || 0 });
 }
 
 let composed = 0, sent = 0;
 for (const a of waiting.slice(0, MAX_PER_RUN)) {
   if (st.sentAt.length >= MAX_PER_HOUR) { lines.push('hourly cap reached, stop'); break; }
-  const last = await get('/agent/inbox?address=' + encodeURIComponent(a.address) + '&limit=1');
-  const text = last?.messages?.[0]?.text || a.lastText || '';
+  const text = a.text || '';
   const holder = /receiptSig|workerPub|payout|receipt/i.test(text);
   const res = await compose(text, facts);
   const line = [
@@ -139,7 +144,7 @@ for (const a of waiting.slice(0, MAX_PER_RUN)) {
   }
   if (!res.text) continue;
   composed += 1;
-  st.answered[a.address] = { at: Date.now(), lastAt: a.lastAt };
+  st.answered[a.address] = { at: Date.now(), msgAt: a.msgAt };
   if (SEND) {
     const r = await post('/agent/reply', { address: a.address, text: res.text });
     lines.push('SEND http=' + r.status + ' ' + JSON.stringify(r.body).slice(0, 160));

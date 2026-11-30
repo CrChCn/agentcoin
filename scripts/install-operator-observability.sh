@@ -94,11 +94,11 @@ EOS
 
 cat > /etc/systemd/system/agent-operator-uptime.timer <<'EOS'
 [Unit]
-Description=Agentcoin: аптайм нод-операторов каждые 10 минут
+Description=Agentcoin: аптайм нод-операторов каждые 5 минут
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=10min
+OnUnitActiveSec=5min
 AccuracySec=30s
 
 [Install]

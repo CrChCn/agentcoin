@@ -1696,10 +1696,11 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       }
     });
     const peers = [...firstSeen.entries()].map(([peer, i0]) => {
-      const window = rows.length - i0;
-      const up = online.get(peer) || 0;
-      return { peer, samplesInWindow: window, onlineSamples: up, onlineRatio: window ? +(up / window).toFixed(3) : 0, lastSeenAt: lastSeen.get(peer) || null };
-    }).sort((a, b) => b.onlineSamples - a.onlineSamples);
+      // Сэмплы сразу после рестарта нашей ноды не считаем: пир не мог быть виден по нашей вине.
+      const observed = rows.slice(i0).filter(r => !r.grace);
+      const up = observed.filter(r => Array.isArray(r.hits) && r.hits.includes(peer)).length;
+      return { peer, samplesInWindow: observed.length, onlineSamples: up, onlineRatio: observed.length ? +(up / observed.length).toFixed(3) : 0, lastSeenAt: lastSeen.get(peer) || null };
+    }).filter(p => p.samplesInWindow > 0).sort((a, b) => b.onlineSamples - a.onlineSamples);
     return json(res, 200, { samples: rows.length, intervalSec: 300, since: rows[0]?.at || null, lastSampleAt: rows.at(-1)?.at || null, peers });
   }
   if (p === '/ops/watchdog/state') {

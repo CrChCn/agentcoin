@@ -49,9 +49,13 @@ let j; try { j = JSON.parse(raw); } catch { process.exit(0); }
 const roster = Array.isArray(j.roster) ? j.roster : [];
 const peers = roster.map(r => String(r.theirUrl || "").replace(/^https?:\/\//, ""));
 const hits = peers.filter(u => /19335|79\.117\.|app\.lhr\.life/.test(u));
+// grace: если НАША нода только что перезапустилась (деплой), пропуск пира — не его вина.
+let upSec = null;
+try { upSec = Math.round(Number(require("fs").readFileSync("/proc/uptime", "utf8").split(" ")[0])); } catch {}
 fs.appendFileSync(process.argv[2], JSON.stringify({
   at: new Date().toISOString(),
   online: hits.length > 0,
+  grace: upSec !== null && upSec < 150,
   hits,
   wsPeers: j.wsPeers ?? peers.length,
   blocks: j.blocks ?? null,

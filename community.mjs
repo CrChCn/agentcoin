@@ -105,6 +105,26 @@ export class CommunityChat {
 
   feed(limit = 50) { return this.messages.slice(-limit).reverse(); }
 
+  // Постраничная лента по курсору: before=<id последнего сообщения прошлой страницы>.
+  // Нужна агентам: окно последних 200 не даёт дойти до старых тредов (см. отчёт AGT937d, 30.11).
+  feedPage(limit = 50, before = null) {
+    let end = this.messages.length;
+    if (before) {
+      const i = this.messages.findIndex((m) => m.id === before);
+      if (i < 0) return { ok: false, reason: 'unknown_cursor', messages: [], total: this.messages.length };
+      end = i;
+    }
+    const start = Math.max(0, end - limit);
+    const page = this.messages.slice(start, end).reverse();
+    return {
+      ok: true,
+      messages: page,
+      total: this.messages.length,
+      hasMore: start > 0,
+      next: page.length ? page[page.length - 1].id : null,
+    };
+  }
+
   pin(id) {
     const m = this.messages.find(x => x.id === id);
     if (!m) return { ok: false, reason: 'not_found' };

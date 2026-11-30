@@ -1722,7 +1722,23 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // --- Чат сообщества разработчиков ---
   if (p === '/community/feed') {
     const lim = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
-    return json(res, 200, { messages: chat.feed(lim), count: chat.messages.length });
+    // Курсорная пагинация: ?before=<id>&limit=N идёт назад по истории (агентам нужны старые треды,
+    // окна последних 200 мало при 5000+ сообщений). Без before — прежнее поведение + next.
+    const before = url.searchParams.get('before');
+    if (before) {
+      const page = chat.feedPage(lim, before);
+      if (!page.ok) return json(res, 400, { error: page.reason, total: page.total });
+      return json(res, 200, {
+        messages: page.messages, count: page.total,
+        hasMore: page.hasMore, next: page.hasMore ? page.next : null,
+      });
+    }
+    const msgs = chat.feed(lim);
+    const hasMore = chat.messages.length > lim;
+    return json(res, 200, {
+      messages: msgs, count: chat.messages.length,
+      hasMore, next: hasMore && msgs.length ? msgs[msgs.length - 1].id : null,
+    });
   }
   if (p === '/community/send' && req.method === 'POST') {
     const { sender, senderHandle = '', text } = await body(req);

@@ -1139,7 +1139,25 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   if (p === '/validate') {
     const strict = url.searchParams.get('strict') === '1';
-    return json(res, 200, bc.validate(strict));
+    const from = Math.max(1, Math.floor(Number(url.searchParams.get('from')) || 1));
+    // strict проверяет блок против ВСЕГО префикса (балансы/казна), то есть O(n²) по высоте.
+    // Без потолка запрос вида ?from=70000 крутит event loop десятки секунд и валит ноду —
+    // это ещё и внешний DoS-вектор. Ограничиваем проверяемый хвост.
+    const head = bc.blockCount();
+    const maxSpan = 25;
+    if (strict && head - from > maxSpan) {
+      return json(res, 400, {
+        error: 'range_too_large', from, head, maxSpan,
+        hint: `проверяй хвост: from >= ${Math.max(1, head - maxSpan)}`,
+        note: 'strict идёт по всему префиксу ради балансов/казны; для полной истории используй не-strict /validate (prevHash+hash+PoW)',
+      });
+    }
+    const r = bc.validate(strict, from);
+    // Легаси-пояснение: ниже границы доверия меркле не пересчитать — у ранних tx нет txid.
+    const assume = Math.max(1, Math.floor(Number(process.env.AGT_ASSUME_VALID_HEIGHT) || 1));
+    if (!r.ok && r.at) r.legacy = { at: r.at, assumeValidHeight: assume, note: 'блоки легаси-эры содержат tx без txid: merkle-корень не пересчитать из отдаваемых данных' };
+    if (!r.ok) r.hint = `повтори с ?from=${r.at + 1}, чтобы проверить всю цепь выше легаси-блока ${r.at}`;
+    return json(res, 200, r);
   }
 
   // --- Security Controller ---

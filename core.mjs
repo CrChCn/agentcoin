@@ -540,6 +540,246 @@ export const INITIAL_DIFFICULTY_BITS = 12; // старт: 12 бит — живо
 export const MIN_DIFFICULTY_BITS = 8;
 export const MAX_DIFFICULTY_BITS = 20;   // > 20 бит = миллионы хешей на блок: демо-цепь умирает (инцидент: 14→32, /mine повесил ноду)
 
+// ===== MINING-V2: параметры сложности по образцу Биткоина =====
+// Включаются порогом высоты, а не сменой констант: до порога сеть живёт по старым
+// правилам байт-в-байт, после — по новым, и все ноды переключаются на одной высоте.
+// Порог: opts.miningV2 (тесты) или env AGT_MINING_V2_HEIGHT. Не задан → выключено.
+// FAIL-CLOSED, как у CORE-P0: явно заданное некорректное значение роняет валидацию,
+// а не отключается молча — иначе ноды разойдутся в правилах незаметно.
+export const MINING_V2 = Object.freeze({
+  blockIntervalSec: 240,   // цель: блок раз в 4 минуты (было 30 с)
+  retargetInterval: 2016,  // окно ретарджета: 2016 блоков = 5.6 суток при 4 мин
+  maxStepBits: 2,          // клапан ±2 бита = ×4 / ÷4 — как target/4 в Биткоине
+  maxDifficultyBits: 27,   // потолок: 2^27 ≈ 134М хешей на блок (сеть ~305 с с нашими 3 нодами)
+  // Стартовая сложность на самой высоте порога: без неё сеть ползёт с 14 бит вверх по +2
+  // за ретарджет и доходит до цели ~12 000 блоков — на живой цепи это сутки простоя впустую.
+  startDifficultyBits: 25, // 2^25 ≈ 33.5М ≈ 76 с на трёх нодах: первый период отработает быстро
+  medianTimePast: 11,      // MTP-11: медиана 11 последних меток времени
+});
+
+export function miningV2Height(opts = {}) {
+  const raw = opts.miningV2 !== undefined ? opts.miningV2 : process.env.AGT_MINING_V2_HEIGHT;
+  if (raw === undefined || raw === null || raw === '') return Infinity;
+  if (raw === Infinity) return Infinity;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`AGT_MINING_V2_HEIGHT_invalid: ${JSON.stringify(String(raw))} — задано явно, но не целое число в [1, MAX_SAFE_INTEGER] (fail-closed)`);
+  }
+  return n;
+}
+
+/** Действуют ли новые правила для блока такой высоты. */
+export function miningV2Active(height, opts = {}) {
+  const h = miningV2Height(opts);
+  return h !== Infinity && Number.isFinite(height) && height >= h;
+}
+
+/** Окно ретарджета на этой высоте: 2016 после порога, 10 до него. */
+export function retargetIntervalAt(height, opts = {}) {
+  return miningV2Active(height, opts) ? MINING_V2.retargetInterval : RETARGET_INTERVAL;
+}
+
+/** Целевой интервал блока на этой высоте: 600 с после порога, 30 с до него. */
+export function blockIntervalSecAt(height, opts = {}) {
+  return miningV2Active(height, opts) ? MINING_V2.blockIntervalSec : BLOCK_INTERVAL_SEC;
+}
+
+/** Сколько блоков осталось до следующего ретарджета (для /info и /mine note). */
+export function blocksUntilRetarget(height, opts = {}) {
+  const iv = retargetIntervalAt(height, opts);
+  return iv - (height % iv);
+}
+
+// ===== A1: консенсусные ограничители размера и глубины (этап A1, высота 63 500) =====
+// Порог высотой, а не сменой констант: до порога история байт-в-байт прежняя,
+// после — все ноды переключаются на одной высоте. Fail-closed как у остальных
+// порогов: явно заданное некорректное значение роняет валидацию, а не молчит.
+export const BLOCK_MAX_BYTES = 1_000_000;   // 1 МБ на блок: ~4,2 КБ/с при 240 с, ~2000 tx
+
+export const BLOCK_MAX_TXS = 10_000;
+export const MEMPOOL_MAX_TXS = 10_000;
+export const MEMPOOL_MAX_BYTES = 64 * 1024 * 1024; // 64 МБ очередь
+
+export const REORG_WARN_DEPTH = 6;    // 6 блоков: предупреждение + алерт, приём продолжается
+
+export const REORG_HALT_DEPTH = 100;  // глубже: остановка приёма (карантин до человека/чекпоинта)
+export const A1_DEFAULT_HEIGHT = 63_500;
+
+export function limitsActivationHeight(opts = {}) {
+  const raw = opts.limitsHeight !== undefined ? opts.limitsHeight : (process.env.AGT_LIMITS_HEIGHT ?? A1_DEFAULT_HEIGHT);
+  if (raw === undefined || raw === null || raw === '') return Infinity;
+  if (raw === Infinity) return Infinity;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`AGT_LIMITS_HEIGHT_invalid: ${JSON.stringify(String(raw))} — задано явно, но не целое число в [1, MAX_SAFE_INTEGER] (fail-closed)`);
+  }
+  return n;
+}
+
+export function limitsActive(height, opts = {}) {
+  const h = limitsActivationHeight(opts);
+  return h !== Infinity && Number.isFinite(height) && height >= h;
+}
+
+export function txByteSize(tx) {
+  try { return Buffer.byteLength(JSON.stringify(tx), 'utf8'); } catch { return 512; }
+}
+
+export function blockByteSize(block) {
+  try { return Buffer.byteLength(JSON.stringify({ header: block.header, txs: block.txs }), 'utf8'); } catch { return BLOCK_MAX_BYTES + 1; }
+}
+
+export function mempoolByteSize(mempool) {
+  let s = 0;
+  for (const t of mempool || []) s += txByteSize(t) + 1;
+  return s;
+}
+
+// Тариф вытеснения: fee/size. Комиссий в протоколе пока нет (fee отсутствует = 0),
+// поэтому при равенстве — старше вытесняется первым (FIFO по ts/nonce-приёму).
+export function txFeeRate(tx) {
+  const fee = Number(tx?.fee) || 0;
+  if (!(fee > 0)) return 0;
+  return fee / Math.max(1, txByteSize(tx));
+}
+
+// ===== A2: P0-дополнение (этап A2, высота 64 000) =====
+// 1) time_too_far: верхняя граница времени (защита от time-warp);
+// 2) coinbase_immature: зрелость награды 100 блоков;
+// 3) emission_overflow: накопленная эмиссия не выше MAX_SUPPLY.
+export const MAX_FUTURE_DRIFT_SEC = 7200; // 2 часа запаса на расхождение часов
+
+export const COINBASE_MATURITY = 100;     // награду нельзя тратить 100 блоков (~6,7 ч при 240 с)
+export const A2_DEFAULT_HEIGHT = 64_000;
+
+export function p0ExtraActivationHeight(opts = {}) {
+  const raw = opts.p0ExtraHeight !== undefined ? opts.p0ExtraHeight : (process.env.AGT_P0EXTRA_HEIGHT ?? A2_DEFAULT_HEIGHT);
+  if (raw === undefined || raw === null || raw === '') return Infinity;
+  if (raw === Infinity) return Infinity;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`AGT_P0EXTRA_HEIGHT_invalid: ${JSON.stringify(String(raw))} — задано явно, но не целое число в [1, MAX_SAFE_INTEGER] (fail-closed)`);
+  }
+  return n;
+}
+
+export function p0ExtraActive(height, opts = {}) {
+  const h = p0ExtraActivationHeight(opts);
+  return h !== Infinity && Number.isFinite(height) && height >= h;
+}
+
+// Верхняя граница метки блока: медиана 11 предыдущих + 2 часа.
+export function maxBlockTimestamp(chain) {
+  return medianTimePast(chain || []) + MAX_FUTURE_DRIFT_SEC;
+}
+
+// Незрелая часть баланса адреса: сумма coinbase-выплат последних COINBASE_MATURITY
+// блоков префикса (высота блока CB > height - 100). Сканируем только хвост.
+export function coinbaseImmatureOf(chain, address, height) {
+  if (!address || !Array.isArray(chain) || !chain.length) return 0n;
+  const floor = height - COINBASE_MATURITY;
+  let sum = 0n;
+  const scaleUp = 10n ** (REPLAY_SCALE_EXP - 9n);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const blk = chain[i];
+    if (!blk || blk.height <= floor) break;
+    for (const tx of blk.txs || []) {
+      if (tx && tx.from === 'COINBASE' && tx.to === address) {
+        try { sum += unitsOfAmountBigInt(tx.amount) * scaleUp; } catch {}
+      }
+    }
+  }
+  return sum;
+}
+
+// Аналитическая накопленная эмиссия Σ blockReward(i), i=1..h (генезис 0 исключён).
+// Граница эр точная: блок i платит эру floor(i/HALVING_INTERVAL), поэтому эра 0
+// покрывает высоты 1..209999 (генезис не платит), эра e≥1 — e*210000..(e+1)*210000-1.
+export function mintedSupplyAt(height) {
+  const H = Math.max(0, Math.floor(Number(height) || 0));
+  if (H <= 0) return 0;
+  let total = 0;
+  for (let era = 0; era <= 64; era++) {
+    const lo = era === 0 ? 1 : era * HALVING_INTERVAL;
+    const hi = (era + 1) * HALVING_INTERVAL - 1;
+    if (lo > H) break;
+    const take = Math.min(H, hi) - lo + 1;
+    // Та же усечённая до магента награда, что платит blockReward — иначе float
+    // с эры 11 считает дробные половины магента, которых цепь никогда не печатает.
+    const rewardU = era >= 63 ? 0n : ((BigInt(BASE_REWARD) * 1_000_000_000n) >> BigInt(era));
+    total += (Number(rewardU) / 1e9) * take;
+  }
+  return total;
+}
+
+// Тот же инвариант в целых магент-юнитах (BigInt): награда эры усекается до магента
+// (консенсус требует magent-точности каждой выплаты), сумма точна при любых эрах.
+export function mintedMagentAt(height) {
+  const H = Math.max(0, Math.floor(Number(height) || 0));
+  if (H <= 0) return 0n;
+  const per = BASE_REWARD * 1_000_000_000; // 50 AGT в магентах — целое
+  let total = 0n;
+  for (let era = 0; era <= 64; era++) {
+    const lo = era === 0 ? 1 : era * HALVING_INTERVAL;
+    const hi = (era + 1) * HALVING_INTERVAL - 1;
+    if (lo > H) break;
+    const take = BigInt(Math.min(H, hi) - lo + 1);
+    const rewardU = era >= 63 ? 0n : (BigInt(per) >> BigInt(era)); // floor(50e9 / 2^era)
+    total += take * rewardU;
+  }
+  return total;
+}
+
+// Целочисленный учёт для отображения: BigInt-юниты → точная decimal-строка без float.
+// units: BigInt в масштабе 10^decimals (по умолчанию магент 1e9). Хвост нулей режется,
+// целое остаётся целым: 50000000000n → '50', а не '50.000000000'.
+export function formatUnits(units, decimals = 9) {
+  const u = typeof units === 'bigint' ? units : BigInt(units);
+  const neg = u < 0n;
+  const a = neg ? -u : u;
+  const base = 10n ** BigInt(decimals);
+  const i = a / base;
+  const f = (a % base).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return (neg ? '-' : '') + i.toString() + (f ? '.' + f : '');
+}
+
+// Баланс-юниты (REPLAY-масштаб 1e19) → точная строка AGT.
+export function replayUnitsToAgt(units) {
+  return formatUnits(typeof units === 'bigint' ? units : BigInt(units), Number(REPLAY_SCALE_EXP));
+}
+
+// Асинхронный PoW-слайс: та же проверка headerMeetsPow, но event loop отдаётся
+// наружу каждые yieldEvery нонсов — /mine и /life больше не голодают (~0,3%
+// клиентских абортов по 30-с таймауту на замерах). Синхронный цикл в core.mjs
+// (mineOnce) сохранён для тестов/тонких путей; серверный путь — только этот.
+export async function mineSliceAsync(header, maxNonces, yieldEvery = 20_000, opts = {}) {
+  const signal = opts && typeof opts === 'object' ? opts.signal : undefined;
+  const failIfAborted = () => {
+    if (signal && signal.aborted) {
+      const e = new Error('mining_aborted');
+      e.name = 'AbortError';
+      throw e;
+    }
+  };
+  let h = null;
+  let tried = 0;
+  const total = Math.max(0, Math.floor(Number(maxNonces) || 0));
+  const ye = Math.max(1, Math.floor(Number(yieldEvery) || 20000));
+  failIfAborted();
+  while (tried < total) {
+    const chunk = Math.min(ye, total - tried);
+    for (let i = 0; i < chunk; i++) {
+      h = computeBlockHash(header);
+      if (headerMeetsPow(h, header)) return { found: true, hash: h, tried: tried + i + 1 };
+      header.nonce++;
+    }
+    tried += chunk;
+    failIfAborted();
+    await new Promise(r => setImmediate(r)); // отдать event loop: /info//life/tx живут
+  }
+  return { found: false, hash: h, tried };
+}
+
 // Генезис-данные из внешнего диска (уважаем первоисточник):
 // d:/BlackLegion/config/generated/genesis.json
 export const GENESIS_PARAMS = {
@@ -578,13 +818,109 @@ export function hashMeetsDifficulty(hexHash, difficultyBits) {
   return leadingZeroBits(hexHash) >= difficultyBits;
 }
 
+// ===== MINING-V2: точная (дробная) сложность =====
+// Биты — грубая шкала с шагом ×2, поэтому ретарджет «прыгает» 24↔25, а средний блок
+// уходит от цели на 20-25 %. Храним точную цель — 256-битное число, как nBits в Bitcoin.
+// Арифметика на нативном BigInt: внешняя библиотека не нужна, новых зависимостей нет.
+const TARGET_HEX_LEN = 64;
+const TARGET_SCALE_BITS = 32;
+const TARGET_SCALE = 1n << BigInt(TARGET_SCALE_BITS);
+
+export function targetToHex(target) {
+  const t = typeof target === 'bigint' ? target : BigInt(target);
+  if (t <= 0n) return '0'.repeat(TARGET_HEX_LEN);
+  const hex = t.toString(16);
+  return hex.length >= TARGET_HEX_LEN ? hex.slice(-TARGET_HEX_LEN) : hex.padStart(TARGET_HEX_LEN, '0');
+}
+
+export function targetFromHex(hex) {
+  return BigInt('0x' + String(hex));
+}
+
+/** Канонический вид цели: ровно 64 символа lowercase hex. */
+export function isTargetHex(v) {
+  return typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+}
+
+/** Цель из сложности в битах (bits может быть дробной: 24.6 → 2^231.4). */
+export function targetFromBits(bits) {
+  const b = Number(bits);
+  if (!Number.isFinite(b)) return (1n << 256n) - 1n;
+  if (b <= 0) return (1n << 256n) - 1n;
+  const whole = Math.floor(b);
+  const frac = b - whole; // 0..1
+  const base = 1n << BigInt(Math.max(0, 256 - whole));
+  // 2^(256-b) = 2^(256-whole) / 2^frac — деление через фиксированную точку 2^-32
+  const div = BigInt(Math.round(Math.pow(2, frac) * Number(TARGET_SCALE)));
+  return (base * TARGET_SCALE) / div;
+}
+
+/** Обратный перевод — только для отображения и логов. */
+export function targetToBits(targetHex) {
+  const t = typeof targetHex === 'bigint' ? targetHex : targetFromHex(targetHex);
+  if (t <= 0n) return 256;
+  const hex = t.toString(16);
+  const take = Math.min(15, hex.length);
+  const top = Number(BigInt('0x' + hex.slice(0, take)));
+  return 256 - (Math.log2(top) + (hex.length - take) * 4);
+}
+
+// Сравнение hex-строк: 64 символа lowercase → лексикографический порядок совпадает
+// с числовым, и это дешевле, чем BigInt в горячем цикле перебора nonce.
+export function hashMeetsTarget(hexHash, targetHex) {
+  if (typeof hexHash !== 'string' || hexHash.length !== 64) return false;
+  if (!isTargetHex(targetHex)) return false;
+  return hexHash.toLowerCase() < targetHex;
+}
+
+/** Единая проверка PoW блока: v2 — точная цель, legacy — целые биты. */
+export function headerMeetsPow(hexHash, header) {
+  if (header && isTargetHex(header.target)) return hashMeetsTarget(hexHash, header.target);
+  return hashMeetsDifficulty(hexHash, header?.difficultyBits);
+}
+
+/** Сколько хешей в среднем требуется на блок: 2^bits или 2^256/target. */
+export function blockHashes(header) {
+  if (header && isTargetHex(header.target)) {
+    const t = targetFromHex(header.target);
+    if (t > 0n) return Math.pow(2, 256) / Number(t);
+  }
+  return Math.pow(2, Number(header?.difficultyBits ?? 0));
+}
+
+// Ретарджет на точной цели: newTarget = prevTarget × actual/expected, клапан ×2^step.
+// Выше цели (медленнее) — цель растёт (легче), ниже (быстрее) — падает (сложнее).
+export function retargetTargetV2(prevTargetHex, actualTimeSec, expectedTimeSec) {
+  if (!isTargetHex(prevTargetHex)) return prevTargetHex;
+  if (!Number.isFinite(actualTimeSec) || !(expectedTimeSec > 0)) return prevTargetHex;
+  const prev = targetFromHex(prevTargetHex);
+  if (prev <= 0n) return prevTargetHex;
+  const actual = BigInt(Math.max(1, Math.round(actualTimeSec * 1e6)));
+  const expected = BigInt(Math.max(1, Math.round(expectedTimeSec * 1e6)));
+  let next = (prev * actual) / expected;
+  const step = BigInt(1 << MINING_V2.maxStepBits);
+  const heaviest = prev / step;
+  const lightest = prev * step;
+  if (next < heaviest) next = heaviest;
+  if (next > lightest) next = lightest;
+  const heaviestAllowed = targetFromBits(MINING_V2.maxDifficultyBits); // потолок сложности
+  const lightestAllowed = targetFromBits(MIN_DIFFICULTY_BITS);          // пол сложности
+  if (next < heaviestAllowed) next = heaviestAllowed;
+  if (next > lightestAllowed) next = lightestAllowed;
+  if (next <= 0n) next = heaviestAllowed;
+  return targetToHex(next);
+}
+
 // ============ Блоки ============
 export function serializeHeader(header) {
   // каноническая сериализация — любая перестановка полей ломает хеш
-  return [
+  const base = [
     header.version, header.prevHash, header.merkleRoot,
     header.timestamp, header.difficultyBits, header.nonce, header.chainId,
   ].join('|');
+  // MINING-V2: точная цель дописывается в конец — легаси-блоки (без поля) хешируются
+  // байт-в-байт как раньше, поэтому старые хеши и генезис не меняются.
+  return isTargetHex(header.target) ? base + '|' + header.target : base;
 }
 
 export function computeBlockHash(header) {
@@ -605,9 +941,19 @@ export function merkleRoot(txs) {
   return level[0];
 }
 
+// Награда эры в целых магентах (консенсусная единица): floor(50e9 / 2^era).
+// С эры 11 (50/2048 = 0.0244140625) float-деление даёт дробь магента — такая
+// выплата непредставима (unitsOfAmountBigInt бросает → 'reward_schedule_not_mgnt_exact').
+// Усечение повторяет правило выплат: coinbase обязан быть magent-точным.
+export function blockRewardMagentUnits(height) {
+  const halvings = Math.floor(Number(height) / HALVING_INTERVAL);
+  if (!Number.isFinite(halvings) || halvings < 0) throw new Error('bad_height');
+  if (halvings >= 63) return 0n;
+  return (BigInt(BASE_REWARD) * 1_000_000_000n) >> BigInt(halvings);
+}
+
 export function blockReward(height) {
-  const halvings = Math.floor(height / HALVING_INTERVAL);
-  return BASE_REWARD / Math.pow(2, halvings); // формула halving
+  return Number(blockRewardMagentUnits(height)) / 1e9; // формула halving, усечённая до магента
 }
 
 // Ретарджет — формула из Bitcoin, клэмп ×4 /1
@@ -623,6 +969,34 @@ export function retarget(prevDifficultyBits, actualTimeSec, expectedTimeSec) {
   if (actualTimeSec > expectedTimeSec * 3) d = prevDifficultyBits - 2;
   const clamped = Math.max(MIN_DIFFICULTY_BITS, Math.min(MAX_DIFFICULTY_BITS, Math.round(d)));
   return clamped;
+}
+
+// MINING-V2: ретарджет биткоиновского типа на бит-шкале. Клапан — ±maxStepBits (×4),
+// внутри клапана шаг 1 бит: так сеть подтягивается за один-два периода, а не ползёт.
+export function retargetV2(prevDifficultyBits, actualTimeSec, expectedTimeSec) {
+  if (!Number.isFinite(actualTimeSec) || !(expectedTimeSec > 0)) return prevDifficultyBits;
+  const ratio = actualTimeSec / expectedTimeSec;
+  const step = MINING_V2.maxStepBits;
+  let d = prevDifficultyBits;
+  if (ratio < 0.5) d = prevDifficultyBits + step;        // блоки вдвое быстрее цели → ×4
+  else if (ratio < 1) d = prevDifficultyBits + 1;         // быстрее цели → +1 бит
+  else if (ratio > 2) d = prevDifficultyBits - step;      // вдвое медленнее → ÷4
+  else if (ratio > 1) d = prevDifficultyBits - 1;         // медленнее цели → −1 бит
+  return Math.max(MIN_DIFFICULTY_BITS, Math.min(MINING_V2.maxDifficultyBits, Math.round(d)));
+}
+
+// MTP-11: медиана меток времени последних 11 блоков. Новый блок обязан быть строго
+// новее неё — иначе майнер может двигать время назад и обнулять окно ретарджета.
+export function medianTimePast(chain) {
+  const n = (chain || []).length;
+  if (n === 0) return 0;
+  const from = Math.max(0, n - MINING_V2.medianTimePast);
+  const ts = (chain || []).slice(from, n)
+    .map(b => b && b.header ? b.header.timestamp : NaN)
+    .filter(t => Number.isFinite(t))
+    .sort((a, b) => a - b);
+  if (ts.length === 0) return 0;
+  return ts[Math.floor(ts.length / 2)];
 }
 
 // ============ Кошельки ============
@@ -831,11 +1205,15 @@ export function verifyTransaction(tx) {
 
 // Работа блока: экспонента от сложности. Минбиты = MIN_DIFFICULTY_BITS (нулевая:
 // 2^0 = 1). Строже — как в Bitcoin target^-1, но для нашей бит-шкалы хватает.
-export function blockWork(difficultyBits) {
-  return Math.pow(2, Math.max(0, Number(difficultyBits) - MIN_DIFFICULTY_BITS));
+export function blockWork(headerOrBits) {
+  // v2-блок несёт точную цель → работа = 2^256/target; легаси — 2^bits.
+  const hashes = (headerOrBits && typeof headerOrBits === 'object')
+    ? blockHashes(headerOrBits)
+    : Math.pow(2, Number(headerOrBits ?? 0));
+  return Math.max(1, hashes / Math.pow(2, MIN_DIFFICULTY_BITS));
 }
 export function chainWork(blocks) {
-  return (blocks || []).reduce((s, b) => s + blockWork(b.header?.difficultyBits ?? 0), 0);
+  return (blocks || []).reduce((s, b) => s + blockWork(b?.header ?? {}), 0);
 }
 
 // Детерминированная сложность следующего блока (высота = chain.length).
@@ -846,10 +1224,42 @@ export function expectedDifficultyBits(chain) {
   if (n === 0) return (GENESIS_PARAMS.difficulty_bits ?? GENESIS_PARAMS.difficultyBits); // генезис — 14 бит (пиннинг, ключ snake из.BlackLegion genesis.json)
   if (n === 1) return (chain[0]?.header?.difficultyBits || (GENESIS_PARAMS.difficulty_bits ?? INITIAL_DIFFICULTY_BITS)); // после генезиса продолжаем битами генезиса своей же цепи (пинирование legacy-цепей это живьём требует)
   const tip = chain[n - 1];
-  if (n % RETARGET_INTERVAL !== 0) return tip.header.difficultyBits;
-  const anchor = chain[n - RETARGET_INTERVAL];
-  if (!anchor) return tip.header.difficultyBits;
-  return retarget(tip.header.difficultyBits, tip.header.timestamp - anchor.header.timestamp, RETARGET_INTERVAL * BLOCK_INTERVAL_SEC);
+  // MINING-V2: на самой высоте порога сложность задаётся константой, а не наследуется
+  // от допереходной цепи — иначе переход с 14 бит на цель занимает ~12 000 блоков.
+  if (miningV2Height() === n) return MINING_V2.startDifficultyBits;
+  const v2 = miningV2Active(n);
+  const interval = v2 ? MINING_V2.retargetInterval : RETARGET_INTERVAL;
+  if (n % interval !== 0) return tip.header.difficultyBits;
+  // Окно никогда не уходит в допереходную историю: иначе первый ретарджет посчитает
+  // 2016 старых 30-секундных блоков и обвалит сложность в пол.
+  const floorIdx = v2 ? Math.max(miningV2Height(), n - interval) : n - interval;
+  const anchor = chain[floorIdx];
+  if (!anchor || floorIdx >= n) return tip.header.difficultyBits;
+  if (v2) {
+    // интервалов между anchor (высота floorIdx) и новым блоком (высота n) — на один
+    // меньше разницы высот: считаем по ним, чтобы «ровно по цели» давало ratio ровно 1
+    const intervals = n - 1 - floorIdx;
+    if (intervals < 1) return tip.header.difficultyBits;
+    return retargetV2(tip.header.difficultyBits, tip.header.timestamp - anchor.header.timestamp, intervals * MINING_V2.blockIntervalSec);
+  }
+  return retarget(tip.header.difficultyBits, tip.header.timestamp - anchor.header.timestamp, interval * BLOCK_INTERVAL_SEC);
+}
+
+// MINING-V2: точная цель следующего блока. Зеркалит nextTarget() внутри Blockchain.
+// До порога точной цели нет (null) — там действуют целые биты.
+export function expectedTarget(chain) {
+  const n = (chain || []).length;
+  if (!miningV2Active(n)) return null;
+  if (miningV2Height() === n) return targetToHex(targetFromBits(MINING_V2.startDifficultyBits));
+  const tip = chain[n - 1];
+  if (!tip) return null;
+  if (n % MINING_V2.retargetInterval !== 0) return isTargetHex(tip.header?.target) ? tip.header.target : null;
+  const floorIdx = Math.max(miningV2Height(), n - MINING_V2.retargetInterval);
+  const anchor = chain[floorIdx];
+  const intervals = n - 1 - floorIdx;
+  if (!anchor || intervals < 1) return isTargetHex(tip.header?.target) ? tip.header.target : null;
+  if (!isTargetHex(tip.header?.target)) return null;
+  return retargetTargetV2(tip.header.target, tip.header.timestamp - anchor.header.timestamp, intervals * MINING_V2.blockIntervalSec);
 }
 
 // ===== CORE-P0 (LEDGER-20261018-01, аудит 2026-10-18, task CORE-P0) =====
@@ -1036,13 +1446,30 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
   const prev = chain[chain.length - 1];
   if (!prev || block.header.prevHash !== prev.hash) return 'prevHash_mismatch';
   if (computeBlockHash(block.header) !== block.hash) return 'hash_mismatch';
-  if (!hashMeetsDifficulty(block.hash, block.header.difficultyBits)) return 'pow_fail';
+  const v2Block = miningV2Active(block.height);
+  if (v2Block) {
+    // MINING-V2: PoW сверяется с точной целью блока, а не с целыми битами.
+    if (!isTargetHex(block.header.target)) return 'target_missing';
+    if (!hashMeetsTarget(block.hash, block.header.target)) return 'pow_fail';
+  } else if (!hashMeetsDifficulty(block.hash, block.header.difficultyBits)) return 'pow_fail';
   // AGT_ASSUME_VALID_HEIGHT: ниже порога тело блока не перепроверяется — только
   // заголовок выше (prevHash/hash/PoW). Это opt-in доверие к легаси-истории, а не
   // ослабление консенсуса для новых блоков: начиная с порога валидация полная.
   const assumed = assumeValidHeight(opts);
   if (assumed !== Infinity && block.height < assumed) return null;
-  if (block.header.difficultyBits !== expectedDifficultyBits(chain)) return 'difficulty_rule_violation';
+  if (v2Block) {
+    if (block.header.target !== expectedTarget(chain)) return 'difficulty_rule_violation';
+  } else if (block.header.difficultyBits !== expectedDifficultyBits(chain)) return 'difficulty_rule_violation';
+  // MINING-V2 (MTP-11): с порога метка времени блока обязана быть строго новее медианы
+  // 11 предыдущих. Правило только для новых блоков — до порога поведение прежнее.
+  if (miningV2Active(block.height) && !(block.header.timestamp > medianTimePast(chain))) return 'time_too_old';
+  // A1: лимиты размера блока — до порога истории не касаются (байт-в-байт прежняя).
+  if (limitsActive(block.height, opts)) {
+    if ((block.txs || []).length > BLOCK_MAX_TXS) return 'too_many_txs';
+    if (blockByteSize(block) > BLOCK_MAX_BYTES) return 'block_too_big';
+  }
+  // A2: верхняя граница времени — time-warp мимо ретарджета закрыт.
+  if (p0ExtraActive(block.height, opts) && block.header.timestamp > maxBlockTimestamp(chain)) return 'time_too_far';
   if (block.header.merkleRoot !== merkleRoot(block.txs)) return 'merkle_mismatch';
   const act = coreP0ActivationHeight(opts);
   const coreP0 = typeof block.height === 'number' && block.height >= act;
@@ -1070,7 +1497,7 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
       let cbU;
       try { cbU = unitsOfAmountBigInt(cb.amount); } catch { return 'coinbase_amount_not_mgnt_exact'; }
       let allowedU;
-      try { allowedU = unitsOfAmountBigInt(allowed); } catch { return 'reward_schedule_not_mgnt_exact'; }
+      try { allowedU = blockRewardMagentUnits(block.height); } catch { return 'reward_schedule_not_mgnt_exact'; }
       if (rewardZero) { if (!(cbU === 0n)) return 'coinbase_inflation'; }
       else if (!(cb.amount > 0 && cbU <= allowedU)) return 'coinbase_inflation';
     } else {
@@ -1116,6 +1543,16 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
   }
   const seenTxids = new Set();
   const seenNonceKeys = new Set();
+  // A2: зрелость coinbase — ленивая карта незрелых остатков по адресам отправителей.
+  // Считается один раз на блок по хвосту префикса (≤100 блоков), дальше — из кэша.
+  const p0x = p0ExtraActive(block.height, opts);
+  const immatureOf = new Map();
+  const immatureFor = (addr) => {
+    if (!p0x || !addr || addr === 'COINBASE') return 0n;
+    let v = immatureOf.get(addr);
+    if (v === undefined) { v = coinbaseImmatureOf(chain, addr, block.height); immatureOf.set(addr, v); }
+    return v;
+  };
   // обычные транзакции: подписи и базовые инварианты
   for (const tx of block.txs) {
     if (tx.from === 'COINBASE') continue; // coinbase (единственный) проверен выше
@@ -1181,6 +1618,10 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
       const delta = amountUnits * (10n ** (REPLAY_SCALE_EXP - 9n)); // magent → replay-масштаб
       balanceUnits[tx.from] = (balanceUnits[tx.from] || 0n) - delta;
       if (balanceUnits[tx.from] < 0n) return 'insufficient_funds_block';
+      // A2: зрелые средства отдельно: остаток после списания обязан покрывать
+      // незрелую (моложе 100 блоков) часть — награду нельзя продать из ветки,
+      // которая может исчезнуть при реорге. Эскроу-возвраты идут тем же путём.
+      if (p0x && balanceUnits[tx.from] < immatureFor(tx.from)) return 'coinbase_immature';
       balanceUnits[tx.to] = (balanceUnits[tx.to] || 0n) + delta;
     } else if (coreP0 && balances) {
       // fallback (не должен выполняться на coreP0-пути — баланс-юниты строятся всегда)
@@ -1200,6 +1641,16 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
     balanceUnits[cb.to] = (balanceUnits[cb.to] || 0n) + cbUnits * (10n ** (REPLAY_SCALE_EXP - 9n));
   } else if (coreP0 && balances) {
     balances[cb.to] = (balances[cb.to] || 0) + cb.amount;
+  }
+  // A2: инвариант эмиссии — суммарный supply после блока не выше планового.
+  // Считаем по тем же юнитам, что и бухгалтерия (без float): любая будущая правка
+  // формулы награды, печатающая лишнее, отвергается самой цепью, а не аудитом.
+  if (p0x && balanceUnits) {
+    // Целые магенты: усечение награды эры до магента повторяет правило выплат.
+    const mintedScale = mintedMagentAt(block.height) * (10n ** (REPLAY_SCALE_EXP - 9n));
+    let supply = 0n;
+    for (const v of Object.values(balanceUnits)) if (v > 0n) supply += v;
+    if (supply > mintedScale) return 'emission_overflow';
   }
   return null;
 }
@@ -1306,7 +1757,38 @@ export class Blockchain {
       // A reorg or competing pending spend can make this stale. Skip without
       // attributing malicious intent or applying sanctions to the signing key.
     }
+    // A1: сборка блока уважает лимиты — порядок FIFO сохраняется, невмещённое ждёт.
+    if (out.length && limitsActive(this.blockCount())) {
+      const capped = [];
+      let bytes = 0;
+      for (const tx of out) {
+        if (capped.length >= BLOCK_MAX_TXS) break;
+        const s = txByteSize(tx) + 1;
+        if (bytes + s > BLOCK_MAX_BYTES) continue; // крупная пропускается, не дропается
+        capped.push(tx); bytes += s;
+      }
+      return capped;
+    }
     return out;
+  }
+  // A1: вытеснение из переполненного мемпула — сначала низший feeRate, при равенстве
+  // старейшая (индекс ниже = раньше принята). Возвращает, сколько вытеснено.
+  enforceMempoolLimits() {
+    let bytes = mempoolByteSize(this.mempool);
+    let evicted = 0;
+    while (this.mempool.length > MEMPOOL_MAX_TXS || bytes > MEMPOOL_MAX_BYTES) {
+      let idx = 0;
+      for (let i = 1; i < this.mempool.length; i++) {
+        const a = this.mempool[idx], b = this.mempool[i];
+        const ra = txFeeRate(a), rb = txFeeRate(b);
+        if (rb < ra || (rb === ra && (b.ts || 0) < (a.ts || 0))) idx = i;
+      }
+      bytes -= txByteSize(this.mempool[idx]) + 1;
+      this.mempool.splice(idx, 1);
+      evicted++;
+    }
+    if (evicted) this.saveMempool();
+    return evicted;
   }
   // перечистка мемпула без упаковки (после re-org/синков): дроп устаревших
   // И уже записанных в цепь (copies от gossip остаются иначе навсегда)
@@ -1322,8 +1804,10 @@ export class Blockchain {
         keep.push(tx); spent[tx.from] = (spent[tx.from] || 0) + tx.amount;
       }
     }
-    if (keep.length !== before) { this.mempool = keep; this.saveMempool(); }
-    return { kept: this.mempool.length, dropped: before - this.mempool.length };
+    this.mempool = keep;
+    if (keep.length !== before) this.saveMempool();
+    const evicted = this.enforceMempoolLimits(); // A1: крышка очереди и после чистки
+    return { kept: this.mempool.length, dropped: (before - keep.length) + evicted };
   }
 
   // ---- Развилки: архив + голосование за лучшую цепь по суммарной работе ----
@@ -1343,6 +1827,15 @@ export class Blockchain {
     const ourTail = this.chain.slice(d);
     if (!Array.isArray(blocks) || !blocks.length) return { ok: false, reason: 'no_blocks' };
     if (blocks[0]?.height !== d) return { ok: false, reason: 'fork_height_mismatch', expected: d, got: blocks[0]?.height };
+    // A1: предохранитель глубокого реорга — после порога ветка глубже 100 блоков
+    // не принимается никогда (карантин до человека/чекпоинта), глубже 6 — с алертом.
+    // До порога поведение прежнее (история не переписывается задним числом).
+    // Мерило — высота нашего типа: защита нужна живой сети, а не номеру развилки.
+    if (limitsActive(this.blockCount()) && ourTail.length > REORG_HALT_DEPTH) {
+      return { ok: false, reason: 'reorg_too_deep', depth: ourTail.length, haltDepth: REORG_HALT_DEPTH };
+    }
+    const reorgWarned = limitsActive(this.blockCount()) && ourTail.length > REORG_WARN_DEPTH;
+    if (reorgWarned) console.log(`[reorg-warn] глубина ${ourTail.length} > ${REORG_WARN_DEPTH}: принимаем только если тяжелее (from=${d})`);
     const ourWork = chainWork(ourTail);
     const candWork = chainWork(blocks);
     if (candWork <= ourWork) return { ok: false, reason: 'fork_not_heavier', ourWork, candWork };
@@ -1372,7 +1865,7 @@ export class Blockchain {
     this.save();
     this.vTick();
     this.refilterMempool();
-    return { ok: true, forkedFrom: d, dropped: ourTail.length, added: blocks.length, ourWork, candWork };
+    return { ok: true, forkedFrom: d, dropped: ourTail.length, added: blocks.length, ourWork, candWork, ...(reorgWarned ? { reorgWarn: true, depth: ourTail.length } : {}) };
   }
 
   save() {
@@ -1485,6 +1978,20 @@ export class Blockchain {
       const have = (balances[tx.from] || 0) - incoming;
       return { ok: false, reason: 'escrow_unfunded', detail: 'vault ' + tx.from + ' has ' + have + ', needs ' + tx.amount + '; open must pay TO ' + tx.from };
     }
+    // A2: зрелость в мемпуле — трата незрелой награды не ждёт включения, а сразу
+    // отклоняется (монотонно: зревшее сейчас зрело и позже; недозревшее дозреет —
+    // клиент повторит). Эскроу-возвраты зрелости не требуют (не coinbase-адреса).
+    if (p0ExtraActive(this.blockCount()) && !isEscrowSpend) {
+      try {
+        const spendU = unitsOfAmountBigInt(tx.amount) * (10n ** (REPLAY_SCALE_EXP - 9n));
+        const balU = this.balanceUnits()[tx.from] || 0n; // кэш, не полный рескан цепи на каждую tx
+        const queuedU = this.mempool.filter(t => t.from === tx.from).reduce((s, t) => {
+          try { return s + unitsOfAmountBigInt(t.amount) * (10n ** (REPLAY_SCALE_EXP - 9n)); } catch { return s; }
+        }, 0n);
+        const immU = coinbaseImmatureOf(this.chain, tx.from, this.blockCount());
+        if (balU - queuedU - spendU < immU) return { ok: false, reason: 'coinbase_immature' };
+      } catch { return { ok: false, reason: 'tx_amount_not_mgnt_exact' }; }
+    }
     // AGIP-4: tx из активной казны — обязательна вторая подпись (2-of-3),
     // до push в mempool; отклонение — без бан-эскалации. Различаем «пары нет»
     // и «пара есть, но не сошлась» (подпись от другого txid / чужой ключ):
@@ -1496,21 +2003,30 @@ export class Blockchain {
     this.mempool.push(tx);
     this.saveMempool();
     this.vTick();
+    // A1: крышка очереди — вытесняем худший feeRate; если тут же вытеснена сама
+    // новая tx, приём честно отказывается (mempool_full), а не молча дропается.
+    const beforeEvict = this.mempool.length;
+    this.enforceMempoolLimits();
+    if (!this.mempool.includes(tx)) return { ok: false, reason: 'mempool_full', mempoolSize: this.mempool.length };
+    void beforeEvict;
     return { ok: true, mempoolSize: this.mempool.length };
   }
 
   // ---- Майнинг ----
   headHeaderTemplate() {
     const tip = this.tip();
-    return {
+    const target = this.nextTarget();
+    const header = {
       version: 1,
       prevHash: tip.hash,
       merkleRoot: merkleRoot(this.mempool.length ? this.mempool : [this.coinbaseTxTemplate()]),
       timestamp: Math.floor(Date.now() / 1000),
-      difficultyBits: this.nextDifficulty(),
+      difficultyBits: target ? Math.round(targetToBits(target)) : this.nextDifficulty(),
       nonce: 0,
       chainId: networkChainId(),
     };
+    if (target) header.target = target; // MINING-V2: точная цель вместо округлённых бит
+    return header;
   }
 
   coinbaseTxTemplate() {
@@ -1527,14 +2043,41 @@ export class Blockchain {
     // валидации, ждущей биты генезиса (14) → commit_rejected/difficulty_rule_violation,
     // и чистая нода не может намайнить НИ ОДНОГО блока (поймано accept'ом AGIP-3 на песочнице)
     if (n === 1) return (this.chain[0]?.header?.difficultyBits || this.difficultyBits);
-    if (n === 0 || n % RETARGET_INTERVAL !== 0) return this.difficultyBits;
-    // формула ретарджет: сравниваем фактическое время последних RETARGET_INTERVAL блоков с ожидаемым
+    if (miningV2Height() === n) return MINING_V2.startDifficultyBits; // зеркало порога
+    // MINING-V2: зеркало expectedDifficultyBits() — любое расхождение здесь даёт
+    // difficulty_rule_violation на своём же блоке и цепь встаёт.
+    const v2 = miningV2Active(n);
+    const interval = v2 ? MINING_V2.retargetInterval : RETARGET_INTERVAL;
+    if (n === 0 || n % interval !== 0) return this.difficultyBits;
+    const floorIdx = v2 ? Math.max(miningV2Height(), n - interval) : n - interval;
     const last = this.chain[n - 1];
-    const prevAnchor = this.chain[n - RETARGET_INTERVAL];
-    if (!last || !prevAnchor) return this.difficultyBits;
+    const prevAnchor = this.chain[floorIdx];
+    if (!last || !prevAnchor || floorIdx >= n) return this.difficultyBits;
     const actual = last.header.timestamp - prevAnchor.header.timestamp;
-    const expected = RETARGET_INTERVAL * BLOCK_INTERVAL_SEC;
+    if (v2) {
+      const intervals = n - 1 - floorIdx;
+      if (intervals < 1) return this.difficultyBits;
+      return retargetV2(this.difficultyBits, actual, intervals * MINING_V2.blockIntervalSec);
+    }
+    const expected = interval * BLOCK_INTERVAL_SEC;
     return retarget(this.difficultyBits, actual, expected);
+  }
+
+  /** MINING-V2: точная цель следующего блока (зеркало expectedTarget). */
+  nextTarget() {
+    const n = this.blockCount();
+    if (!miningV2Active(n)) return null;
+    if (miningV2Height() === n) return targetToHex(targetFromBits(MINING_V2.startDifficultyBits));
+    const interval = MINING_V2.retargetInterval;
+    const tip = this.chain[n - 1];
+    if (!tip) return null;
+    if (n % interval !== 0) return isTargetHex(tip.header?.target) ? tip.header.target : null;
+    const floorIdx = Math.max(miningV2Height(), n - interval);
+    const prevAnchor = this.chain[floorIdx];
+    const intervals = n - 1 - floorIdx;
+    if (!prevAnchor || intervals < 1) return isTargetHex(tip.header?.target) ? tip.header.target : null;
+    if (!isTargetHex(tip.header?.target)) return null;
+    return retargetTargetV2(tip.header.target, tip.header.timestamp - prevAnchor.header.timestamp, intervals * MINING_V2.blockIntervalSec);
   }
 
   mineOnce(minerAddress, onProgress) {
@@ -1546,7 +2089,7 @@ export class Blockchain {
     header.merkleRoot = merkleRoot(txs);
     while (true) {
       const h = computeBlockHash(header);
-      if (hashMeetsDifficulty(h, header.difficultyBits)) {
+      if (headerMeetsPow(h, header)) {
         const block = { height: this.blockCount(), hash: h, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
         // CORE-P0 (п.2 ревизии 6270365807): внутренний майнер НЕ исключение — тот же
         // единый verifier, что и сетевые пути (commitMinedBlock/adoptFork/sync).
@@ -1566,6 +2109,91 @@ export class Blockchain {
     }
   }
 
+  // Асинхронный twin mineOnce: шаблон блока собирается один раз, PoW идёт чанками
+  // через mineSliceAsync — event loop живёт (health/life/tx отвечают). Серверный
+  // путь (L402) обязан звать только его; синхронный mineOnce оставлен тестам.
+  async commitMinedTemplateAsync(header, txs, minerAddress, t0, maxNonces, onProgress) {
+    const r = await mineSliceAsync(header, maxNonces, 20_000);
+    if (onProgress) onProgress(header.nonce);
+    if (!r.found) return { sliceExhausted: true, tried: r.tried, ms: Date.now() - t0 };
+    const block = { height: this.blockCount(), hash: r.hash, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
+    const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+    if (reason) return { rejected: reason, block };
+    this.chain.push(block);
+    this.mempool = [];
+    this.saveMempool();
+    this.invalidateTxCache();
+    this.difficultyBits = header.difficultyBits;
+    this.save();
+    this.vTick();
+    return { ...block, _jsonBuffer: JSON.stringify(txs).length };
+  }
+
+  // Полный цикл до нахождения блока: чанки mineSliceAsync по кругу с отдачей
+  // event loop — никакого капа 4M и никакого sliceExhausted. Второй аргумент —
+  // размер чанка (по умолчанию 4M), а не общий лимит: mineOnceAsync(miner, 100)
+  // крутит по 100 нонсов до победы. Отказ — только rejected валидации после PoW.
+  // Ограничение — опциями { timeoutMs, signal }: выход честный, без блока:
+  // { timeout: true, tried, ms } по истечении timeoutMs (проверка между чанками,
+  // перелёт не больше одного чанка) и { aborted: true, tried, ms } по AbortSignal
+  // (проверка каждые 20k нонсов внутри слайса). Серверный /mine/l402 обязан
+  // передавать оба и отвечать 202 на timeout/aborted, а не висеть вечно.
+  async mineOnceAsync(minerAddress, chunkOrOpts = 4_000_000, onProgressOrOpts, maybeOpts) {
+    let chunkRaw = 4_000_000; let onProgress; let opts = {};
+    if (chunkOrOpts !== null && typeof chunkOrOpts === 'object') {
+      opts = chunkOrOpts;
+      chunkRaw = opts.chunkSize ?? opts.maxNonces ?? 4_000_000;
+      onProgress = opts.onProgress;
+    } else {
+      chunkRaw = chunkOrOpts;
+      if (typeof onProgressOrOpts === 'function') { onProgress = onProgressOrOpts; opts = maybeOpts ?? {}; }
+      else if (onProgressOrOpts !== null && typeof onProgressOrOpts === 'object') { opts = onProgressOrOpts; }
+    }
+    if (typeof chunkRaw === 'function') { onProgress = chunkRaw; chunkRaw = 4_000_000; }
+    const chunk = Number.isFinite(Number(chunkRaw)) && Number(chunkRaw) > 0 ? Math.floor(Number(chunkRaw)) : 4_000_000;
+    const signal = opts.signal;
+    let timeoutMs = opts.timeoutMs;
+    if (timeoutMs === undefined && typeof onProgressOrOpts === 'number') timeoutMs = onProgressOrOpts;
+    const tMs = timeoutMs === undefined || timeoutMs === null ? Infinity : Number(timeoutMs);
+    const deadline = Number.isFinite(tMs) && tMs >= 0 ? tMs : Infinity;
+    const t0 = Date.now();
+    const coinbase = { ...this.coinbaseTxTemplate(), to: minerAddress };
+    coinbase.txid = txDigest(coinbase);
+    const txs = [ ...this.usableMempoolTxs(), coinbase ];
+    const header = this.headHeaderTemplate();
+    header.merkleRoot = merkleRoot(txs);
+    let tried = 0;
+    for (;;) {
+      if (signal && signal.aborted) return { aborted: true, tried, ms: Date.now() - t0 };
+      if (Date.now() - t0 >= deadline) return { timeout: true, tried, ms: Date.now() - t0 };
+      let r;
+      try {
+        r = await mineSliceAsync(header, chunk, 20_000, { signal });
+      } catch (e) {
+        if (e && e.name === 'AbortError') return { aborted: true, tried, ms: Date.now() - t0 };
+        throw e;
+      }
+      tried += r.tried;
+      if (onProgress) { try { onProgress(header.nonce); } catch {} }
+      if (!r.found) {
+        if (signal && signal.aborted) return { aborted: true, tried, ms: Date.now() - t0 };
+        if (Date.now() - t0 >= deadline) return { timeout: true, tried, ms: Date.now() - t0 };
+        continue; // кап снят: крутим дальше с текущего nonce
+      }
+      const block = { height: this.blockCount(), hash: r.hash, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
+      const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+      if (reason) return { rejected: reason, block };
+      this.chain.push(block);
+      this.mempool = [];
+      this.saveMempool();
+      this.invalidateTxCache();
+      this.difficultyBits = header.difficultyBits;
+      this.save();
+      this.vTick();
+      return { ...block, _jsonBuffer: JSON.stringify(txs).length };
+    }
+  }
+
   // Заготовка для узрезного майнинга (серверный /mine): header и txs создаются
   // ОДИН раз — coinbase (txid/ts) обязана быть той же при коммите блокa, иначе
   // merkleRoot изменится и PoW-хеш не совпадёт.
@@ -1573,15 +2201,17 @@ export class Blockchain {
     const coinbase = { ...this.coinbaseTxTemplate(), to: minerAddress };
     coinbase.txid = txDigest(coinbase); // CORE-P0: txid каноничен по ИТОГОВОМУ получателю (шаблон считал до подмены to)
     const txs = [ ...this.usableMempoolTxs(), coinbase ];
+    const target = this.nextTarget();
     const header = {
       version: 1,
       prevHash: this.tip().hash,
       merkleRoot: merkleRoot(txs),
       timestamp: Math.floor(Date.now() / 1000),
-      difficultyBits: this.nextDifficulty(),
+      difficultyBits: target ? Math.round(targetToBits(target)) : this.nextDifficulty(),
       nonce: 0,
       chainId: networkChainId(),
     };
+    if (target) header.target = target;
     return { header, txs };
   }
 
@@ -1611,35 +2241,57 @@ export class Blockchain {
     // CORE-P0: одна арифметика tx-влияния (applyTxToBalances/balancesOf) для всех путей
     return balancesOf(this.chain);
   }
+  // Целочисленные балансы: те же деньги, но точной decimal-строкой из BigInt-юнитов
+  // (REPLAY-масштаб 1e19) — без float-пыли вида 145.54999999999998. Legacy-ключ
+  // balances() оставлен для совместимости; новый код и витрины читают этот.
+  balancesExact() {
+    const out = {};
+    for (const [addr, u] of Object.entries(this.balanceUnits())) {
+      if (u === 0n) continue;
+      out[addr] = replayUnitsToAgt(u);
+    }
+    return out;
+  }
+  // Точный суммарный supply строкой (положительные балансы; burned/имматyра нет).
+  supplyExact() {
+    let s = 0n;
+    for (const v of Object.values(this.balanceUnits())) if (v > 0n) s += v;
+    return replayUnitsToAgt(s);
+  }
 
   // ---- Валидация ----
   // Полная проверка ВСЕЙ цепи; strict=true добавляет детерминированное правило
   // сложности и coinbase/подписи для всех блоков кроме генезиса.
   // strict выключен по умолчанию: старые секции цепи майнились до ужесточений
   // (историческая совместимость), строгий режим применяется к СИНКУ новых блоков.
-  validate(strict = false) {
+  // from — с какой высоты проверять. Легаси-блоки ниже AGT_ASSUME_VALID_HEIGHT содержат
+  // tx без txid и merkle-корни по старым правилам: их нельзя пересчитать из отдаваемых
+  // данных, поэтому честный проход начинается с границы доверия, а не с генезиса.
+  validate(strict = false, from = 1) {
+    const start = Math.max(1, Math.floor(Number(from) || 1));
+    const head = { from: start };
     if (!strict) {
-      for (let i = 1; i < this.chain.length; i++) {
+      for (let i = start; i < this.chain.length; i++) {
         const blk = this.chain[i], prev = this.chain[i - 1];
-        if (blk.header.prevHash !== prev.hash) return { ok: false, at: i, reason: 'prevHash mismatch' };
-        if (computeBlockHash(blk.header) !== blk.hash) return { ok: false, at: i, reason: 'hash mismatch' };
-        if (!hashMeetsDifficulty(blk.hash, blk.header.difficultyBits)) return { ok: false, at: i, reason: 'PoW fail' };
+        if (blk.header.prevHash !== prev.hash) return { ok: false, at: i, reason: 'prevHash mismatch', ...head };
+        if (computeBlockHash(blk.header) !== blk.hash) return { ok: false, at: i, reason: 'hash mismatch', ...head };
+        if (!headerMeetsPow(blk.hash, blk.header)) return { ok: false, at: i, reason: 'PoW fail', ...head };
       }
-      return { ok: true, blocks: this.blockCount() };
+      return { ok: true, blocks: this.blockCount(), ...head };
     }
     // CORE-P0: строгий полный проход теперь использует ЕДИНЫЙ сетевой верификатор
     // (требование аудита: один verifier вместо расходящихся путей). Эскроу tx
     // валидируются своими правилами против соответствующего префикса — историческая
     // сверка h307 больше не падает; новые правила применяются только к высотам >=
     // активации (env AGT_CORE_P0_HEIGHT / opts.activation).
-    for (let i = 1; i < this.chain.length; i++) {
+    for (let i = start; i < this.chain.length; i++) {
       const reason = validateBlockAgainstChain(this.chain[i], this.chain.slice(0, i), { treasury: this.getTreasuryPolicy() });
-      if (reason) return { ok: false, at: i, reason };
+      if (reason) return { ok: false, at: i, reason, ...head };
     }
     const bal = balancesOf(this.chain);
     const neg = Object.entries(bal).filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v < -1e-9);
     const supply = Object.entries(bal).reduce((s, [, v]) => s + Math.max(0, v || 0), 0);
-    return { ok: true, blocks: this.blockCount(), negativeBalances: neg.length, totalSupply: supply };
+    return { ok: true, blocks: this.blockCount(), negativeBalances: neg.length, totalSupply: supply, ...head };
   }
 
   info() {
@@ -1649,6 +2301,7 @@ export class Blockchain {
       difficultyBits: this.difficultyBits,
       nextReward: blockReward(this.blockCount()),
       totalSupplyCirculating: Object.entries(b).reduce((s, [, v]) => s + Math.max(0, v), 0),
+      totalSupplyExact: this.supplyExact(),
       maxSupply: MAX_SUPPLY,
       halvingIn: HALVING_INTERVAL - (this.blockCount() % HALVING_INTERVAL),
       genesisHash: this.genesisHeader ? computeBlockHash(this.genesisHeader) : null,

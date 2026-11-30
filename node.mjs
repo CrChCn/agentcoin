@@ -486,7 +486,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/state|history\/.+|ops(?:[.]html)?|ops\/watchdog\/state|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/state|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -1675,6 +1675,32 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       nn.centralityNote = 'hub-and-spoke: эта нода опрашивает каждую цель; рёбра=self↔reachable';
     } catch {}
     return json(res, 200, nn);
+  }
+  // Прозрачность выплат: по этому журналу считается подтверждённый аптайм ноды-оператора.
+  // Сэмпл раз в 5 минут; per-peer считаем от первого появления пира до последнего сэмпла.
+  if (p === '/ops/uptime') {
+    const file = process.env.AGT_UPTIME_FILE || '/var/lib/agentcoin/operator-uptime.jsonl';
+    let rows = [];
+    try {
+      rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    } catch {}
+    const firstSeen = new Map();
+    const online = new Map();
+    const lastSeen = new Map();
+    rows.forEach((r, i) => {
+      const hits = Array.isArray(r.hits) ? r.hits : [];
+      for (const h of hits) {
+        if (!firstSeen.has(h)) firstSeen.set(h, i);
+        online.set(h, (online.get(h) || 0) + 1);
+        lastSeen.set(h, r.at);
+      }
+    });
+    const peers = [...firstSeen.entries()].map(([peer, i0]) => {
+      const window = rows.length - i0;
+      const up = online.get(peer) || 0;
+      return { peer, samplesInWindow: window, onlineSamples: up, onlineRatio: window ? +(up / window).toFixed(3) : 0, lastSeenAt: lastSeen.get(peer) || null };
+    }).sort((a, b) => b.onlineSamples - a.onlineSamples);
+    return json(res, 200, { samples: rows.length, intervalSec: 300, since: rows[0]?.at || null, lastSampleAt: rows.at(-1)?.at || null, peers });
   }
   if (p === '/ops/watchdog/state') {
     let st = { nodes: {}, startedAt: null, note: 'watchdog.json не найден (watchdog.mjs не запускался на этой машине)' };

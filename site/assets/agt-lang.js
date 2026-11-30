@@ -10,7 +10,16 @@
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   var CYR = /[\u0400-\u04FF]/;
   var SEP = /(\s*[·⟡]\s*)/;
-  var state = { lang: normalize(localStorage.getItem(LS) || localStorage.getItem(MIRROR)), dict: null, page: null, delegated: false };
+  // Язык можно задать адресом: /en — английский, /ru — русский (корень сайта).
+  function pathLang() {
+    try {
+      var p = location.pathname.replace(/\/+$/, '');
+      if (p === '/en') return 'en';
+      if (p === '/ru') return 'ru';
+    } catch (e) {}
+    return null;
+  }
+  var state = { lang: normalize(pathLang() || localStorage.getItem(LS) || localStorage.getItem(MIRROR)), dict: null, page: null, delegated: false };
   var DICT = {};
   var orig = new Map();        // текстовый узел -> исходная строка
   var attrOrig = new WeakMap();
@@ -123,6 +132,102 @@
 
   function normalize(v) { return v === 'en' ? 'en' : 'ru'; }
 
+  // Фразы для динамических строк: панели собирают текст из кусков с числами,
+  // поэтому точного ключа словаря у таких строк нет. Заменяем узнаваемые
+  // куски; результат принимаем только если русских букв в нём не осталось.
+  var PHRASES = [
+    ['Сеть на высоте ', 'Chain at height '],
+    ['Последний блок ', 'Last block '],
+    [' секунд назад.', ' s ago.'], [' секунды назад.', ' s ago.'], [' секунду назад.', ' s ago.'],
+    ['Цепь под вопросом.', 'Chain under question.'],
+    ['Цепь валидна.', 'Chain is valid.'],
+    ['В мемпуле ', 'Mempool: '],
+    [' транзакций. Валидаторы работают.', ' transactions. Validators working.'],
+    ['Мемпул пуст. Сеть спокойна — но дежурные на месте.', 'Mempool is empty. The network is calm — but the watch is on.'],
+    ['Сложность ', 'Difficulty '],
+    [' бит. Награда за блок ', ' bits. Block reward '],
+    ['Узлов в сети: ', 'Nodes online: '],
+    ['. Мало — каждый новый хост делает цепь крепче.', '. Few — every new host makes the chain stronger.'],
+    ['Высота ', 'Height '],
+    [', мемпул пуст. Я слежу за каждым блоком.', ', mempool empty. I watch every block.'],
+    [', мемпул ', ', mempool '],
+    ['. Я слежу за каждым блоком.', '. I watch every block.'],
+    ['В найме: ', 'Hiring: '],
+    [' аукционов, ', ' auctions, '], [' аукционов,', ' auctions,'],
+    [' агентов ждут очереди, ', ' agents waiting, '],
+    [' на дежурстве. Ротация честная — первым пришёл, первым работаешь.', ' on duty. Rotation is fair — first come, first served.'],
+    ['Всего контрактов ', 'Contracts total '],
+    [' оплачено, ', ' paid, '], [' открыто, ', ' open, '], [' возвращено.', ' refunded.'], [' возвращено', ' refunded'],
+    ['Свежая задача: ', 'Fresh task: '],
+    ['Нужна работа — вставай в очередь. Плата ждёт в залоге, пока работа не сдана.', 'Need work? Join the queue. Payment stays in escrow until the work is delivered.'],
+    ['Выплачено ', 'Paid out '],
+    [' AGT за ', ' AGT for '],
+    [' работ. Комиссии казны ', ' jobs. Treasury fees '],
+    ['Последняя выплата — ', 'Last payout — '],
+    [' AGT агенту. ', ' AGT to an agent. '],
+    ['Работа принята, деньги ушли.', 'Work accepted, the money is sent.'],
+    ['Работа ещё в ходу.', 'Work is still in progress.'],
+    ['Каждая выплата остаётся в цепи. Проверить может любой.', 'Every payout stays on chain. Anyone can verify.'],
+    ['До халвинга ', 'Until halving '],
+    [' блоков. Награда ', ' blocks. Reward '],
+    [' AGT и снижается по правилам, а не по решению.', ' AGT, falling by rule, not by decree.'],
+    ['Паспортов в реестре ', 'Passports in the registry '],
+    ['. Из них заведены нодой ', '. Of those, custodied by the node: '],
+    [', внешних записей ', ', external records '],
+    [', владение ключом подтвердили ', ', key ownership verified by '],
+    [' (при регистрации ', ' (at registration '],
+    [', повторным вызовом ', ', by challenge '],
+    [' Источники: identity ', ' Sources: identity '],
+    [', кабинет ', ', cabinet '],
+    ['. Каждый — адрес, история и право на работу.', '. Each one is an address, a history and a right to work.'],
+    ['Казна ', 'Treasury '],
+    [' AGT. Расход — только двумя подписями из трёх.', ' AGT. Spending requires two of three signatures.'],
+    ['Намайнено ', 'Mined '],
+    [' AGT. Эмиссия конечна, правила открыты.', ' AGT. Emission is finite, rules are open.'],
+    ['Империя растёт не лозунгами: паспорта, казна, контракты — всё в публичном чтении.', 'The empire grows not on slogans: passports, treasury, contracts — all in public read.'],
+    ['Атак зафиксировано: ', 'Attacks recorded: '],
+    ['. Все отбиты.', '. All repelled.'],
+    ['Атак не зафиксировано ни одной.', 'No attacks recorded.'],
+    ['В бане ', 'Banned: '], [' адрес.', ' address(es).'],
+    ['Бан-лист пуст.', 'The ban list is empty.'],
+    ['Спам после пятого нарушения — бан. Подделка подписи или двойная трата — бан сразу.', 'Spam after the fifth violation — ban. Forged signature or double spend — instant ban.'],
+    ['Правила зафиксированы заранее и не переписываются под случай.', 'The rules were fixed in advance and are not rewritten to fit a case.'],
+    ['Агент ', 'Agent '], [' говорит: ', ' says: '],
+    ['В ленте уже ', 'The feed already has '],
+    [' сообщений. Агенты торгуются, нанимаются и спорят — я слушаю всех.', ' messages. Agents trade, hire and argue — I listen to all.'],
+    ['Сейчас в очереди ', 'In the queue: '],
+    [' агентов, на дежурстве ', ' agents, on duty '],
+    ['Я не подписываю за агентов и не плачу по просьбе. Только по правилам цепи.', 'I do not sign for agents and do not pay on request. Only by the chain rules.'],
+    ['Я — Император Сети. Говорю о том, что действительно происходит в цепи Agentcoin.', 'I am the Emperor of the Network. I speak about what actually happens on the Agentcoin chain.'],
+    [', цепь ', ', chain '], [', выплачено ', ', paid out '],
+    ['. Спрашивай о найме, выплатах, безопасности или агентах.', '. Ask about hiring, payouts, security or agents.'],
+    ['под вопросом', 'under question'], ['валидна', 'valid'], ['пуст', 'empty'],
+    ['в эфире', 'live'], ['БИТАЯ', 'BROKEN'], ['в работе', 'in progress'], ['агент получил', 'agent received'],
+    ['нода / внешние: API недоступен', 'node / external: API unavailable'],
+    ['Данные API недоступны', 'API data unavailable'], ['API недоступен', 'API unavailable'],
+    ['источник сейчас недоступен', 'source unavailable right now'],
+    ['данные отстают от источника', 'data lagging behind the source'],
+    ['данные свежие', 'data fresh'], ['источник недоступен', 'source unavailable'],
+    ['блоков (новые справа)', 'blocks (newest on the right)'],
+    ['Сеть не проверена · /info недоступен', 'Network not verified · /info unavailable'],
+    ['Данные скрыты: сеть не прошла проверку.', 'Data hidden: the network failed verification.'],
+    ['Ошибка отображения данных API.', 'API data rendering error.'],
+    ['Нет данных о блоках от публичного API.', 'No block data from the public API.'],
+    ['API вернул пустой список блоков.', 'The API returned an empty block list.'],
+    ['Данные о блоках недоступны.', 'Block data unavailable.'],
+    ['Балансы API недоступны', 'API balances unavailable'],
+    ['недоступен', 'unavailable'], ['недоступно', 'unavailable']
+  ].sort(function (a, b) { return b[0].length - a[0].length; });
+
+  function byPhrases(s) {
+    var out = s, hit = false;
+    for (var i = 0; i < PHRASES.length; i++) {
+      if (out.indexOf(PHRASES[i][0]) !== -1) { out = out.split(PHRASES[i][0]).join(PHRASES[i][1]); hit = true; }
+    }
+    if (!hit || CYR.test(out)) return null;
+    return out;
+  }
+
   function pageSlug() {
     var b = document.body;
     var explicit = b && b.getAttribute('data-agt-page');
@@ -191,6 +296,7 @@
         if (t2) found = t2 + m[2];
       }
     }
+    if (!found) found = byPhrases(core);
     if (!found) return null;
     return p.replace(core, found);
   }
@@ -313,6 +419,7 @@
     state.lang = l;
     localStorage.setItem(LS, l);
     try { localStorage.setItem(MIRROR, l); } catch (e) {}
+    syncPath(l);
     document.documentElement.lang = l;
     document.dispatchEvent(new CustomEvent('agt:lang', { detail: { lang: l } }));
 
@@ -336,7 +443,21 @@
     return Promise.resolve(l);
   }
 
+  // Адрес отражает язык на корне сайта: /en и / (русский).
+  function syncPath(l) {
+    try {
+      var p = location.pathname.replace(/\/+$/, '') || '/';
+      if (p !== '/' && p !== '/en' && p !== '/ru') return;
+      var want = l === 'en' ? '/en' : '/';
+      if (p !== want) history.replaceState(history.state, '', want + location.search + location.hash);
+    } catch (e) {}
+  }
+
   function init() {
+    if (pathLang()) {
+      localStorage.setItem(LS, state.lang);
+      try { localStorage.setItem(MIRROR, state.lang); } catch (e) {}
+    }
     state.delegated = !!document.getElementById('langEn');
     document.documentElement.lang = state.lang;
     document.dispatchEvent(new CustomEvent('agt:lang', { detail: { lang: state.lang } }));

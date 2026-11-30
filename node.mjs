@@ -1140,9 +1140,17 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   if (p === '/validate') {
     const strict = url.searchParams.get('strict') === '1';
     const from = Math.max(1, Math.floor(Number(url.searchParams.get('from')) || 1));
-    // strict проверяет блок против ВСЕГО префикса (балансы/казна), то есть O(n²) по высоте.
-    // Без потолка запрос вида ?from=70000 крутит event loop десятки секунд и валит ноду —
-    // это ещё и внешний DoS-вектор. Ограничиваем проверяемый хвост.
+    // strict проверяет блок против ВСЕГО префикса (балансы/казна), то есть O(n²) по высоте:
+    // даже 10 блоков — это секунды блокировки event loop, а параллельные запросы складываются
+    // в минуты простоя для всех. Поэтому strict — только оператору (петля/админ-токен),
+    // наружу отдаём быстрый non-strict и объяснение.
+    const strictPriv = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
+    if (strict && !strictPriv) {
+      return json(res, 403, {
+        ok: false, error: 'strict_operator_only',
+        hint: 'strict блокирует event loop (O(n²) сверка с префиксом). Снаружи используй GET /validate (prevHash+hash+PoW) и /headers для сверки истории',
+      });
+    }
     const head = bc.blockCount();
     const maxSpan = 25;
     if (strict && head - from > maxSpan) {

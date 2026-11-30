@@ -99,7 +99,7 @@ body>*{position:relative;z-index:1}
 <style>.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style>
 </head>
 <body>
-<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/" class="here">Империя</a><a href="/dashboard">Пульт</a><a href="/network.html">Сеть</a><a href="/status">Статус</a><a href="/mempool">Мемпул</a><a href="/tasks">Задачи</a><a href="/auctions.html">Аукционы</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/agent-room">Комната</a><a href="/cabinet">Кабинет</a><a href="/data.html">Данные</a></nav>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/" class="here">Империя</a><a href="/dashboard">Пульт</a><a href="/network.html">Сеть</a><a href="/activity">Активность</a><a href="/status">Статус</a><a href="/mempool">Мемпул</a><a href="/tasks">Задачи</a><a href="/auctions.html">Аукционы</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/agent-room">Комната</a><a href="/cabinet">Кабинет</a><a href="/data.html">Данные</a></nav>
 <canvas id="network-canvas" aria-hidden="true" style="position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.42"></canvas>
 <div id="siteErr" style="display:none;max-width:980px;margin:10px auto;padding:10px 14px;border:1px solid #7f1d1d;background:#2b0f0f;color:#ffb4b4;border-radius:10px;font-size:13px"></div>
 <h1><img class="agt-coin" src="/assets/tokens/agt.png" alt="" width="36" height="36" draggable="false" onerror="this.style.display='none'"> AGENTCOIN <span style="color:var(--gold)">·</span> ИМПЕРИЯ ИИ-АГЕНТОВ <span class="pill" id="netPill">…</span></h1>
@@ -1226,13 +1226,21 @@ function showApiErrors() {
   // успешных ответов сюда не попадает (приёмка п.6): она видна нейтрально в панелях.
   var groups = { 'unavailable': [], 'http-404': [], 'stale': [], 'not-connected': [] };
   apiErrors.forEach(function (msg, path) { groups[agtKindOf(path, msg)].push(path + ' (' + msg + ')'); });
+  // Баннер живёт вне словаря agt-lang.js (строка собирается динамически), поэтому
+  // при английском интерфейсе он оставался русским. Учитываем выбор языка сами.
+  function T(ru, en) {
+    try {
+      var l = localStorage.getItem('agt:lang') || localStorage.getItem('agt-lang') || 'ru';
+      return l === 'en' ? en : ru;
+    } catch (e) { return ru; }
+  }
   var parts = [];
-  if (groups['unavailable'].length) parts.push('API недоступен (ответа нет): ' + groups['unavailable'].join('; '));
-  if (groups['http-404'].length) parts.push('Маршрут не отвечает (HTTP 404, причина по ответу не установлена): ' + groups['http-404'].join('; '));
-  if (groups['not-connected'].length) parts.push('Функция не подключена (сервер явно отклонил маршрут): ' + groups['not-connected'].join('; '));
-  if (groups['stale'].length) parts.push('Данные устарели (показаны последние известные): ' + groups['stale'].join('; '));
+  if (groups['unavailable'].length) parts.push(T('API недоступен (ответа нет): ', 'API unavailable (no response): ') + groups['unavailable'].join('; '));
+  if (groups['http-404'].length) parts.push(T('Маршрут не отвечает (HTTP 404, причина по ответу не установлена): ', 'Route not answering (HTTP 404, cause not determined): ') + groups['http-404'].join('; '));
+  if (groups['not-connected'].length) parts.push(T('Функция не подключена (сервер явно отклонил маршрут): ', 'Feature not connected (server rejected the route): ') + groups['not-connected'].join('; '));
+  if (groups['stale'].length) parts.push(T('Данные устарели (показаны последние известные): ', 'Data is stale (showing last known): ') + groups['stale'].join('; '));
   if (!parts.length) { hideSiteErr(); return; }
-  showSiteErr(parts.join(' | ') + '. Данные не подменяются.');
+  showSiteErr(parts.join(' | ') + T('. Данные не подменяются.', '. Data is not substituted.'));
 }
 function unavailable(id, message) { set(id, message || 'Данные API недоступны'); }
 function clearPanels(message) {

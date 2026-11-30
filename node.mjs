@@ -1723,11 +1723,20 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     });
     const peers = [...firstSeen.entries()].map(([peer, i0]) => {
       // Сэмплы сразу после рестарта нашей ноды не считаем: пир не мог быть виден по нашей вине.
-      const observed = rows.slice(i0).filter(r => !r.grace);
+      const seen = rows.slice(i0);
+      const observed = seen.filter(r => !r.grace);
       const up = observed.filter(r => Array.isArray(r.hits) && r.hits.includes(peer)).length;
-      return { peer, samplesInWindow: observed.length, onlineSamples: up, onlineRatio: observed.length ? +(up / observed.length).toFixed(3) : 0, lastSeenAt: lastSeen.get(peer) || null };
+      // graceExcluded — сколько сэмплов выброшено как наши собственные рестарты:
+      // без этого числа доля выглядит заниженной и её нельзя перепроверить.
+      return { peer, samplesInWindow: observed.length, graceExcluded: seen.length - observed.length, onlineSamples: up, onlineRatio: observed.length ? +(up / observed.length).toFixed(3) : 0, lastSeenAt: lastSeen.get(peer) || null };
     }).filter(p => p.samplesInWindow > 0).sort((a, b) => b.onlineSamples - a.onlineSamples);
-    return json(res, 200, { samples: rows.length, intervalSec: 300, since: rows[0]?.at || null, lastSampleAt: rows.at(-1)?.at || null, peers });
+    return json(res, 200, {
+      samples: rows.length, intervalSec: 300,
+      graceSamples: rows.filter(r => r.grace).length,
+      since: rows[0]?.at || null, lastSampleAt: rows.at(-1)?.at || null,
+      definition: 'каждый сэмпл — проверка WS-пиров раз в интервал; сэмплы после рестарта нашей ноды (grace) не входят в знаменатель',
+      peers,
+    });
   }
   if (p === '/ops/watchdog/state') {
     let st = { nodes: {}, startedAt: null, note: 'watchdog.json не найден (watchdog.mjs не запускался на этой машине)' };

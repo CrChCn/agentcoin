@@ -177,6 +177,25 @@ export class AgentQueue {
     const since = this.state.waitSince[head];
     return Number.isFinite(since) ? now - since : null;
   }
+  // Позиция с учётом ротации простаивающих голов — БЕЗ изменения состояния.
+  // Нужна для /agent-state: клиент, который верит nextAction, иначе ждёт мёртвую голову вечно,
+  // хотя claim уже сдвинул бы её сам.
+  previewPosition(address, now = Date.now()) {
+    const a = String(address || '');
+    const order = this.state.waiting.slice();
+    const rotated = [];
+    for (let guard = 0; guard < order.length; guard++) {
+      const head = order[0];
+      if (!head || head === a) break;
+      const idle = this.headIdleMs(head, now);
+      if (idle !== null && idle <= this.idleMs) break; // живая голова — очередь честно ждёт
+      order.shift();
+      order.push(head);
+      rotated.push(head);
+    }
+    const pos = order.indexOf(a);
+    return { position: pos >= 0 ? pos + 1 : null, head: order[0] || null, rotated };
+  }
   // ---------- ротация простаивающих голов ----------
   // Возвращает список адресов, которых переставили в хвост.
   rotateIdleHeads(taker, now = Date.now()) {

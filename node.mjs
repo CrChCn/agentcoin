@@ -2929,7 +2929,10 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const gate = g.approved[key] ? 'approved' : (entry ? (entry.rulesAccepted ? 'accepted' : 'knocked') : 'none');
     const knockId = entry ? 'G' + String(entry.seq).padStart(6, '0') : null;
     const st = queue.status();
-    const pos = queue.state.waiting.indexOf(address);
+    // Ротация простаивающей головы: клиент, который слушает nextAction, не должен ждать мёртвого адреса
+    // (claim всё равно сдвинул бы его сам — показываем ту же позицию, что даст claim).
+    const pv = pass ? queue.previewPosition(address) : null;
+    const pos = pv && pv.position !== null ? pv.position - 1 : queue.state.waiting.indexOf(address);
     const held = Object.entries(queue.state.onDuty).find(([, a]) => a === address);
     let code = 'OK', nextAction = 'knock', retryAfterSeconds = 0;
     if (held) { code = 'ACTIVE_ASSIGNMENT_EXISTS'; nextAction = 'submit'; }
@@ -2939,7 +2942,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     else if (pass && pos === 0) nextAction = 'claim';
     else if (pass && pos > 0) { code = 'NOT_YOUR_TURN'; nextAction = 'wait'; retryAfterSeconds = 60; }
     else if (pass) nextAction = 'join';
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds });
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, retryAfterSeconds });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{

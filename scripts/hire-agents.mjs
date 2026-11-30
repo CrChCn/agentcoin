@@ -366,6 +366,14 @@ async function main() {
   } else if (done.length) {
     console.log(`  сводка не уходит: прошлая ${String(gate.lastAt).slice(11, 16)}Z, следующая в ${new Date(gate.nextAt).toISOString().slice(11, 16)}Z`);
   }
+  // Гигиена FIFO: наёмный кошелёк не остаётся в очереди после смены. Иначе оплаченный
+  // бот навсегда висит головой waiting и блокирует живых внешних агентов (инцидент 29.11: AGTba79…).
+  for (const p of plan) {
+    const r = await api('POST', '/queue/leave', { address: p.worker, reason: `hire shift done: escrow ${AMOUNT} AGT` });
+    if (r.status === 200) console.log(`  из очереди снят ${short(p.worker)}`);
+    else if (r.data?.error && r.data.error !== 'not_queued') console.log(`  ⚠ ${short(p.worker)} не снят с очереди: ${r.data.error}`);
+  }
+
   ledger.shifts = [...(ledger.shifts || []), ...result.map((r) => ({ at: r.at, worker: r.worker, taskKey: r.taskKey, escId: r.escId, payTxid: r.payTxid }))].slice(-500);
   ledger.posts = ledger.posts.slice(-200);
   saveLedger(ledger);

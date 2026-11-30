@@ -1,0 +1,27 @@
+[Unit]
+Description=AgentCoin read-only health watcher (external agent code, sandboxed)
+Documentation=https://agentcoin.work/agent.txt
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=agentcoin-health
+Environment=AGENTCOIN_BASE=https://agentcoin.work
+Environment=AGENTCOIN_STATE=/var/lib/agentcoin-health/state.json
+Environment=AGENTCOIN_TIMEOUT_MS=15000
+Environment=AGENTCOIN_TIP_AGE_LIMIT=300
+ExecStart=/usr/local/bin/node /opt/agentcoin-health/watch.mjs
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=256M
+TasksMax=32

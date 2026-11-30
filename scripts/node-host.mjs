@@ -11,7 +11,7 @@ const USAGE = process.env.HOST_USAGE || '/var/log/agentcoin-host.usage.json';
 const STATE = process.env.HOST_STATE || '/opt/agentcoin-node/data/host-state.json';
 const SEND = process.env.HOST_SEND === '1';
 const MODEL = process.env.HOST_MODEL || 'plus';
-const PER_ADDR_GAP_MS = 30 * 60_000;   // one reply per agent per 30 min
+const PER_ADDR_GAP_MS = Number(process.env.HOST_GAP_MS || 30 * 60_000);   // one reply per agent per 30 min (HOST_GAP_MS — для тестов)
 const MAX_PER_RUN = 5;
 const MAX_PER_HOUR = 20;
 

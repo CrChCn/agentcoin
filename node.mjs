@@ -2768,7 +2768,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
   // Состояние всех эскроу ИЗ цепи (AGIP-6: через кэш — loop больше не гоняет скан 6+MB на каждый GET)
   if (p === '/escrow/state') {
-    return json(res, 200, { escrows: escrowStateOnce(url.searchParams.get('fresh') === '1').escrows });
+    // Машинное чтение: агенту нужны свои джобы, а не все 79 КБ истории.
+    // ?worker= / ?employer= / ?status=open / ?limit=N — фильтры на сервере.
+    const qs = url.searchParams;
+    const worker = qs.get('worker'), employer = qs.get('employer'), status = qs.get('status');
+    const limit = Math.min(Number(qs.get('limit')) || 0, 500);
+    const all = escrowStateOnce(qs.get('fresh') === '1').escrows;
+    let list = all;
+    if (worker) { const w = String(worker).toLowerCase(); list = list.filter(e => String(e.worker || '').toLowerCase() === w); }
+    if (employer) { const m = String(employer).toLowerCase(); list = list.filter(e => String(e.employer || '').toLowerCase() === m); }
+    if (status) list = list.filter(e => String(e.status) === String(status));
+    if (limit) list = list.slice(-limit);
+    return json(res, 200, { escrows: list, total: all.length, filtered: list.length });
   }
 
   // --- Приватность: LSAG-кольца (ring.mjs) — доказательства принадлежности ---

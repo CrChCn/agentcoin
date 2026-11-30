@@ -347,16 +347,57 @@ export function escrowReceiptDigest(escId, taskHash, to, amount) {
 export function escrowConfirmDigest(escId, taskHash, to, amount) {
   return sha256d(JSON.stringify({ role: 'escrow-confirm', escId, taskHash, to, amount }));
 }
+// Разбор memo открытия эскроу. Терпим к историческим форматам taskHash:
+// канон — hex-хеш, но ранние джобы писали произвольную строку
+// (escrow:<id>:onboard-ac-1794136264:<deadline>:<worker>). Строгий regex такие
+// открытия не находил => ни payout, ни refund: 30 AGT на трёх эскроу заперты.
+export function parseEscrowOpenMemo(memo, escId) {
+  if (typeof memo !== 'string' || !memo.startsWith('escrow:')) return null;
+  const parts = memo.split(':');
+  if (parts.length !== 5) return null;
+  const id = parts[1];
+  if (!/^[a-f0-9]{10,32}$/.test(id)) return null;
+  if (escId !== undefined && escId !== null && id !== String(escId)) return null;
+  const taskHash = String(parts[2]).replace(/^taskHash=/, '');
+  if (!/^[^\s:]{1,64}$/.test(taskHash)) return null;
+  if (!/^\d{1,12}$/.test(parts[3])) return null;
+  const worker = parts[4];
+  if (!/^AGT[A-Za-z0-9]+$/.test(worker)) return null;
+  return { escId: id, taskHash, deadlineTs: Number(parts[3]), worker };
+}
+
+// P0-3: с высоты активации открытием эскроу считается ТОЛЬКО tx, реально
+// отправившая деньги на ESCROW_<escId>. До активации поведение прежнее — иначе
+// строгая ревалидация истории отвергла бы легаси-блок с выплатой (одна такая
+// выплата есть: открытие пришло прямой tx работнику с эскроу-мемо).
+// Unset => Infinity (старая сеть без привязки), явное значение валидируется fail-closed.
+export function escrowOpenAnchorHeight(opts = {}) {
+  const raw = opts.escrowOpenAnchor !== undefined ? opts.escrowOpenAnchor : process.env.AGT_ESCROW_OPEN_ANCHOR_HEIGHT;
+  if (raw === undefined || raw === null || raw === '') return Infinity;
+  if (raw === Infinity) return Infinity;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`AGT_ESCROW_OPEN_ANCHOR_HEIGHT_invalid: ${JSON.stringify(String(raw))} — задано явно, но не целое в [1, MAX_SAFE_INTEGER] (fail-closed)`);
+  }
+  return n;
+}
+
 // поиск открытия эскроу в цепи; возвращает { openTx, taskHash, deadlineTs, worker, employer }
-export function findEscrowOpen(chain, escId) {
+export function findEscrowOpen(chain, escId, opts = {}) {
+  const anchored = escrowOpenAnchorHeight(opts || {});
+  let legacy = null;
   for (const blk of chain) {
-    for (const tx of blk.txs || []) {
-      if (typeof tx.memo !== 'string') continue;
-      const m = tx.memo.match(new RegExp(`^escrow:${escId}:([a-f0-9]{16,64}):(\\d+):(AGT[A-Za-z0-9]+)$`));
-      if (m) return { openTx: tx, taskHash: m[1], deadlineTs: Number(m[2]), worker: m[3], employer: tx.from };
+    const height = Number(blk?.height ?? 0);
+    for (const tx of blk?.txs || []) {
+      const p = parseEscrowOpenMemo(tx.memo, escId);
+      if (!p) continue;
+      const found = { openTx: tx, taskHash: p.taskHash, deadlineTs: p.deadlineTs, worker: p.worker, employer: tx.from, height };
+      if (tx.to === ESCROW_PREFIX + String(escId)) return { ...found, anchoredTo: true };
+      if (height >= anchored) continue; // подложный мемо на чужой адрес — не открытие
+      if (!legacy) legacy = { ...found, anchoredTo: false, note: 'legacy-открытие до активации привязки tx.to' };
     }
   }
-  return null;
+  return legacy;
 }
 // сумма уже выплаченного по эскроу из цепи (не считая проверяемой сейчас tx)
 export function escrowPaidOut(chain, escId, excludeMemo = null) {
@@ -375,17 +416,17 @@ export function escrowPaidOut(chain, escId, excludeMemo = null) {
 
 // Проверка tx, исходящей ОТ эскроу-адреса (payout / refund).
 // Нужная вариация: chain обязателен — валидируем против состояния цепи.
-export function verifyEscrowTx(tx, chain) {
+export function verifyEscrowTx(tx, chain, opts = {}) {
   if (!tx || typeof tx.from !== 'string' || !tx.from.startsWith(ESCROW_PREFIX)) return { ok: false, reason: 'not_escrow_tx' };
   const escId = tx.from.slice(ESCROW_PREFIX.length);
   if (!/^[a-f0-9]{10,32}$/.test(escId)) return { ok: false, reason: 'bad_escrow_id' };
   if (!/^(escpayout|escrefund):/.test(tx.memo || '')) return { ok: false, reason: 'missing_escrow_memo' };
-  const open = findEscrowOpen(chain, escId);
+  const open = findEscrowOpen(chain, escId, opts || {});
   if (!open) return { ok: false, reason: `escrow_open_tx_not_found_in_chain:${escId}` };
   // P0-1 (аудит 2026-10-18): оборона эскроу-контура от той же «потерянной адресной” привязки:
   // ключ открывшего эскроу должен РАЗВОРАЧИВАТЬСЯ в адрес работодателя (defense-in-depth:
   // openTx уже проверен verifyTransaction, но эскроу-сумма слишком велика для тождественного доверия).
-  if (open.openTx?.fromPub && addressFromPub(open.openTx.fromPub) !== open.employer) {
+  if (open.openTx?.fromPub && addressOfPub(open.openTx.fromPub) !== open.employer) {
     return { ok: false, reason: 'escrow_open_pub_mismatch' };
   }
   const isOpenPayout = tx.memo.startsWith('escpayout:');
@@ -399,7 +440,7 @@ export function verifyEscrowTx(tx, chain) {
     if (tx.to !== open.worker) return { ok: false, reason: 'payout_to_wrong_worker', expected: open.worker };
     // P0-1: ключ приёмщика выписки должен принадлежать ВИЧТЕЛЬНО worker-адресу из открытия эскроу
     const p = tx.escProof || {};
-    try { if (addressFromPub(p.workerPub || '') !== open.worker) return { ok: false, reason: 'worker_pub_mismatch' }; } catch { return { ok: false, reason: 'worker_pub_invalid' }; }
+    try { if (addressOfPub(p.workerPub || '') !== open.worker) return { ok: false, reason: 'worker_pub_mismatch' }; } catch { return { ok: false, reason: 'worker_pub_invalid' }; }
     if (p.taskHash !== open.taskHash) return { ok: false, reason: 'taskHash_mismatch' };
     let okReceipt = false, okConfirm = false;
     try {
@@ -457,7 +498,7 @@ export function txDigestV2Activation(opts = {}) {
 export function verifyTxAny(tx, chain = null, opts = {}) {
   if (tx && typeof tx.from === 'string' && tx.from.startsWith(ESCROW_PREFIX)) {
     if (!chain) return false;
-    return Boolean(verifyEscrowTx(tx, chain)?.ok);
+    return Boolean(verifyEscrowTx(tx, chain, opts)?.ok);
   }
   // C-7 роутинг версий: v1 (digestVersion отсутствует) — легаси verifyTransaction как было;
   // v2 (digestVersion===2) — строгая v2-семантика. До активации порога валидатор v1-блок
@@ -1131,6 +1172,13 @@ export function addressFromPub(pub) {
 // agent-identity.mjs и site/js/agt-tx.mjs обязаны совпадать (покрыто тестами).
 // Поддержка сырого fromPub в verifyTransaction — строго расширяющая: все ранее
 // валидные tx идут прежним PEM-путём без изменений.
+// Единый резолвер адреса из публичного ключа: сырой 32-байтный hex или SPKI PEM.
+// Раньше эскроу-контур звал addressFromPub напрямую и на «сыром» ключе получал
+// неверный адрес => escrow_open_pub_mismatch/worker_pub_mismatch и запертые деньги.
+export function addressOfPub(pub) {
+  if (isRawPubHex(pub)) return addressFromRawPub(pub);
+  return addressFromPub(pub);
+}
 const RAW_PUB_HEX_RE = /^[0-9a-fA-F]{64}$/;
 export function isRawPubHex(s) {
   return typeof s === 'string' && RAW_PUB_HEX_RE.test(s);

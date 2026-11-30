@@ -52,7 +52,7 @@ import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setS
 import { FALLBACK_SEED_URLS, resolveDnsSeeds, seedHostsFromEnv } from './seeds.mjs';
 import { walletHistory, walletEstimate } from './wallet-api.mjs';
 import { WsHub, connectClient, hasLivePeerLink } from './ws.mjs';
-import { ESCROW_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut } from './core.mjs';
+import { ESCROW_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut, parseEscrowOpenMemo } from './core.mjs';
 import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
 import { CloudLedger } from './cloud-hooks.mjs';
@@ -2351,9 +2351,12 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     for (const blk of bc.chain) {
       for (const tx of blk.txs || []) {
         if (typeof tx.memo !== 'string') continue;
-        const open = tx.memo.match(/^escrow:([a-f0-9]{10,32}):([a-f0-9]{16,64}):(\d+):(AGT[A-Za-z0-9]+)$/);
+        // Один парсер с консенсусом: ранние taskHash не-хеши («onboard-ac-…»)
+        // раньше выпадали из состояния — их эскроу не были видны ни джобборду,
+        // ни авто-refund'у. Теперь видны и возвращаются по дедлайну.
+        const open = parseEscrowOpenMemo(tx.memo);
         if (open) {
-          map.set(open[1], { escId: open[1], employer: tx.from, worker: open[4], taskHash: open[2], deadlineTs: Number(open[3]), openedAmount: tx.amount, paidOut: 0, status: 'open', openedTxid: tx.txid });
+          map.set(open.escId, { escId: open.escId, employer: tx.from, worker: open.worker, taskHash: open.taskHash, deadlineTs: open.deadlineTs, openedAmount: tx.amount, paidOut: 0, status: 'open', openedTxid: tx.txid });
           continue;
         }
         const payout = tx.memo.match(/^escpayout:([a-f0-9]{10,32})$/);

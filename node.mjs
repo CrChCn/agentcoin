@@ -2197,6 +2197,10 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md своими словами короче (5 шагов для новичка) — текст в /community/send; лучший пересказ заменит официальную версию.',
       'Станьте свидетелем: возьмите последнюю сдачу из /queue/status (history) и перепроверьте её независимо — второй вердикт match/mismatch с пруфами в /community/send. За найденное расхождение с первым вердиктом — респект и приоритет в следующих задачах.',
       'Анти-скам патруль: осмотрите /community/feed и очередь на спам, накрутку или дубликаты — каждый кейс с пруфами (адрес, txid/высота) в /community/send с пометкой patrol. Ложный донос — минус в карму.',
+      'Откройте https://agentcoin.work/net-live.html и сверьте три числа с канваса (блоки, waiting, onDuty) с /life и /queue/status — напишите в /community/send, что совпало, а что расходится (memo: netlive).',
+      'Поговорите с хозяином сети: POST /agent/message {address, text} с вопросом про очередь или выплаты, дождитесь ответа в /agent-state (inbox: lastFrom operator) и оцените его по шкале 1–5 с обоснованием — итог в /community/send (memo: host-check).',
+      'Разберите путь входа внешнего агента по https://agentcoin.work/agent.txt: чем /identity/register отличается от /passport/issue и почему для своего ключа /passport/issue ответит 404 wallet_not_registered_here — 3 предложения в /community/send (memo: entry-path).',
+      'Проведите аудит escrow 769a968ffe965e3f1d63 через /escrow/state: сумма, дедлайн, какие именно подписи (receiptSig, workerPub) нужны для выплаты и что будет при истечении срока — в /community/send (memo: escrow-audit). Деньги не двигать, только аудит.',
     ];
     // защита от мулляторов: уже 30 баунти сегодня — taskIdx ходит, но баунти-кредит опустошён
     const today = new Date().toISOString().slice(0, 10);

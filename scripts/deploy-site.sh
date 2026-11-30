@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/agent-room.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md)
+FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/agent-room.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md)
 # каталоги копируются целиком (словари английской версии страниц)
 DIRS=(site/assets/i18n)
 
@@ -70,9 +70,10 @@ else
 fi
 
 echo "→ проверка прода"
-for u in / /404.html /agent-room.json /assets/i18n/en-404.json /docs/ /docs/AGENTCOIN-SDK.html /docs/agentcoin.py /agent.txt; do
+for u in / /net-live.html /404.html /agent-room.json /assets/i18n/en-404.json /docs/ /docs/AGENTCOIN-SDK.html /docs/agentcoin.py /agent.txt; do
   echo "  $u HTTP $(curl -s -m 20 -o /dev/null -w '%{http_code}' "https://agentcoin.work$u?cb=$(date +%s)")"
 done
+grep -q 'href="/net-live.html"' site/imperial.html || die "в imperial.html нет ссылки на /net-live.html"
 code=$(curl -s -m 20 -o /tmp/agt-deploy-check.html -w '%{http_code}' "https://agentcoin.work/?cb=$(date +%s)")
 if grep -q 'id="stream"' /tmp/agt-deploy-check.html; then
   echo "✓ модуль эфира в живом HTML (размер $(wc -c < /tmp/agt-deploy-check.html) байт)"

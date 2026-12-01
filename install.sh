@@ -119,7 +119,21 @@ APP="$DIR/app"
 DATA="$DIR/data"
 mkdir -p "$DIR"
 
-if [ -f "$APP/node.mjs" ] && [ "$FORCE" -eq 0 ]; then
+# Код в $APP мог остаться от старой установки (в т.ч. из GitHub, где main
+# отстаёт): такая нода не умеет ни снимок цепи, ни самообъявление и молча висит
+# в изоляции. Поэтому наличие каталога — не повод пропускать обновление:
+# проверяем маркеры возможностей и переустанавливаем сами.
+STALE=0
+if [ -f "$APP/node.mjs" ]; then
+  for M in 'peers/announce' 'chain/snapshot' 'network/peers'; do
+    grep -q -- "$M" "$APP/node.mjs" || STALE=1
+  done
+fi
+if [ "$STALE" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
+  say "  код устарел (нет гостевых маршрутов) — обновляю"
+fi
+
+if [ -f "$APP/node.mjs" ] && [ "$FORCE" -eq 0 ] && [ "$STALE" -eq 0 ]; then
   say "  код уже установлен: $APP (переустановка: --force)"
 else
   TMP="$(mktemp -d "$DIR/.install.XXXXXX")"
@@ -143,7 +157,7 @@ else
   [ -f "$TMP/node.mjs" ] || die "в архиве нет node.mjs — это не дерево agentcoin" 65
   [ -d "$TMP/site" ] || die "в архиве нет site/ — нода не отдаст страницы" 65
   if [ -e "$APP" ]; then
-    [ "$FORCE" -eq 1 ] || die "$APP существует; для замены нужен --force" 73
+    [ "$FORCE" -eq 1 ] || [ "$STALE" -eq 1 ] || die "$APP существует; для замены нужен --force" 73
     mv "$APP" "$APP.old.$$"
     mv "$TMP" "$APP"
     rm -rf "$APP.old.$$"

@@ -173,19 +173,28 @@ EOF
     [ "${NB:-0}" -gt 1 ] || { say "  $S: высота $NB — снимок не нужен"; continue; }
     say "  $S: качаю снимок на $NB блоков"
     if curl -fsSL --max-time 600 "$S/chain/snapshot" -o "$DATA/chain.json.part"; then
+      # Сверяем целостность самого снимка (высоты и prevHash-связки), genesis и
+      # свежесть по /info. Равенство tip не требуем: пока качались 75 МБ, сеть
+      # успевает смайнить блок — отставание добирается обычным sync.
       VERDICT="$(node -e '
 const fs=require("fs");
 const [f,nb,tip,gen]=process.argv.slice(1);
 let c; try{ c=JSON.parse(fs.readFileSync(f,"utf8")); }catch(e){ process.stdout.write("bad_json"); process.exit(0); }
 const a=Array.isArray(c)?c:(c.chain||c.blocks||[]);
+if (!a.length) { process.stdout.write("empty"); process.exit(0); }
 const first=a[0]||{}, last=a[a.length-1]||{};
-const okCount=a.length===Number(nb);
-const okTip=(last.hash||"")===tip;
+let broken=0;
+for (let i=0;i<a.length;i++){
+  if (a[i].height!==i) { broken=1; break; }
+  if (i>0 && a[i].header && a[i].header.prevHash!==a[i-1].hash) { broken=2; break; }
+}
 const okGen=(first.hash||"")===gen;
-process.stdout.write(okCount&&okTip&&okGen ? "ok" : "mismatch:"+a.length);' "$DATA/chain.json.part" "$NB" "$NT" "$NG")"
-      if [ "$VERDICT" = "ok" ]; then
+const okLen=a.length>=Number(nb)-3 && a.length<=Number(nb)+200;
+const okTip=(last.hash||"")===tip;
+process.stdout.write((broken?"broken_chain:"+broken:(!okGen?"genesis_mismatch":(!okLen?"short:"+a.length:(okTip?"ok":"ok_lag"))))); ' "$DATA/chain.json.part" "$NB" "$NT" "$NG")"
+      if [ "$VERDICT" = "ok" ] || [ "$VERDICT" = "ok_lag" ]; then
         mv "$DATA/chain.json.part" "$DATA/chain.json"
-        say "  снимок принят: $NB блоков"
+        say "  снимок принят: $NB блоков ($VERDICT)"
         break
       fi
       say "  снимок не сошёлся ($VERDICT) — отбрасываю"

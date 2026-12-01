@@ -8,6 +8,7 @@
    ============================================================ */
 'use strict';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -81,6 +82,7 @@ export class PeerSocket {
     this.socket = socket;
     this.isClient = Boolean(isClient);
     this.closed = false;
+    this.lastSeen = Date.now(); // ts последнего принятого фрейма
     this.onMessage = null;
     this.onClose = null;
     this._buf = initialBuf || Buffer.alloc(0);
@@ -111,6 +113,7 @@ export class PeerSocket {
     this._buf = Buffer.concat([this._buf, chunk]);
     const { frames, rest } = decodeFrames(this._buf);
     this._buf = rest;
+    if (frames.length) this.lastSeen = Date.now();
     for (const f of frames) {
       if (process.env.AGT_WS_DEBUG) console.log(`[ws frame] op=${f.opcode} len=${f.payload.length}`);
       if (f.opcode === OP_PING) { try { this.socket.write(this._writeFrame(OP_PONG, f.payload)); } catch {} continue; }
@@ -205,18 +208,114 @@ export function effectivePeerIp(req) {
 // (connectedPeerUrl), ни входящей от него (theirUrl = его идентичность, и она
 // совпадает с URL пира, если звонил именно он). Иначе два узла, звонящие друг
 // другу одновременно, держат по два сокета на пару (двойной gossip).
-export function hasLivePeerLink(peers, peerUrl) {
-  for (const p of peers || []) {
-    if (p && (p.connectedPeerUrl === peerUrl || p.theirUrl === peerUrl)) return true;
+//
+// AGIP-24.ALIAS: один узел может быть известен под несколькими именами
+// (agentcoin.work = node1.agentcoin.work — тот же хост, DNS TXT seed отдаёт апех).
+// Сравнение строкой такой алиас не видит → лишний дозвон по алиасу → сервер
+// штатно закрывает его как «дубликат» close(1008), и канал резерва рвётся.
+// Алиас = тот же порт + общий резолвленный IP + имена связаны (равны, один —
+// поддомен другого, либо один из хостов — IP-литерал). Резолв кэшируется.
+const ALIAS_TTL_MS = Math.max(60_000, Number(process.env.AGT_ALIAS_TTL_MS || 5 * 60_000));
+const ALIAS_NEG_TTL_MS = 60_000;
+const ALIAS_DNS_TIMEOUT_MS = Math.max(200, Number(process.env.AGT_ALIAS_DNS_TIMEOUT_MS || 1_500));
+const _hostIps = new Map(); // host → { ips: string[], at: ms }
+const isIpLiteral = (h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':');
+function peerAddr(u) {
+  try {
+    const x = new URL(String(u || '').trim());
+    const host = String(x.hostname || '').toLowerCase().replace(/\.$/, '');
+    if (!host) return null;
+    const port = x.port ? Number(x.port) : (x.protocol === 'https:' ? 443 : 80);
+    return { host, port };
+  } catch { return null; }
+}
+function cachedIps(host) {
+  const e = _hostIps.get(host);
+  if (!e) return null;
+  const ttl = e.ips.length ? ALIAS_TTL_MS : ALIAS_NEG_TTL_MS;
+  return (Date.now() - e.at > ttl) ? null : e.ips;
+}
+// Прогрев кэша: резолвим хосты пиров заранее (один раз на TTL), чтобы проверка
+// алиаса перед дозвоном оставалась синхронной и не тормозила цикл дозвона.
+export async function primePeerAliases(urls = []) {
+  const hosts = new Set();
+  for (const u of urls) {
+    const a = peerAddr(u);
+    if (!a || isIpLiteral(a.host)) continue;
+    if (cachedIps(a.host) === null) hosts.add(a.host);
   }
+  await Promise.all([...hosts].map(async (host) => {
+    try {
+      const to = setTimeout(() => {}, ALIAS_DNS_TIMEOUT_MS);
+      if (to.unref) to.unref();
+      const res = await Promise.race([
+        dns.promises.lookup(host, { all: true, verbatim: true }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('dns timeout')), ALIAS_DNS_TIMEOUT_MS).unref?.()),
+      ]);
+      clearTimeout(to);
+      const ips = [...new Set((res || []).map(r => String(r.address || '').replace(/^::ffff:/, '')))].filter(Boolean);
+      _hostIps.set(host, { ips, at: Date.now() });
+    } catch { _hostIps.set(host, { ips: [], at: Date.now() }); }
+  }));
+  return hosts.size;
+}
+function hostIpSet(host) {
+  if (isIpLiteral(host)) return new Set([host]);
+  const ips = cachedIps(host);
+  return ips && ips.length ? new Set(ips) : null;
+}
+function hostsAliased(a, b) {
+  if (a === b) return true;
+  if (isIpLiteral(a) || isIpLiteral(b)) return true;
+  return a.endsWith('.' + b) || b.endsWith('.' + a);
+}
+// true ⇔ a и b — два имени одного узла (AGIP-24.ALIAS). Без прогрева кэша —
+// только строковое совпадение: неизвестный хост алиасом не считается (fail-open,
+// лишний дозвон лучше потерянного пира).
+export function samePeerUrl(a, b) {
+  const ka = String(a || '').trim().replace(/\/+$/, '');
+  const kb = String(b || '').trim().replace(/\/+$/, '');
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  const pa = peerAddr(ka), pb = peerAddr(kb);
+  if (!pa || !pb || pa.port !== pb.port) return false;
+  if (!hostsAliased(pa.host, pb.host)) return false;
+  const sa = hostIpSet(pa.host), sb = hostIpSet(pb.host);
+  if (!sa || !sb) return false;
+  for (const ip of sa) if (sb.has(ip)) return true;
   return false;
 }
+// Живая связь с пиром: { peer, via: 'same-url' | 'alias', viaUrl } либо null.
+// Молчащую запись (isSilent) алиасом не считаем — иначе зомби блокировал бы дозвон.
+export function findLivePeerLink(peers, peerUrl) {
+  for (const p of peers || []) {
+    if (p && (p.connectedPeerUrl === peerUrl || p.theirUrl === peerUrl)) return { peer: p, via: 'same-url', viaUrl: peerUrl };
+  }
+  for (const p of peers || []) {
+    if (!p || p.closed || isSilent(p)) continue;
+    for (const u of [p.connectedPeerUrl, p.theirUrl]) {
+      if (!u || u === peerUrl) continue;
+      if (samePeerUrl(u, peerUrl)) return { peer: p, via: 'alias', viaUrl: u };
+    }
+  }
+  return null;
+}
+export function hasLivePeerLink(peers, peerUrl) { return Boolean(findLivePeerLink(peers, peerUrl)); }
+
+// AGIP-24.WS-LIVENESS: socket.writable у полумёртвого соединения остаётся true,
+// поэтому живость = «слышали любой его фрейм не позже WS_IDLE_MS назад».
+// 60с = три наших ping подряд без единого ответа — пир мёртв, запись вытесняем.
+const WS_IDLE_MS = Math.max(15_000, Number(process.env.AGT_WS_IDLE_MS || 60_000));
+const isSilent = (p, now = Date.now()) => Boolean(p && !p.closed && (now - (p.lastSeen || 0)) > WS_IDLE_MS);
 
 export class WsHub {
   constructor() {
     this.peers = new Set();     // PeerSocket (все живые)
     this.byTheir = new Map();   // { their → PeerSocket }: дедуп-реестр (частичная функция)
     this._anonN = 0;
+    // сторож: раз в 10с вытесняем замолчавших
+    this._sweep = setInterval(() => this.sweepSilent(), 10_000);
+    if (this._sweep.unref) this._sweep.unref();
     /**
      * Дедуп-инвариант (проф. уровень):
      *   R: their ↦ PeerSocket — каждое鲜活 подключение уникально по источнику.
@@ -288,8 +387,8 @@ export class WsHub {
       // self-connect запрещён (петля нулевой полезности) — сырой destroy без handshake
       if (selfSet.has(selfKey(their))) { try { socket.destroy(); } catch {} return; }
       const existing = this.byTheir.get(their);
-      // живость записи: ¬closed ∧ writable ∧ ¬destroyed
-      const alive = (p) => p && !p.closed && p.socket && p.socket.writable && !p.socket.destroyed;
+      // живость записи: ¬closed ∧ writable ∧ ¬destroyed ∧ пир не молчит > WS_IDLE_MS
+      const alive = (p) => Boolean(p && !p.closed && p.socket && p.socket.writable && !p.socket.destroyed && !isSilent(p));
       const duplicate = alive(existing);
       // мёртвую запись вытесняем сразу (реестр не хранит мусор)
       if (existing && !duplicate) { try { existing.close(); } catch {} }
@@ -341,6 +440,21 @@ export class WsHub {
     return this.peers.size;
   }
   count() { return this.peers.size; }
+  // Сторож живости: полуоткрытый сокет (пир перезапустился, FIN через прокси не дошёл)
+  // навсегда остаётся writable → запись в byTheir живёт вечно и все ре-подключения
+  // пира получают close(1008) «дубликат». Замолчавших вытесняем принудительно.
+  sweepSilent(now = Date.now()) {
+    let n = 0;
+    for (const p of [...this.peers]) {
+      if (!isSilent(p, now)) continue;
+      n++;
+      console.log(`[ws] таймаут pong ${p.theirUrl || 'anon'}: ${now - (p.lastSeen || 0)}мс без фреймов → close, запись вытеснена`);
+      try { p.close(); } catch {}
+      setTimeout(() => { try { p.socket.destroy(); } catch {} }, 1_000);
+    }
+    return n;
+  }
+
   roster() { return [...this.peers].map(p => ({ theirUrl: p.theirUrl, self: p.self })); }
   stats() {
     // ETAP1/FR-P2P-05/07: peer_count/inbound/outbound + подсети /24 (eclipse-детектор)

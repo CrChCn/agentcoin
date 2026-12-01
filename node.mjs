@@ -51,7 +51,7 @@ import { Blockchain, createWallet, signTransaction, verifyTransaction,
 import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setSelfUrl } from './sync.mjs';
 import { FALLBACK_SEED_URLS, resolveDnsSeeds, seedHostsFromEnv } from './seeds.mjs';
 import { walletHistory, walletEstimate } from './wallet-api.mjs';
-import { WsHub, connectClient, hasLivePeerLink } from './ws.mjs';
+import { WsHub, connectClient, findLivePeerLink, primePeerAliases } from './ws.mjs';
 import { ESCROW_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut, parseEscrowOpenMemo } from './core.mjs';
 import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
@@ -3799,6 +3799,7 @@ const hubMsgHandlers = {
   },
 };
 const wsCooldown = new Map(); // peerUrl → untilMs (после close(1008) не перерываемся)
+const wsAliasNoted = new Map(); // `${peerUrl}|${viaUrl}` → ms (не засорять лог одним и тем же алиасом)
 const WS_COOLDOWN_MS = 5 * 60 * 1000;
 const wsRetry = new Map(); // peerUrl → { fails, nextAt } (AGIP-23: бэк-off неудач)
 const WS_RETRY_BASE_MS = 30_000, WS_RETRY_MAX_MS = 5 * 60_000;
@@ -3871,8 +3872,11 @@ async function mergeBootstrapPeers() {
 async function wsConnectLoop() {
   if (process.env.AGT_PEER_DISCOVERY === '0') return;
   await mergeBootstrapPeers();
-  const peers = loadPeers();
+      const peers = loadPeers();
   if (!peers.length) console.log('[ws] peers.json пуст — не к кому присоединяться');
+  // AGIP-24.ALIAS: прогреваем DNS-кэш имён пиров, иначе проверка «есть ли живая
+  // связь» видит только строку URL (agentcoin.work ≠ node1.agentcoin.work).
+  await primePeerAliases([...peers, ...[...hub.peers].flatMap(p => [p.connectedPeerUrl, p.theirUrl]).filter(Boolean)]);
   // ETAP1/FR-P2P-03: лимит исходящих WS-соединений (default 10)
   const maxOutbound = Number(process.env.AGT_MAX_OUTBOUND || 10);
   const outNow = () => [...hub.peers].filter(p => p.isClient).length;
@@ -3887,7 +3891,19 @@ async function wsConnectLoop() {
     // уже есть живая связь с этим пиром в ЛЮБУЮ сторону: входящая (её theirUrl =
     // идентичность звонившего совпадает с peerUrl) или наша исходящая. Иначе два
     // узла, звонящие друг другу, держат по два сокета на пару (двойной gossip).
-    if (hasLivePeerLink(hub.peers, peerUrl)) continue;
+    const liveLink = findLivePeerLink(hub.peers, peerUrl);
+    if (liveLink) {
+      // AGIP-24.ALIAS: дозвон по другому имени того же узла не делаем — иначе
+      // вторая пара сокетов на пару и сервер штатно закроет её как дубликат.
+      if (liveLink.via === 'alias') {
+        const k = `${peerUrl}|${liveLink.viaUrl}`;
+        if (Date.now() - (wsAliasNoted.get(k) || 0) > 10 * 60_000) {
+          wsAliasNoted.set(k, Date.now());
+          console.log(`[ws] алиас ${peerUrl} = ${liveLink.viaUrl} (живой канал) → дозвон пропущен, дубликата не будет`);
+        }
+      }
+      continue;
+    }
     try {
       const client = await connectClient(sockUrl, { timeoutMs: 4000 });
       client.connectedPeerUrl = peerUrl;

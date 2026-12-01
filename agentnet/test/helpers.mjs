@@ -37,6 +37,8 @@ export async function startTestNode({
   log = null,
   syncMs = 300,
   limits = {},
+  registry = {},
+  bootstrap = {},
   version = '1.0.0',
 } = {}) {
   const node = new AgentcoinNode({
@@ -51,6 +53,8 @@ export async function startTestNode({
       privacy: { publishEndpoint: consent, region: consent ? 'test-region' : null },
       sync: { fetchBodies, intervalMs: syncMs, headersPerBatch: 200, blocksPerBatch: 50 },
       discovery: { staticSeeds: seeds, minPeers: 1, intervalMs: 500, maxPeers: 16 },
+      registry: { allowPrivate: true, ...registry },
+      bootstrap: { urls: [], announce: false, ...bootstrap },
       updates: { releaseKeys },
       limits: {
         maxInbound: 16,

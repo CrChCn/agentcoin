@@ -37,6 +37,21 @@ export const DEFAULT_CONFIG = {
     timeoutMs: 1500,
   },
   relay: { enabled: false, url: null },
+  // Автоматический приём сторонних нод: подписанное объявление по HTTP.
+  registry: {
+    enabled: true,
+    allowPrivate: false,
+    autoDial: true,
+    ttlMs: 10 * 60 * 1000,
+    ratePerMinute: 60,
+    maxEntries: 2000,
+  },
+  // Вход в сеть по одной ссылке: реестр нод + автоматическое объявление.
+  bootstrap: {
+    urls: [],
+    intervalMs: 60000,
+    announce: true,
+  },
   privacy: { publishEndpoint: false, region: null },
   operator: { id: null, passport: null },
   updates: { releaseKeys: [], channel: 'stable' },

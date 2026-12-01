@@ -15,6 +15,9 @@ import {
   DEFAULT_TTL_MS, MAX_MESSAGE_BYTES, openEnvelope, ReplayGuard, signEnvelope,
 } from './envelope.mjs';
 import { PeerBook, normalizeEndpoint } from './peers.mjs';
+import { AnnounceRegistry, buildAnnouncement, verifyAnnouncement } from './registration.mjs';
+import { BootstrapLoop } from './bootstrap-client.mjs';
+import { startWsDialBridge } from './ws.mjs';
 import { Discovery, parseSeed } from './discovery.mjs';
 import { openChain } from './chain.mjs';
 import { acquireGuard, GuardError } from './guard.mjs';
@@ -87,9 +90,19 @@ export class AgentcoinNode extends EventEmitter {
     this.sessions = new Map(); // "nodeId:direction" → session
     this.pending = new Set();
     this.announcements = new Map(); // nodeId → {payload, receivedAt, expiresAt, via}
+    // Реестр сторонних нод, объявившихся подписанным POST /register.
+    this.registry = new AnnounceRegistry({
+      allowPrivate: this.config.registry.allowPrivate,
+      ttlMs: this.config.registry.ttlMs,
+      ratePerMinute: this.config.registry.ratePerMinute,
+      maxEntries: this.config.registry.maxEntries,
+      log: this._log.bind(this),
+    });
     this.seenRelays = new Map(); // messageId → expiresAt
     this.mempool = new Map();
     this._dialCooldown = new Map(); // "host:port" → until: не долбить тот же адрес
+    this._bootBridges = new Map(); // wss-URL → локальный WS-мост (для нод за NAT)
+    this._bootstrapLoop = null;
     this.state = 'new';
     this.startedAt = null;
     this.server = null;
@@ -166,6 +179,7 @@ export class AgentcoinNode extends EventEmitter {
     this._every(15000, () => this._expireAnnouncements());
 
     this.emit('started', this.snapshot());
+    this._startBootstrapLoop();
     setTimeout(() => this._bootstrap().catch(() => {}), 25).unref?.();
     return this;
   }
@@ -190,6 +204,11 @@ export class AgentcoinNode extends EventEmitter {
     this.servers = [];
     if (this.apiServer) await new Promise((r) => this.apiServer.close(() => r()));
     this.book.save();
+    if (this._bootstrapLoop) { this._bootstrapLoop.stop(); this._bootstrapLoop = null; }
+    for (const bridge of this._bootBridges.values()) {
+      try { await bridge.close(); } catch { /* уже закрыт */ }
+    }
+    this._bootBridges.clear();
     if (this.guard) this.guard.release();
     this.state = 'stopped';
     this.emit('stopped', { reason });
@@ -948,6 +967,10 @@ export class AgentcoinNode extends EventEmitter {
         bodiesAdded: this.sync.bodiesAdded,
       },
       announcements: this.announcements.size,
+      registry: this.registry.snapshot(),
+      bootstrap: this._bootstrapLoop
+        ? this._bootstrapLoop.snapshot()
+        : { urls: (this.config.bootstrap && this.config.bootstrap.urls) || [], ticks: 0 },
       counters: this.counters,
       listenPort: this.listenPort,
       apiPort: this.apiPort,
@@ -965,6 +988,166 @@ export class AgentcoinNode extends EventEmitter {
       out.knownPeers = this.book.known({ limit: 50, includeBanned: true });
     }
     return out;
+  }
+
+  /** Адрес этой ноды как точки входа: публичный, либо loopback в доверенном режиме. */
+  _selfSeedEntry() {
+    const pub = this.config.publicEndpoint;
+    if (pub && pub.host) {
+      return { nodeId: this.id, endpoint: { host: pub.host, port: pub.port, scheme: pub.scheme || 'tcp' }, height: this.chain.height };
+    }
+    if (this.config.registry && this.config.registry.allowPrivate && this.listenPort) {
+      return { nodeId: this.id, endpoint: { host: '127.0.0.1', port: this.listenPort, scheme: 'tcp' }, height: this.chain.height };
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------- вход в сеть
+  _startBootstrapLoop() {
+    const cfg = this.config.bootstrap;
+    if (!cfg || !Array.isArray(cfg.urls) || cfg.urls.length === 0) return;
+    this._bootstrapLoop = new BootstrapLoop({
+      urls: cfg.urls,
+      intervalMs: cfg.intervalMs,
+      announce: cfg.announce !== false,
+      buildAnnouncement: () => this._selfAnnouncement(),
+      onPeer: (addr, entry) => this._onDiscoveredPeer(addr, entry),
+      log: (line) => this._log(line),
+    }).start();
+    // Реестр должен видеть свежую высоту: объявляемся после синхронизации.
+    const bump = () => { this._bootstrapLoop?.announceNow().catch(() => {}); };
+    this.on('sync.ready', bump);
+    this.on('sync.progress', bump);
+  }
+
+  /** Подключение к ноде из чужого реестра: tcp напрямую, wss — через локальный мост. */
+  async _onDiscoveredPeer(addr, entry = null) {
+    if (!this.isRunning) return false;
+    if (entry && entry.nodeId === this.id) return false;
+    if (entry && entry.nodeId && this.book.isBanned(entry.nodeId)) return false;
+    if (this.authenticatedCount() >= this.config.discovery.maxPeers) return false;
+    let ep = null;
+    if (addr.kind === 'tcp') {
+      ep = { host: addr.host, port: addr.port };
+    } else if (addr.kind === 'ws') {
+      let bridge = this._bootBridges.get(addr.url);
+      if (!bridge) {
+        bridge = await startWsDialBridge({
+          url: addr.url, host: '127.0.0.1', port: 0, log: (line) => this._log(line),
+        }).catch((e) => {
+          this._log(`[bootstrap] мост ${addr.url} не поднялся: ${e.message}`);
+          return null;
+        });
+        if (bridge) {
+          this._bootBridges.set(addr.url, bridge);
+          this.emit('bootstrap.bridge', { url: addr.url, port: bridge.port });
+        }
+      }
+      if (!bridge) return false;
+      ep = { host: bridge.host, port: bridge.port };
+    }
+    if (!ep || this._isSelfEndpoint(ep.host, ep.port)) return false;
+    const key = `${ep.host}:${ep.port}`;
+    const cooldown = this._dialCooldown.get(key);
+    if (cooldown && cooldown > Date.now()) return false;
+    this.book.add({ ...ep, nodeId: entry?.nodeId || null, source: addr.kind === 'ws' ? 'bootstrap-ws' : 'bootstrap' });
+    const res = await this.connect(ep, { source: 'bootstrap' }).catch((e) => ({ ok: false, reason: e.message }));
+    return Boolean(res && res.ok);
+  }
+
+  /** Своё объявление для реестров: с адресом, если он публичный, иначе presence-only. */
+  _selfAnnouncement() {
+    const cfg = this.config.bootstrap;
+    if (!cfg || cfg.announce === false) return null;
+    const pub = this.config.publicEndpoint || null;
+    const endpoint = pub && pub.host
+      ? { host: pub.host, port: pub.port, scheme: pub.scheme || 'tcp' }
+      : null;
+    try {
+      return buildAnnouncement(this.identity, {
+        networkId: this.networkId,
+        version: this.version,
+        height: this.chain.height,
+        tipHash: this.chain.tip ? this.chain.tip.hash : null,
+        chainwork: this.chain.work ? this.chain.work.toString() : null,
+        genesisHash: this.chain.genesisHash,
+        peers: this.authenticatedCount(),
+        endpoint,
+        ttlMs: 10 * 60 * 1000,
+      });
+    } catch (e) {
+      this._log(`[bootstrap] объявление не собрано: ${e.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * POST /register — принять объявление сторонней ноды и сразу подключиться.
+   * Ничего не требует, кроме валидной подписи ed25519 в самом документе.
+   */
+  async _onRegister(req, json, readBody) {
+    const cfg = this.config.registry;
+    if (!cfg || cfg.enabled === false) return json(404, { ok: false, error: 'registry_disabled' });
+    const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (!this.registry.allow(ip)) {
+      return json(429, { ok: false, error: 'rate_limited', hint: `${cfg.ratePerMinute} объявлений с IP в минуту` });
+    }
+    let body;
+    try {
+      body = await readBody();
+    } catch (e) {
+      return json(400, { ok: false, error: e.message });
+    }
+    const doc = body && (body.announcement || body);
+    const check = verifyAnnouncement(doc, {
+      networkId: this.networkId,
+      replay: this.replay,
+      allowPrivate: cfg.allowPrivate,
+    });
+    if (!check.ok) {
+      this.registry.reject(check.reason);
+      this._log(`[node] объявление отклонено (${ip}): ${check.reason}`);
+      return json(400, { ok: false, error: 'announce_rejected', reason: check.reason });
+    }
+    const ann = check.announce;
+    if (ann.nodeId === this.id) return json(409, { ok: false, error: 'self_announce' });
+    if (this.book.isBanned(ann.nodeId)) return json(403, { ok: false, error: 'banned' });
+    const accepted = this.registry.accept(ann, { source: 'http' });
+    if (!accepted.ok) return json(409, { ok: false, error: accepted.reason });
+
+    const ep = ann.endpoint;
+    let gossiped = 0;
+    let dial = ep ? 'skipped_not_tcp' : 'skipped_no_endpoint';
+    if (ep && ep.scheme === 'tcp') {
+      this.book.add({ host: ep.host, port: ep.port, nodeId: ann.nodeId, source: 'announce' });
+      this.book.save();
+      const env = signEnvelope(this.identity, 'PEERS', {
+        list: [{ host: ep.host, port: ep.port, nodeId: ann.nodeId }],
+      });
+      for (const s of this.sessions.values()) if (this._sendRaw(s, env)) gossiped++;
+      if (cfg.autoDial) {
+        const r = await this.connect({ host: ep.host, port: ep.port }, { source: 'announce' })
+          .catch((e) => ({ ok: false, reason: e.message }));
+        dial = r && r.ok ? 'dialing' : (r && r.reason) || 'failed';
+        if (r && r.ok) setTimeout(() => this._bootstrap().catch(() => {}), 50).unref?.();
+      }
+    }
+    this._log(`[node] принято объявление ${ann.nodeId.slice(0, 12)} (${ep ? `${ep.scheme}://${ep.host}:${ep.port}` : 'presence-only'}, высота ${ann.height}): dial=${dial}, соседям ${gossiped}`);
+    this.emit('peer.announced', { ...ann, dial, gossiped });
+    return json(202, {
+      ok: true,
+      accepted: {
+        nodeId: ann.nodeId,
+        endpoint: ep,
+        height: ann.height,
+        isNew: accepted.isNew,
+        firstSeen: new Date(accepted.entry.firstSeen).toISOString(),
+      },
+      dial,
+      gossiped,
+      peers: this.authenticatedCount(),
+      known: this.book.addresses.size,
+    });
   }
 
   publicAnnouncement() {
@@ -1010,6 +1193,37 @@ export class AgentcoinNode extends EventEmitter {
         return json(200, {
           sessions: [...this.sessions.values()].map((s) => this._sessionInfo(s)),
           known: this.book.known({ limit: 50 }),
+        });
+      }
+      // Публичный приём: сторонняя нода объявляет себя подписанным документом.
+      if (p === '/register' && req.method === 'POST') {
+        return this._onRegister(req, json, readBody);
+      }
+      if (p === '/seeds' && req.method === 'GET') {
+        const selfEntry = this._selfSeedEntry();
+        return json(200, {
+          ok: true,
+          networkId: this.networkId,
+          nodes: [
+            ...(selfEntry ? [selfEntry] : []),
+            ...this.registry.list()
+              .filter((n) => n.endpoint)
+              .map((n) => ({ nodeId: n.nodeId, endpoint: n.endpoint, height: n.height })),
+          ],
+        });
+      }
+      if (p === '/registry' && req.method === 'GET') {
+        return json(200, {
+          ok: true,
+          networkId: this.networkId,
+          self: {
+            nodeId: this.id,
+            height: this.chain.height,
+            peers: this.authenticatedCount(),
+            endpoint: this._selfSeedEntry()?.endpoint || null,
+          },
+          counters: this.registry.snapshot(),
+          nodes: this.registry.list(),
         });
       }
       if (p === '/sync' && req.method === 'POST') {

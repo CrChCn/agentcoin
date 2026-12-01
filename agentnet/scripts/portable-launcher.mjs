@@ -19,7 +19,20 @@
      --gateway-host=HOST     адрес шлюза (по умолчанию 127.0.0.1)
      --no-gateway            не поднимать шлюз
      --peer=host:port        seed-нода (можно несколько; также peers.txt)
+     --peer=wss://host/p2p   seed-нода через мост AGIP↔WebSocket (обход NAT)
+     --ws-connect=URL        мост к публичному wss://…/p2p (нода идёт через 127.0.0.1)
+     --ws-listen=HOST:PORT   локальный адрес моста (по умолчанию 127.0.0.1:19446)
+     --ws-accept=PORT        принимать WS-туннели и отдавать их локальному P2P
+     --ws-path=/p2p          путь WS (по умолчанию /p2p; для --accept)
+     --ws-host=HOST          адрес WS-приёмника (по умолчанию 0.0.0.0)
+     --bootstrap=URL         вход в сеть по ссылке на узел (реестр + объявление)
+     --no-bootstrap          не ходить в реестр по умолчанию
+     --no-announce           не публиковать своё объявление в реестре
+     --bootstrap-interval=S  как часто обновлять реестр (по умолчанию 60)
      --dns-seed=host         DNS-имя с TXT/SRV _agentnet._tcp.<host>
+     --no-registry           не принимать объявления сторонних нод
+     --registry-allow-private принимать и LAN/loopback-адреса объявлений
+     --no-registry-dial      принимать объявления, но не подключаться самому
      --no-lan                не искать соседей UDP-маячками
      --no-nat                не пробовать NAT-PMP/UPnP
      --no-publish            не объявлять внешний endpoint (приватность)
@@ -37,6 +50,7 @@ import { fileURLToPath } from 'node:url';
 import * as core from './vendor/core.mjs';
 import { AgentcoinNode } from './src/node.mjs';
 import { LanDiscovery, localIPv4, LAN_DISCOVERY_PORT } from './src/landiscovery.mjs';
+import { classifyPeerEntry, startWsAcceptBridge, startWsDialBridge } from './src/ws.mjs';
 import { isCgnatV4, isPrivateV4 } from './src/nat.mjs';
 import {
   createProductionAdapter, loadProductionSnapshot, openProductionChain, seedProductionChain,
@@ -109,7 +123,20 @@ const peerCandidates = [
   ...String(process.env.AGENTNET_PEERS || '').split(/[\s,]+/),
   ...peersFiles.flatMap(readPeerList),
 ].map((s) => s.trim()).filter(Boolean);
-const staticSeeds = [...new Set(peerCandidates)];
+// peers.txt может содержать wss://…/p2p: такие адреса идут через мост
+// AGIP↔WebSocket, потому что TCP-порт ноды за NAT недоступен.
+const tcpSeeds = [];
+const wsSeedUrls = [];
+const peersBootstrap = [];
+for (const entry of peerCandidates) {
+  const parsed = classifyPeerEntry(entry);
+  if (!parsed) continue;
+  if (parsed.kind === 'ws') wsSeedUrls.push(parsed.value);
+  else if (parsed.kind === 'http') peersBootstrap.push(parsed.value);
+  else tcpSeeds.push(parsed.value);
+}
+for (const extra of list('ws-connect')) if (extra) wsSeedUrls.push(extra);
+const staticSeeds = [...new Set(tcpSeeds)];
 const dnsSeeds = [...new Set([
   ...list('dns-seed'),
   ...String(process.env.AGENTNET_DNS_SEEDS || '').split(/[\s,]+/),
@@ -118,6 +145,37 @@ const dnsSeeds = [...new Set([
 const logFile = opt('log-file', process.env.AGENTNET_LOG_FILE
   || (serviceMode ? path.join(dataDir, 'logs', 'node.log') : ''));
 openLog(logFile);
+
+// --- вход в сеть ------------------------------------------------------------
+// Одна ссылка на узел сети (или вшитая по умолчанию): нода сама вытянет реестр
+// соседей, поднимет WS-мосты где нужно и опубликует своё объявление.
+const DEFAULT_BOOTSTRAP = process.env.AGENTNET_DEFAULT_BOOTSTRAP ?? 'https://agentcoin.work';
+const bootstrapUrls = [...new Set([
+  ...list('bootstrap'),
+  ...String(process.env.AGENTNET_BOOTSTRAP || '').split(/[\s,]+/),
+  ...peersBootstrap,
+  ...(flag('--no-bootstrap') || !DEFAULT_BOOTSTRAP ? [] : [DEFAULT_BOOTSTRAP]),
+].map((s) => s.trim()).filter(Boolean))];
+
+// --- мост AGIP↔WebSocket (сторона гостя) -------------------------------------
+// Каждый wss:// из peers.txt/--peer/--ws-connect превращается в локальный
+// TCP-адрес: нода видит обычного пира, а трафик уходит исходящим 443.
+const wsListenSpec = opt('ws-listen', process.env.AGENTNET_WS_LISTEN || '127.0.0.1:19446');
+const wsBridges = [];
+for (const [index, url] of [...new Set(wsSeedUrls)].entries()) {
+  const [host, portText] = wsListenSpec.includes(']')
+    ? [wsListenSpec.slice(0, wsListenSpec.lastIndexOf(':')).replace(/^\[|\]$/g, ''), wsListenSpec.slice(wsListenSpec.lastIndexOf(':') + 1)]
+    : [wsListenSpec.split(':')[0], wsListenSpec.split(':')[1]];
+  const port = index === 0 ? Number(portText) || 0 : 0;
+  try {
+    const bridge = await startWsDialBridge({ url, host: host || '127.0.0.1', port, log: (line) => say(line) });
+    wsBridges.push(bridge);
+    staticSeeds.push(`${bridge.host}:${bridge.port}`);
+    say(`[ws] мост поднят: ${bridge.host}:${bridge.port} → ${url}`);
+  } catch (e) {
+    say(`[ws] мост к ${url} не запустился: ${e.message}`);
+  }
+}
 
 if (!fs.existsSync(chainFile)) {
   say(`[agentnet] нет снимка цепи: ${chainFile}`);
@@ -184,6 +242,17 @@ const node = new AgentcoinNode({
       intervalMs: 5000,
     },
     sync: { fetchBodies: true, intervalMs: 1000, headersPerBatch: 500, blocksPerBatch: 200 },
+    bootstrap: {
+      urls: bootstrapUrls,
+      intervalMs: Number(opt('bootstrap-interval', process.env.AGENTNET_BOOTSTRAP_INTERVAL || 60000)) || 60000,
+      announce: !flag('--no-announce'),
+    },
+    registry: {
+      enabled: !flag('--no-registry'),
+      allowPrivate: flag('--registry-allow-private')
+        || process.env.AGENTNET_REGISTRY_ALLOW_PRIVATE === '1',
+      autoDial: !flag('--no-registry-dial'),
+    },
   },
   log: (line) => say(line),
 });
@@ -216,6 +285,7 @@ for (const ep of node.listenEndpoints) {
 }
 for (const ip of lan) say(`[agentnet] P2P из локальной сети: ${ip}:${node.listenPort}`);
 say(`[agentnet] seed-нод: ${staticSeeds.length ? staticSeeds.join(', ') : 'нет (поиск через peers.txt/LAN/DNS)'}`);
+say(`[agentnet] вход в сеть: ${bootstrapUrls.length ? bootstrapUrls.join(', ') : 'нет (офлайн-режим)'}`);
 say(`[agentnet] GUI: http://127.0.0.1:${node.apiPort}/gui`);
 if (apiHost !== '127.0.0.1' && apiHost !== 'localhost') {
   say(`[agentnet] ВНИМАНИЕ: API/GUI без пароля доступен на ${apiHost}:${node.apiPort} — это пульт управления нодой`);
@@ -225,6 +295,24 @@ function statusLine() {
   const s = node.snapshot();
   return `[agentnet] пиры: входящих ${s.inboundPeers}, исходящих ${s.outboundPeers}, `
     + `всего ${s.peers.total}; publicReachable=${s.publicReachable}; NAT ${s.nat.status}`;
+}
+
+// --- мост AGIP↔WebSocket (публичная сторона) ---------------------------------
+let wsAccept = null;
+const wsAcceptPort = Number(opt('ws-accept', process.env.AGENTNET_WS_ACCEPT || 0));
+if (wsAcceptPort > 0) {
+  try {
+    wsAccept = await startWsAcceptBridge({
+      host: opt('ws-host', process.env.AGENTNET_WS_HOST || '0.0.0.0'),
+      port: wsAcceptPort,
+      path: opt('ws-path', process.env.AGENTNET_WS_PATH || '/p2p'),
+      target: { host: '127.0.0.1', port: node.listenPort },
+      log: (line) => say(line),
+    });
+    say(`[ws] публичный вход: ws://0.0.0.0:${wsAccept.port}${opt('ws-path', '/p2p')} → 127.0.0.1:${node.listenPort}`);
+  } catch (e) {
+    say(`[ws] приёмник не запустился: ${e.message}`);
+  }
 }
 
 let gateway = null;
@@ -329,6 +417,8 @@ function startGateway({ host, port, apiPort: upstreamPort }) {
 const shutdown = async () => {
   clearInterval(statusTimer);
   try { gateway?.close(); } catch { /* уже закрыт */ }
+  try { await wsAccept?.close(); } catch { /* уже закрыт */ }
+  for (const bridge of wsBridges) { try { await bridge.close(); } catch { /* уже закрыт */ } }
   try { await node.stop('portable_shutdown'); } catch { /* уже остановлена */ }
   if (logStream) { try { logStream.end(); } catch { /* noop */ } }
   process.exit(0);

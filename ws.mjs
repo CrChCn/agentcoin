@@ -383,9 +383,13 @@ export class WsHub {
       if (url.pathname !== '/ws') { w('HTTP/1.1 404 Not Found\r\n\r\n'); kill(); return; }
       const key = req.headers['sec-websocket-key'];
       if (!key) { w('HTTP/1.1 400 Bad Request\r\n\r\n'); kill(); return; }
-      const their = url.searchParams.get('their') || `anon-${++this._anonN}`;
-      // self-connect запрещён (петля нулевой полезности) — сырой destroy без handshake
-      if (selfSet.has(selfKey(their))) { try { socket.destroy(); } catch {} return; }
+      let their = url.searchParams.get('their') || `anon-${++this._anonN}`;
+      // AGIP-52.GUEST: раньше здесь был сырой destroy() ДО handshake. Старые клиенты
+      // представлялись their=http://127.0.0.1:9335 (свой SELF_URL, а не публичный адрес) —
+      // это совпадало с selfSet любой нашей ноды, сокет рвался, и прокси отдавал гостю
+      // «502 ws upgrade refused» на ВСЕХ узлах. Теперь такой пир принимается как
+      // анонимный: петля нулевой полезности просто не получает имени в реестре.
+      if (selfSet.has(selfKey(their))) their = `anon-${++this._anonN}`;
       const existing = this.byTheir.get(their);
       // живость записи: ¬closed ∧ writable ∧ ¬destroyed ∧ пир не молчит > WS_IDLE_MS
       const alive = (p) => Boolean(p && !p.closed && p.socket && p.socket.writable && !p.socket.destroyed && !isSilent(p));

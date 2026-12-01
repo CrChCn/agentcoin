@@ -157,6 +157,46 @@ fi
 mkdir -p "$DATA"
 say "  data: $DATA"
 
+# --- 3.5 Снимок цепи ---------------------------------------------------------
+# История сети не воспроизводит merkle с генезиса (старые блоки писались без
+# txid), поэтому догнать цепь с нуля новому узлу невозможно. Берём снимок у
+# живой ноды и сверяем число блоков / tipHash / genesis с её же /info.
+if [ ! -s "$DATA/chain.json" ] && [ "${AGT_SNAPSHOT:-1}" != "0" ]; then
+  say "== снимок цепи"
+  for S in "$NODE_SRC" ${AGT_SNAPSHOT_NODES:-https://node2.agentcoin.work https://node3.agentcoin.work}; do
+    [ -n "$S" ] || continue
+    INFO="$(curl -fsS --max-time 15 "$S/info" 2>/dev/null || true)"
+    [ -n "$INFO" ] || { say "  $S: /info недоступен"; continue; }
+    read -r NB NT NG <<EOF
+$(printf '%s' "$INFO" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write((j.blocks||0)+" "+(j.tipHash||"-")+" "+(j.genesisHash||"-"))}catch{process.stdout.write("0 - -")}})')
+EOF
+    [ "${NB:-0}" -gt 1 ] || { say "  $S: высота $NB — снимок не нужен"; continue; }
+    say "  $S: качаю снимок на $NB блоков"
+    if curl -fsSL --max-time 600 "$S/chain/snapshot" -o "$DATA/chain.json.part"; then
+      VERDICT="$(node -e '
+const fs=require("fs");
+const [f,nb,tip,gen]=process.argv.slice(1);
+let c; try{ c=JSON.parse(fs.readFileSync(f,"utf8")); }catch(e){ process.stdout.write("bad_json"); process.exit(0); }
+const a=Array.isArray(c)?c:(c.chain||c.blocks||[]);
+const first=a[0]||{}, last=a[a.length-1]||{};
+const okCount=a.length===Number(nb);
+const okTip=(last.hash||"")===tip;
+const okGen=(first.hash||"")===gen;
+process.stdout.write(okCount&&okTip&&okGen ? "ok" : "mismatch:"+a.length);' "$DATA/chain.json.part" "$NB" "$NT" "$NG")"
+      if [ "$VERDICT" = "ok" ]; then
+        mv "$DATA/chain.json.part" "$DATA/chain.json"
+        say "  снимок принят: $NB блоков"
+        break
+      fi
+      say "  снимок не сошёлся ($VERDICT) — отбрасываю"
+      rm -f "$DATA/chain.json.part"
+    else
+      say "  $S: снимок не скачался"
+      rm -f "$DATA/chain.json.part"
+    fi
+  done
+fi
+
 # --- 4. Запуск ---------------------------------------------------------------
 DASH="http://$BIND:$PORT/dashboard"
 say ""

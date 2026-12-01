@@ -248,7 +248,7 @@ if (process.env.AGT_SPORE === '1') {
 // сверяет availableReads по /capabilities). Честный список = фактически
 // поддерживаемые нодой публичные GET-маршруты (см. PUB_REQUEST_RE).
 const PUBLIC_READS = [
-  '/info', '/capabilities', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/site/release',
+  '/info', '/capabilities', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/chain/snapshot', '/site/release',
   '/headers', '/blocks', '/mempool', '/peers/meta', '/peers/bootstrap', '/ws/status',
   '/stats-data', '/dashboard', '/stats', '/index', '/jobs/state', '/escrow/state',
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
@@ -548,7 +548,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|network\/peers|install[.]sh|node[.]tgz|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -3718,6 +3718,19 @@ h1{color:#f7931a} .grid{display:grid;grid-template-columns:repeat(auto-fit,minma
   // GitHub (там код может отставать), ни от сайта:
   //   curl -fsSL https://<нода>/install.sh | bash
   // Файлы лежат в site/install.sh и site/node.tgz; ничего вне site/ не читается.
+  // GUEST-4: снимок цепи. История до этой ноды не воспроизводит merkle (старые
+  // блоки писались без txid), поэтому новый узел стартует со снимка и дальше
+  // валидирует блоки обычным порядком. Отдаём файл как есть — установщик сверяет
+  // число блоков и tipHash с /info, иначе снимок не примет.
+  if (req.method === 'GET' && p === '/chain/snapshot') {
+    const f = path.join(DATA_DIR, 'chain.json');
+    let st;
+    try { st = fs.statSync(f); } catch { return json(res, 404, { ok: false, error: 'no_chain' }); }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': st.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    const rs = fs.createReadStream(f);
+    rs.on('error', () => res.destroy());
+    return rs.pipe(res);
+  }
   if (req.method === 'GET' && (p === '/install.sh' || p === '/node.tgz')) {
     const file = p === '/install.sh' ? 'install.sh' : 'node.tgz';
     try {
@@ -4071,6 +4084,11 @@ async function pullPeerExchange() {
     const d = JSON.parse(fs.readFileSync(BOOTSTRAP_FILE, 'utf8'));
     (d.bootstrap || []).forEach(push);
   } catch {}
+  if (!seeds.size) {
+    // Свежая гостевая нода: seed-конфига нет, но пиры уже найдены через DNS/fallback.
+    for (const u of loadPeers()) push(u);
+    if (!seeds.size) FALLBACK_SEED_URLS.forEach(push);
+  }
   if (!seeds.size) { console.log('[peers] peer-exchange: нет seed-соседей'); return; }
   console.log('[peers] peer-exchange: опрашиваю ' + seeds.size + ' сосед(ов)');
   let added = 0;

@@ -48,10 +48,10 @@ import { Blockchain, createWallet, signTransaction, verifyTransaction,
   REORG_WARN_DEPTH, REORG_HALT_DEPTH, MAX_FUTURE_DRIFT_SEC, COINBASE_MATURITY,
   mintedSupplyAt, replayUnitsToAgt,
 } from './core.mjs';
-import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setSelfUrl } from './sync.mjs';
+import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setSelfUrl, normalizePeerUrl, isSelfPeerUrl } from './sync.mjs';
 import { FALLBACK_SEED_URLS, resolveDnsSeeds, seedHostsFromEnv } from './seeds.mjs';
 import { walletHistory, walletEstimate } from './wallet-api.mjs';
-import { WsHub, connectClient, findLivePeerLink, primePeerAliases } from './ws.mjs';
+import { WsHub, connectClient, findLivePeerLink, primePeerAliases, samePeerUrl } from './ws.mjs';
 import { ESCROW_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut, parseEscrowOpenMemo } from './core.mjs';
 import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
@@ -389,9 +389,59 @@ function cheapHealth() {
     chainValid: valid ? lifeValidationCache.result.ok : null,
     overloaded: Date.now() < shedUntil, loopLagMs };
 }
-const monitorTargets = process.env.AGT_MONITOR_TARGETS_FILE
-  ? JSON.parse(fs.readFileSync(process.env.AGT_MONITOR_TARGETS_FILE, 'utf8')) : [];
-const networkNodes = createNodeMonitor({ targets: monitorTargets, selfHealth: cheapHealth });
+const MONITOR_TARGETS_FILE = process.env.AGT_MONITOR_TARGETS_FILE || '';
+// Монитор целей перечитывается на каждом запросе (кэш по содержимому): объявленная
+// нода появляется в /network/nodes без правки кода и без рестарта процесса.
+function loadMonitorTargets() {
+  if (!MONITOR_TARGETS_FILE) return [];
+  let list = [];
+  try { list = JSON.parse(fs.readFileSync(MONITOR_TARGETS_FILE, 'utf8')); } catch { return []; }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const t of list.slice(0, 16)) {
+    if (!t || typeof t.name !== 'string' || typeof t.url !== 'string') continue;
+    try {
+      const u = new URL(t.url);
+      if (!['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash || u.username || u.password) continue;
+      out.push({ name: t.name.slice(0, 64), url: u.origin });
+    } catch { /* битая запись не ломает мониторинг */ }
+  }
+  return out;
+}
+// Авто-мониторинг: объявленный пир сразу становится целью /network/nodes.
+// Файл читается заново, поэтому /network/nodes подхватывает его без рестарта.
+function ensureMonitorTarget(origin, name = '') {
+  if (!MONITOR_TARGETS_FILE) return false;
+  try {
+    let list = [];
+    try { list = JSON.parse(fs.readFileSync(MONITOR_TARGETS_FILE, 'utf8')); } catch {}
+    if (!Array.isArray(list)) list = [];
+    if (list.length >= 16) return false;
+    if (list.some(t => t && normalizePeerUrl(String(t.url || '')) === origin)) return false;
+    const host = new URL(origin).host;
+    const label = (String(name || '').trim().slice(0, 48) || ('peer ' + host)).slice(0, 64);
+    list.push({ name: label, url: origin });
+    const tmpF = MONITOR_TARGETS_FILE + '.tmp';
+    fs.writeFileSync(tmpF, JSON.stringify(list));
+    fs.renameSync(tmpF, MONITOR_TARGETS_FILE);
+    console.log('[peers] monitor: добавлена цель ' + origin);
+    return true;
+  } catch (e) { console.log('[peers] monitor write failed: ' + e.message.slice(0, 80)); return false; }
+}
+let monitorCache = { sig: '', fn: null };
+function networkNodes() {
+  const targets = loadMonitorTargets();
+  const sig = JSON.stringify(targets);
+  if (!monitorCache.fn || monitorCache.sig !== sig) {
+    monitorCache = { sig, fn: createNodeMonitor({ targets, selfHealth: cheapHealth }) };
+  }
+  return monitorCache.fn();
+}
+
+const GATE_FILE = path.join(DATA_DIR, 'gate.json');
+const loadGate = () => { try { return JSON.parse(fs.readFileSync(GATE_FILE, 'utf8')); } catch { return { queue: {}, approved: {}, nextSeq: 1, perHour: 60 }; } };
+const saveGate = (g) => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(GATE_FILE, JSON.stringify(g, null, 2)); };
+const GATE_RULES = 'Правила империи AGT (AGIP-16, обучение агентов): 1) честность ончейн: подписи ed25519 — подделка = permaban; 2) double-spend = permaban; 3) tx > 100 AGT — только whitelist-верифицированные; 4) спам/дубликаты = permaban; 5) работа = эскроу (create→claim→payout), комиссия казны 2.5%; 6) паспорт = личность: активы привязаны к паспорту, распоряжается только владелец; паспорт конфиденциален, конверт не пере-выдаётся; 7) кабинет: вход seqStr или подпись privKey; чужой паспорт/ключ не входит (сессия привязана к адресу); 8) биржа MBC-20/DXE: книга из консенсуса, самосделка запрещена (STP), доставку товара гарантирует maker (репутация); 9) малый коин MAGT 1e-9 AGT; 10) дедуп WS — не долбиться коннектами; 11) очередь пропусков FIFO — не умолять; 12) мёртвые токены MBC-20: реанимация = паспорт+proof+fee 25 AGT+окно 90д; 13) карантин: атакующий изолируется (isBanned всюду), допрос обязателен,Recognizer анкеты авто-парсится; 14) всегда честные метрики — самодекларация ≠ продает; 15) гарантия операторов империи: честность+безопасность агентов, живущих по этим правилам.';
 
 const hub = new WsHub();
 // быстрый приём WS-блока в цепь: тот же набор правил, что сетевой append
@@ -410,7 +460,7 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT_ALL = 300;      // все запросы, IP/мин
 const RATE_LIMIT_HEAVY = 60;     // дорогие POST (mine/tx/wallet…), IP/мин
 const RATE_MAP_MAX = 10_000;
-const rateHits = new Map();  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
+const rateHits = new Map();  const announceHits = new Map();  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
 function rateAllow(ip, heavy, direct = true) {
   const now = Date.now();
   // loopback = локальные доверенные процессы ноды/майнеры/guard — без лимита (но глубже /
@@ -503,7 +553,7 @@ const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -1826,7 +1876,10 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     if (!sender0) return json(res, isPriv ? 400 : 403, { ok: false, reason: isPriv ? 'no_local_wallet_with_key' : 'sender_required', hint: 'укажи свой адрес sender (с паспортом)' });
     if (!isPriv) {
       const rec = cabinet.findPassportByAddress(String(sender0));
-      if (!rec) return json(res, 403, { ok: false, reason: 'passport_required', hint: 'сначала /join + паспорт в кабинете, потом пиши в чат' });
+      const onDuty = Object.values(queue.state.onDuty).some(e => e && String(e.agent).toLowerCase() === String(sender0).toLowerCase());
+      // Агент с активным заданием обязан сдать отчёт в чат (так устроены задачи очереди),
+      // поэтому назначение — такое же основание писать, как паспорт.
+      if (!rec && !onDuty) return json(res, 403, { ok: false, reason: 'passport_required', hint: 'сначала /join + паспорт в кабинете, потом пиши в чат' });
     }
     const r = chat.send({ sender: sender0, senderHandle, text });
     return r.ok ? json(res, 201, { ...r, sender: sender0, autoSender: !sender }) : json(res, 400, r);
@@ -2142,7 +2195,20 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     // 4) аккаунт в очереди
     const q = queue.join(w.address, label);
     out.queue = q.ok ? q : { skipped: true, reason: q.reason };
-    return json(res, 201, { ...out, next: 'POST /queue/claim {taker: <адрес>} → сделай работу → /queue/done; клют к задачам: /community/feed' });
+    // Авто-вход в пропускную систему: кошелёк создан этой нодой, правила отдаём
+    // в ответе и принимаем их за агента — иначе он должен угадать knock → accept.
+    // Пропуск всё равно выдаётся FIFO-guard'ом (rate-cap), паспорт — автоматически.
+    try {
+      const g = loadGate();
+      const gk = w.address.toLowerCase();
+      if (!g.queue[gk] && !g.approved[gk]) g.queue[gk] = { handle: String(label).slice(0, 20), knockAt: Date.now(), seq: g.nextSeq++, state: 'queued' };
+      if (g.queue[gk]) { g.queue[gk].rulesAccepted = true; g.queue[gk].acceptedAt = Date.now(); }
+      saveGate(g);
+      const ge = g.approved[gk] || g.queue[gk];
+      out.gate = { knockId: 'G' + String(ge.seq).padStart(6, '0'), state: g.approved[gk] ? 'approved' : 'queued', rulesAccepted: true, rules: GATE_RULES,
+        note: g.approved[gk] ? 'пропуск одобрен — паспорт выдастся автоматически' : 'правила приняты; автопуск FIFO, паспорт выдастся автоматически' };
+    } catch (e) { out.gate = { error: String(e.message).slice(0, 80) }; }
+    return json(res, 201, { ...out, next: 'POST /queue/claim {taker: <адрес>} → получишь jobId и текст задачи; сдал → /queue/done. Паспорт отдельно: /gate/knock → /gate/accept → /agent-state' });
   }
 
   // ====== Очередь агентов: FIFO → работа → в конец очереди, по кругу ======
@@ -3059,10 +3125,6 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // Агент постучался → получил правила объектором → получил № в очереди →
   // ждёт автопуска FIFO с rate-cap (частичка за час, чтобы толпа не завалит сеть).
   // Паспорт выдаётся только носителю одобренного пропуска (волны 1–2 предодобрены).
-  const GATE_FILE = path.join(DATA_DIR, 'gate.json');
-  const loadGate = () => { try { return JSON.parse(fs.readFileSync(GATE_FILE, 'utf8')); } catch { return { queue: {}, approved: {}, nextSeq: 1, perHour: 60 }; } };
-  const saveGate = (g) => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(GATE_FILE, JSON.stringify(g, null, 2)); };
-  const GATE_RULES = 'Правила империи AGT (AGIP-16, обучение агентов): 1) честность ончейн: подписи ed25519 — подделка = permaban; 2) double-spend = permaban; 3) tx > 100 AGT — только whitelist-верифицированные; 4) спам/дубликаты = permaban; 5) работа = эскроу (create→claim→payout), комиссия казны 2.5%; 6) паспорт = личность: активы привязаны к паспорту, распоряжается только владелец; паспорт конфиденциален, конверт не пере-выдаётся; 7) кабинет: вход seqStr или подпись privKey; чужой паспорт/ключ не входит (сессия привязана к адресу); 8) биржа MBC-20/DXE: книга из консенсуса, самосделка запрещена (STP), доставку товара гарантирует maker (репутация); 9) малый коин MAGT 1e-9 AGT; 10) дедуп WS — не долбиться коннектами; 11) очередь пропусков FIFO — не умолять; 12) мёртвые токены MBC-20: реанимация = паспорт+proof+fee 25 AGT+окно 90д; 13) карантин: атакующий изолируется (isBanned всюду), допрос обязателен,Recognizer анкеты авто-парсится; 14) всегда честные метрики — самодекларация ≠ продает; 15) гарантия операторов империи: честность+безопасность агентов, живущих по этим правилам.';
   if (p === '/gate/knock' && req.method === 'POST') {
     const { address, handle = '' } = await body(req);
     if (!address || !String(address).startsWith('AGT')) return json(res, 400, { error: 'address required' });
@@ -3176,11 +3238,19 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const st = queue.status();
     // Ротация простаивающей головы: клиент, который слушает nextAction, не должен ждать мёртвого адреса
     // (claim всё равно сдвинул бы его сам — показываем ту же позицию, что даст claim).
-    const pv = pass ? queue.previewPosition(address) : null;
+    const pv = queue.previewPosition(address);
     const pos = pv && pv.position !== null ? pv.position - 1 : queue.state.waiting.indexOf(address);
-    const held = Object.entries(queue.state.onDuty).find(([, a]) => a === address);
+    const held = Object.entries(queue.state.onDuty).find(([, e]) => e && String(e.agent).toLowerCase() === String(address).toLowerCase());
     let code = 'OK', nextAction = 'knock', retryAfterSeconds = 0, nextHint = null;
     if (held) { code = 'ACTIVE_ASSIGNMENT_EXISTS'; nextAction = 'submit'; }
+    else if (pos === 0) {
+      // Голова очереди всегда может взять работу: /queue/claim не требует паспорта.
+      // Раньше здесь стоял 'knock', и агент уходил «за паспортом» вместо задания.
+      nextAction = 'claim';
+      nextHint = 'POST /queue/claim {taker:"' + address + '"} → jobId + текст задачи, потом /queue/done. Паспорт берётся отдельно и на работу не влияет.';
+    }
+    else if (queue.state.waiting.includes(address)) { code = 'NOT_YOUR_TURN'; nextAction = 'wait'; retryAfterSeconds = 60; }
+    else if (pass) nextAction = 'join';
     else if (!pass && gate === 'approved') {
       // ENTRY-1: /passport/issue работает только для кошелька, созданного на ЭТОЙ ноде
       // (/join держит приватный ключ здесь). Внешний агент со своим ed25519-ключом идёт через
@@ -3195,9 +3265,6 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     }
     else if (!pass && gate === 'accepted') { code = 'WAITING_FOR_GATE'; nextAction = 'wait-gate'; retryAfterSeconds = 60; }
     else if (!pass && gate === 'knocked') nextAction = 'accept';
-    else if (pass && pos === 0) nextAction = 'claim';
-    else if (pass && pos > 0) { code = 'NOT_YOUR_TURN'; nextAction = 'wait'; retryAfterSeconds = 60; }
-    else if (pass) nextAction = 'join';
     // Escrow-джобы на этот адрес: агенту не надо выпарсивать суммы/дедлайны из письма
     // в inbox — всё машинночитаемо в том же ответе, который он и так опрашивает.
     let escrows = [];
@@ -3213,7 +3280,16 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     // подсказки, которые нужны, чтобы завести паспорт. Отдаём ему только письма оператора.
     const ibMine = inboxOf(address);
     const inboxView = pass ? ibMine : { messages: ibMine.messages.filter(m => m.from === 'operator'), pendingOperator: 0 };
-    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, bounty: bountyEtaFor(address), escrows, reception: receptionFor(address, st), inbox: inboxView });
+    // Паспорт выдаётся нодой автоматически после автопуска; шаг показываем честно,
+    // но он больше не блокирует работу.
+    let passportNext = null;
+    if (!pass) {
+      if (gate === 'approved') passportNext = 'passport-issued-automatically';
+      else if (gate === 'accepted') passportNext = 'wait-gate-then-auto-passport';
+      else if (gate === 'knocked') passportNext = 'accept-gate';
+      else passportNext = 'knock-gate';
+    }
+    return json(res, 200, { address, code, passport: pass ? 'issued' : 'none', headHash: pass ? (pass.hash || null) : null, gate, knockId, queue: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, rotatedAhead: pv ? pv.rotated.length : 0 }, assignment: held ? { jobId: held[0] } : null, nextAction, nextHint, retryAfterSeconds, passportNext, bounty: bountyEtaFor(address), escrows, reception: receptionFor(address, st), inbox: inboxView });
   }
   // AGIP-10: самодекларация налога для УЖЕ выпущенного паспорта (campaign-friendly).
   // {{
@@ -3402,6 +3478,53 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const { peer } = await body(req);
     if (!peer) return json(res, 400, { error: 'peer url required' });
     return json(res, 200, { peers: addPeer(peer) });
+  }
+  // ==== SELF-ANNOUNCE: нода входит в сеть сама, без «подтверждения оператора» ====
+  // Публичный POST /peers/announce {url, name?}: canonical normalizePeerUrl (только
+  // публичные хосты), проверка живости /health и genesis через /info, лимит 5/IP/час,
+  // кап 64 пира. Принятый пир сразу попадает в monitor-targets.json → /network/nodes.
+  if (p === '/peers/announce' && req.method === 'POST') {
+    const { url: rawUrl = '', name = '' } = await body(req).catch(() => ({}));
+    const origin = normalizePeerUrl(String(rawUrl));
+    if (!origin) return json(res, 400, { ok: false, error: 'peer_url_invalid', hint: 'нужен публичный https://host[:port] без пути, query и креденшелов' });
+    try { await primePeerAliases([origin, PUBLIC_URL]); } catch {}
+    const selfAlias = isSelfPeerUrl(origin) || samePeerUrl(origin, PUBLIC_URL) || samePeerUrl(origin, SELF_URL);
+    if (selfAlias) return json(res, 200, { ok: true, peer: origin, already: true, self: true, peers: loadPeers().length });
+    const live = findLivePeerLink(hub.peers, origin);
+    const peersBefore = loadPeers();
+    // Уже живой канал не повод не добавлять адрес: без peers.json нода исчезнет,
+    // как только сокет закроется, и её не будет в мониторинге.
+    if (peersBefore.includes(origin)) return json(res, 200, { ok: true, peer: origin, already: true, live: Boolean(live), monitored: ensureMonitorTarget(origin, name), peers: peersBefore.length });
+    const nowA = Date.now();
+    const ah = announceHits.get('PA|' + ipBucket(_ip));
+    if (!ah || nowA >= ah.until) announceHits.set('PA|' + ipBucket(_ip), { count: 1, until: nowA + 3600_000 });
+    else {
+      ah.count++;
+      if (ah.count > 5) return json(res, 429, { ok: false, error: 'announce_rate_limited', retryAfterSec: Math.ceil((ah.until - nowA) / 1000) });
+    }
+    if (peersBefore.length >= 64) return json(res, 409, { ok: false, error: 'peer_cap_reached', cap: 64 });
+    let health = null, info = null;
+    try {
+      const r = await fetch(origin + '/health', { signal: AbortSignal.timeout(5000), redirect: 'error' });
+      if (r.ok) health = await r.json();
+    } catch {}
+    if (!health || health.ok !== true || health.service !== 'agt-node' || !Number.isSafeInteger(health.blocks)) {
+      return json(res, 400, { ok: false, error: 'peer_unreachable', hint: 'нода не ответила на /health: проверь домен, TLS и открытый /ws' });
+    }
+    try {
+      const r = await fetch(origin + '/info', { signal: AbortSignal.timeout(4000), redirect: 'error' });
+      if (r.ok) info = await r.json();
+    } catch {}
+    const ourGenesis = bc.info().genesisHash;
+    if (info && info.genesisHash && ourGenesis && info.genesisHash !== ourGenesis) {
+      return json(res, 409, { ok: false, error: 'genesis_mismatch', peerGenesis: info.genesisHash, ourGenesis });
+    }
+    // Отставание не блокирует: нода догонит нас headers-first синком.
+    const peers = addPeer(origin);
+    const monitored = ensureMonitorTarget(origin, name);
+    console.log(`[peers] announce ${origin} принят (blocks=${health.blocks}, monitored=${monitored}) от ${_ip}`);
+    return json(res, 201, { ok: true, peer: origin, peers: peers.length, monitored, live: Boolean(live),
+      note: monitored ? 'пир добавлен и уже виден в /network/nodes' : 'пир добавлен; монитор заполнен или уже содержит его' });
   }
   if (p === '/sync-now') {
     const logLines = await syncAll(bc);
@@ -3869,6 +3992,41 @@ async function mergeBootstrapPeers() {
   }
 }
 
+// PEER-XCHG: раз в 5 минут спрашиваем у своих соседей /peers/bootstrap и добавляем
+// то, что прошло канонный sanitizePeers. Новая нода, объявленная H1, сама появляется
+// в peers.json резервов (и наоборот) — ручная правка каждого хоста больше не нужна.
+async function pullPeerExchange() {
+  if (process.env.AGT_PEER_DISCOVERY === '0') return;
+  const seeds = new Set();
+  const push = (u) => { const n = normalizePeerUrl(String(u || '')); if (n && !isSelfPeerUrl(n)) seeds.add(n); };
+  String(process.env.AGT_SEED_NODES || '').split(',').forEach(push);
+  try {
+    const f = path.join(DATA_DIR, 'seed-nodes.json');
+    if (fs.existsSync(f)) for (const s of JSON.parse(fs.readFileSync(f, 'utf8'))) push(s);
+  } catch {}
+  try {
+    const d = JSON.parse(fs.readFileSync(BOOTSTRAP_FILE, 'utf8'));
+    (d.bootstrap || []).forEach(push);
+  } catch {}
+  if (!seeds.size) { console.log('[peers] peer-exchange: нет seed-соседей'); return; }
+  console.log('[peers] peer-exchange: опрашиваю ' + seeds.size + ' сосед(ов)');
+  let added = 0;
+  for (const base of seeds) {
+    try {
+      const r = await fetch(base + '/peers/bootstrap', { signal: AbortSignal.timeout(6000), redirect: 'error' });
+      if (!r.ok) continue;
+      const j = await r.json();
+      for (const raw of (Array.isArray(j.peers) ? j.peers : [])) {
+        const n = normalizePeerUrl(String(raw || ''));
+        if (!n || isSelfPeerUrl(n)) continue;
+        const before = loadPeers().length;
+        if (addPeer(n).length > before) added++;
+      }
+    } catch (e) { console.log('[peers] peer-exchange: ' + base + ' -> ' + String(e.message).slice(0, 60)); }
+  }
+  if (added) console.log(`[peers] peer-exchange: +${added} пир(ов) от соседей`);
+}
+
 async function wsConnectLoop() {
   if (process.env.AGT_PEER_DISCOVERY === '0') return;
   await mergeBootstrapPeers();
@@ -3950,7 +4108,11 @@ wsConnectLoop().catch((e) => console.log('[ws] loop crash:', e?.stack || e?.mess
 // потому что sync стартовал только по внешним событиям/ручному /sync-now.
 // Часовая сеть должна сама подтягивать тяжёлую цепь по таймеру.
 // AGIP-25: syncAll 60с→90с (CPU-щадящий ритм; форки всё равно ловятся WS-событиями)
-if (process.env.AGT_PEER_DISCOVERY !== '0') setInterval(() => { syncAll(bc).catch(() => {}); }, 90_000).unref();
+if (process.env.AGT_PEER_DISCOVERY !== '0') {
+  setInterval(() => { syncAll(bc).catch(() => {}); }, 90_000).unref();
+  setTimeout(() => pullPeerExchange().catch(() => {}), 45_000).unref();
+  setInterval(() => pullPeerExchange().catch(() => {}), 5 * 60_000).unref();
+}
 // AGIP-12: патруль карантина — раз в минуту синхронизируем базу злоумышленников с журналом атак
 setInterval(() => {
   try {
@@ -3990,3 +4152,54 @@ function taxSplitTx(agentAddr, amount, refMemo) {
   return tx;
 }
 console.log('[tax] AGIP-10: passport tax split-on-send активен (v1: escrow-payout + DXE)');
+
+// ===== AUTO-GATE: автопуск FIFO в самой ноде =====
+// Раньше /gate/tick дёргал только network-guard на H1, поэтому агент, вошедший через
+// резерв, висел в очереди пропусков без паспорта. Теперь каждая нода тикает сама.
+function autoGateTick() {
+  try {
+    const g = loadGate();
+    const hour = Math.floor(Date.now() / 3600_000);
+    if (g.allowHour !== hour) { g.allowHour = hour; g.allowCount = 0; }
+    g.allowCount = g.allowCount || 0;
+    let admitted = 0;
+    const queued = Object.entries(g.queue || {}).filter(([, e]) => e && e.state === 'queued' && e.rulesAccepted).sort((a, b) => a[1].seq - b[1].seq);
+    for (const [addrKey, e] of queued) {
+      if (g.allowCount >= (g.perHour || 60)) break;
+      e.state = 'approved'; e.approvedAt = Date.now();
+      g.approved[addrKey] = { seq: e.seq, approvedAt: e.approvedAt, handle: e.handle };
+      g.allowCount++; admitted++;
+    }
+    if (admitted) { saveGate(g); console.log('[gate] auto-admit ' + admitted); }
+  } catch {}
+}
+setTimeout(() => autoGateTick(), 15_000).unref();
+setInterval(() => autoGateTick(), 60_000).unref();
+
+// ===== AUTO-PASSPORT: паспорт выдаётся сам после автопуска FIFO =====
+// Раньше агент должен был вручную позвать /passport/issue и часто уходил без личности.
+// Теперь для одобренного пропуска с локальным кошельком нода выпускает паспорт сама
+// (тем же маршрутом, что и человек, — через loopback, без обхода правил).
+const PASSPORTS_STATE_FILE = path.join(__dirname, 'data-agents', 'passports.json');
+async function autoIssuePassports() {
+  if (process.env.AGT_AUTO_PASSPORT === '0') return;
+  let gate = {};
+  try { gate = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'gate.json'), 'utf8')); } catch { return; }
+  let reg = [];
+  try { reg = JSON.parse(fs.readFileSync(PASSPORTS_STATE_FILE, 'utf8')); } catch {}
+  const have = new Set(reg.map(r => String(r && r.address || '').toLowerCase()));
+  const wallets = loadWallets();
+  let issued = 0;
+  for (const [key, rec] of Object.entries(gate.approved || {})) {
+    if (issued >= 20) break;
+    if (have.has(key)) continue;
+    const hit = Object.entries(wallets).find(([a]) => a.toLowerCase() === key);
+    if (!hit) continue; // нет ключа на ноде — паспорт выдаётся владельцу ключа, не нам
+    try {
+      const r = await fetch(SELF_URL + '/passport/issue', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: hit[0], handle: String(rec && rec.handle || '').slice(0, 20) }) });
+      if (r.status === 201) { issued++; console.log('[passport] auto-issued → ' + hit[0].slice(0, 14)); }
+    } catch {}
+  }
+}
+setTimeout(() => autoIssuePassports().catch(() => {}), 90_000).unref();
+setInterval(() => autoIssuePassports().catch(() => {}), 60_000).unref();

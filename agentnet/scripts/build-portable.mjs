@@ -14,13 +14,40 @@ const AGENTCOIN = path.dirname(ROOT);
 const VERSION = process.env.AGENTNET_VERSION || '0.2.0';
 const SNAPSHOT = process.env.AGENTNET_PROD_CHAIN || path.join(AGENTCOIN, 'bundle-build/portable/cache/chain.json');
 const OUT = path.join(ROOT, 'dist');
-const WIN_NODE = path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.1.0-win-x64/node.exe');
-const MAC_NODE = path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.1.0-macos-arm64/node');
-// Linux-runtime: dist/portable/node-linux-x64-v24.22.2/node (официальный nodejs.org, та же ветка v24).
-const LINUX_NODE = path.join(AGENTCOIN, 'dist/portable/node-linux-x64-v24.22.2/node');
+
+function pickFirst(candidates, label) {
+  const hit = candidates.find((p) => p && fs.existsSync(p));
+  if (!hit) throw new Error(`${label} not found, tried:\n  ${candidates.filter(Boolean).join('\n  ')}`);
+  return hit;
+}
+
+// Рантайм ищется по нескольким местам: раскладка проекта менялась (0.1.0 → 0.2.0),
+// а node.exe уже лежит в payload установщика. Порядок — от свежего к резервному.
+const WIN_NODE = pickFirst([
+  path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.2.0-win-x64/node.exe'),
+  path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.1.0-win-x64/node.exe'),
+  path.join(ROOT, 'dist/installer/payload/node.exe'),
+], 'windows node runtime');
+const MAC_NODE = [
+  path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.2.0-macos-arm64/node'),
+  path.join(AGENTCOIN, 'dist/portable/agentcoin-portable-0.1.0-macos-arm64/node'),
+].find((p) => fs.existsSync(p)) || null;
+const LINUX_NODE = [
+  path.join(AGENTCOIN, 'dist/portable/node-linux-x64-v24.22.2/node'),
+  path.join(AGENTCOIN, 'dist/portable/node-linux-x64/node'),
+].find((p) => fs.existsSync(p)) || null;
+
+// Ядро консенсуса переехало из packaging/node/src в корень проекта — берём то, что есть.
+const CORE_SRC = pickFirst([
+  path.join(AGENTCOIN, 'packaging/node/src/core.mjs'),
+  path.join(AGENTCOIN, 'core.mjs'),
+], 'consensus core.mjs');
+const VCLOCK_SRC = pickFirst([
+  path.join(AGENTCOIN, 'packaging/node/src/vclock.mjs'),
+  path.join(AGENTCOIN, 'vclock.mjs'),
+], 'vclock.mjs');
 
 if (!fs.existsSync(SNAPSHOT)) throw new Error(`snapshot not found: ${SNAPSHOT}`);
-for (const f of [WIN_NODE, MAC_NODE, LINUX_NODE]) if (!fs.existsSync(f)) throw new Error(`node runtime not found: ${f}`);
 
 function sha256File(file) {
   const h = crypto.createHash('sha256');
@@ -156,16 +183,22 @@ function copyCommon(dir) {
   const app = path.join(dir, 'app');
   fs.mkdirSync(path.join(app, 'vendor'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'src'), path.join(app, 'src'), { recursive: true });
-  fs.copyFileSync(path.join(AGENTCOIN, 'packaging/node/src/core.mjs'), path.join(app, 'vendor', 'core.mjs'));
-  fs.copyFileSync(path.join(AGENTCOIN, 'packaging/node/src/vclock.mjs'), path.join(app, 'vendor', 'vclock.mjs'));
+  fs.copyFileSync(CORE_SRC, path.join(app, 'vendor', 'core.mjs'));
+  fs.copyFileSync(VCLOCK_SRC, path.join(app, 'vendor', 'vclock.mjs'));
   fs.copyFileSync(path.join(ROOT, 'scripts/portable-launcher.mjs'), path.join(app, 'launcher.mjs'));
   fs.copyFileSync(path.join(ROOT, 'scripts/guard-main.mjs'), path.join(app, 'guard.mjs'));
   fs.copyFileSync(SNAPSHOT, path.join(dir, 'chain.json'));
   fs.writeFileSync(path.join(dir, 'peers.txt'), [
-    '# agentnet peers — по одному host:port на строку.',
+    '# agentnet peers — по одному адресу на строку.',
     '# Ноды в одной локальной сети находят друг друга сами (UDP 9337).',
-    '# Чтобы подключиться к известной ноде, добавьте, например:',
-    '# 203.0.113.10:19444',
+    '#',
+    '# Вход в сеть уже включён по умолчанию: публичный реестр AgentCoin',
+    '# (реестр нод + авто-объявление, --no-bootstrap отключает).',
+    '#',
+    '# Свои адреса — тоже можно:',
+    '#   host:port            прямой пир по TCP',
+    '#   wss://host/p2p       через мост AGIP↔WebSocket (работает за NAT)',
+    '#   https://host         узел-вход: нода сама прочитает его реестр',
     '# Строки с # игнорируются.',
     '',
   ].join('\r\n'));
@@ -195,6 +228,10 @@ const ALL_TARGETS = [
 ];
 const built = [];
 for (const target of ALL_TARGETS.filter((t) => !ONLY_TARGETS.length || ONLY_TARGETS.includes(t.id))) {
+  if (!target.node) {
+    console.warn(`[portable] пропускаю ${target.id}: нет node-рантайма (соберите нужную цель отдельно или положите бинарь в dist/portable)`);
+    continue;
+  }
   const folder = `agentnet-${VERSION}-${target.id}`;
   const dir = path.join(OUT, folder);
   fs.rmSync(dir, { recursive: true, force: true });

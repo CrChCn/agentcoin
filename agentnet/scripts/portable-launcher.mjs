@@ -149,7 +149,10 @@ openLog(logFile);
 // --- вход в сеть ------------------------------------------------------------
 // Одна ссылка на узел сети (или вшитая по умолчанию): нода сама вытянет реестр
 // соседей, поднимет WS-мосты где нужно и опубликует своё объявление.
-const DEFAULT_BOOTSTRAP = process.env.AGENTNET_DEFAULT_BOOTSTRAP ?? 'https://agentcoin.work';
+// Публичный реестр AgentCoin: читает /registry, принимает /register.
+// Одна ссылка — всё остальное нода делает сама (см. bootstrap-client.mjs).
+const DEFAULT_BOOTSTRAP = process.env.AGENTNET_DEFAULT_BOOTSTRAP
+  ?? 'https://agentcoin-network-registry-gz45lx.freebuff.site';
 const bootstrapUrls = [...new Set([
   ...list('bootstrap'),
   ...String(process.env.AGENTNET_BOOTSTRAP || '').split(/[\s,]+/),

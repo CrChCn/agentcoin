@@ -248,7 +248,7 @@ if (process.env.AGT_SPORE === '1') {
 // сверяет availableReads по /capabilities). Честный список = фактически
 // поддерживаемые нодой публичные GET-маршруты (см. PUB_REQUEST_RE).
 const PUBLIC_READS = [
-  '/info', '/capabilities', '/life', '/health', '/network/nodes', '/site/release',
+  '/info', '/capabilities', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/site/release',
   '/headers', '/blocks', '/mempool', '/peers/meta', '/peers/bootstrap', '/ws/status',
   '/stats-data', '/dashboard', '/stats', '/index', '/jobs/state', '/escrow/state',
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
@@ -548,7 +548,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|network\/peers|install[.]sh|node[.]tgz|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -714,7 +714,7 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
   // AGIP-37.LOCAL: админ-плоскость = x-admin-token ИЛИ (mode=local ∧ прямая петля ∧
   // без прокси-заголовков). Всё остальное — только белый список публичных маршрутов
   // (read-only + POST /tx: P2P-поверхность).
-  const PUB_STATIC_RE = /^[/](?:skill\/[A-Za-z0-9_.-]+[.](?:md|zip)|agent(?:[.]html)?|mine(?:[.]html)?|wasm[/][A-Za-z0-9_.-]+[.](?:wasm|js)|js[/][A-Za-z0-9_./-]+[.]m?js|network-canvas[.]js|empire-dock[.]js|empire-i18n[.]js|cab-auth[.]js|user-wallet-format-lib[.]js|sim-[a-z]+[.]js|_next\/[A-Za-z0-9_./-]+\.(?:js|css|json|woff2?|svg|png|ico|txt)|assets\/tokens\/agt[.]png)$/;
+  const PUB_STATIC_RE = /^[/](?:skill\/[A-Za-z0-9_.-]+[.](?:md|zip)|agent(?:[.]html)?|mine(?:[.]html)?|wasm[/][A-Za-z0-9_.-]+[.](?:wasm|js)|js[/][A-Za-z0-9_./-]+[.]m?js|network-canvas[.]js|empire-dock[.]js|empire-i18n[.]js|cab-auth[.]js|user-wallet-format-lib[.]js|sim-[a-z]+[.]js|install[.]sh|node[.]tgz|_next\/[A-Za-z0-9_./-]+\.(?:js|css|json|woff2?|svg|png|ico|txt)|assets\/tokens\/agt[.]png)$/;
 
 const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin-token'] === process.env.AGT_ADMIN_TOKEN);
   const adminLocal = AGT_ADMIN_MODE === 'local' && isLoopbackRequest(req) && !forwardedViaProxy(req);
@@ -1750,6 +1750,16 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     ];
     res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(lines.join('\n') + '\n');
+  }
+  // GUEST-2: живые WS-соседи этой ноды. /network/nodes показывает только цели
+  // мониторинга (публичные URL), а гость за NAT виден здесь: он сам дозвонился.
+  if (p === '/network/peers' && req.method === 'GET') {
+    const roster = hub.roster().map(r => ({
+      url: r.theirUrl,
+      direction: r.self ? 'out' : 'in',
+      self: Boolean(r.self),
+    }));
+    return json(res, 200, { ok: true, counts: hub.stats(), selfUrl: PUBLIC_URL, peers: roster, blocks: bc.blockCount() });
   }
   if (p === '/network/nodes' && req.method === 'GET') { // AC-5: centrality (hub-and-spoke мониторинга: центр — эта нода)
     const nn = await networkNodes();
@@ -3704,6 +3714,21 @@ h1{color:#f7931a} .grid{display:grid;grid-template-columns:repeat(auto-fit,minma
   if (p === '/panel.js' && req.method === 'GET') return serveSitePage(res, 'panel.js');
   if (p === '/agent' || p === '/agent.html') return serveSitePage(res, 'agent.html');
   if (p === '/mine' || p === '/mine.html') return serveSitePage(res, 'mine.html');
+  // GUEST-1: установщик и архив кода отдаёт сама нода — гость не зависит ни от
+  // GitHub (там код может отставать), ни от сайта:
+  //   curl -fsSL https://<нода>/install.sh | bash
+  // Файлы лежат в site/install.sh и site/node.tgz; ничего вне site/ не читается.
+  if (req.method === 'GET' && (p === '/install.sh' || p === '/node.tgz')) {
+    const file = p === '/install.sh' ? 'install.sh' : 'node.tgz';
+    try {
+      const buf = fs.readFileSync(path.join(__dirname, 'site', file));
+      const type = file === 'install.sh' ? 'text/x-shellscript; charset=utf-8' : 'application/gzip';
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(buf);
+    } catch {
+      return json(res, 404, { ok: false, error: 'not_published', hint: 'site/' + file + ' не установлен на этой ноде' });
+    }
+  }
   if (req.method === 'GET' && !p.includes('..') && PUB_STATIC_RE.test(p)) return serveSitePage(res, p.slice(1));
   // AGIP-46 (Кабинет v2): общий auth-модуль кабинетов — отдаётся из checkout, не
   // из release-списка (добавление в SITE_RELEASE_FILES ломало бы старые активные
@@ -3995,6 +4020,44 @@ async function mergeBootstrapPeers() {
 // PEER-XCHG: раз в 5 минут спрашиваем у своих соседей /peers/bootstrap и добавляем
 // то, что прошло канонный sanitizePeers. Новая нода, объявленная H1, сама появляется
 // в peers.json резервов (и наоборот) — ручная правка каждого хоста больше не нужна.
+let selfAnnounced = false;
+async function announceSelf() {
+  if (selfAnnounced || process.env.AGT_PEER_DISCOVERY === '0') return;
+  const pub = String(process.env.AGT_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(pub)) return;          // своего публичного адреса нет — не объявляемся
+  const origin = normalizePeerUrl(pub);
+  if (!origin) { console.log('[peers] самообъявление: AGT_PUBLIC_URL не публичный — пропуск'); return; }
+  const name = process.env.AGT_NODE_NAME || 'agentcoin-node';
+  const seeds = new Set();
+  const push = (u) => { const n = normalizePeerUrl(String(u || '')); if (n && n !== origin) seeds.add(n); };
+  String(process.env.AGT_SEED_NODES || '').split(',').forEach(push);
+  try {
+    const f = path.join(DATA_DIR, 'seed-nodes.json');
+    if (fs.existsSync(f)) for (const x of JSON.parse(fs.readFileSync(f, 'utf8'))) push(x);
+  } catch {}
+  try {
+    const d = JSON.parse(fs.readFileSync(BOOTSTRAP_FILE, 'utf8'));
+    (d.bootstrap || []).forEach(push);
+  } catch {}
+  if (!seeds.size) FALLBACK_SEED_URLS.forEach(push);
+  for (const base of seeds) {
+    try {
+      const r = await fetch(base + '/peers/announce', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: origin, name }),
+        signal: AbortSignal.timeout(8000), redirect: 'error',
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.ok) {
+        selfAnnounced = true;
+        console.log('[peers] самообъявление принято ' + base + ': ' + origin + (j.self ? ' (сид видит это как свой алиас)' : ''));
+        return;
+      }
+      console.log('[peers] самообъявление отклонено ' + base + ': ' + (j.error || r.status));
+    } catch (e) { console.log('[peers] самообъявление: ' + base + ' -> ' + String(e.message).slice(0, 60)); }
+  }
+}
+
 async function pullPeerExchange() {
   if (process.env.AGT_PEER_DISCOVERY === '0') return;
   const seeds = new Set();
@@ -4110,6 +4173,12 @@ wsConnectLoop().catch((e) => console.log('[ws] loop crash:', e?.stack || e?.mess
 // AGIP-25: syncAll 60с→90с (CPU-щадящий ритм; форки всё равно ловятся WS-событиями)
 if (process.env.AGT_PEER_DISCOVERY !== '0') {
   setInterval(() => { syncAll(bc).catch(() => {}); }, 90_000).unref();
+  // GUEST-3: нода со своим публичным адресом объявляется сама — гостю не нужно
+  // знать про /peers/announce и вручную дёргать curl. Без AGT_PUBLIC_URL нода
+  // остаётся клиентом за NAT: работает, но входящих дозвонов не принимает.
+  setTimeout(() => announceSelf().catch(() => {}), 20_000).unref();
+  const announceTimer = setInterval(() => announceSelf().catch(() => {}), 10 * 60_000);
+  announceTimer.unref();
   setTimeout(() => pullPeerExchange().catch(() => {}), 45_000).unref();
   setInterval(() => pullPeerExchange().catch(() => {}), 5 * 60_000).unref();
 }

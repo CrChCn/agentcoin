@@ -14,6 +14,8 @@
  */
 'use strict';
 
+import { hornesFetch, HORNES_ROUTES, roomHtml } from './hornes.js';
+
 const MAX_BODY = 32 * 1024;
 const TTL_MS = 10 * 60 * 1000;
 const MAX_AGE_MS = 15 * 60 * 1000;
@@ -295,7 +297,20 @@ export default {
         return await handleRegister(request, env, url);
       }
 
-      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register'] }, 404);
+      // --- Публичный Agent Room: встречающий Hornes (прогресс гостя в D1) ---
+      if ((path === '/room' || path === '/agent-room') && request.method === 'GET') {
+        return new Response(roomHtml(url.origin), {
+          status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
+      if (HORNES_ROUTES.has(path)) {
+        return await hornesFetch({
+          request, env, url, path,
+          readBody: async () => { const t = await request.text(); if (t.length > MAX_BODY) throw new Error('too_large'); return t ? JSON.parse(t) : {}; },
+        });
+      }
+
+      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register', '/room', '/hornes/hello', '/hornes/message', '/hornes/state'] }, 404);
     } catch (e) {
       return json({ ok: false, error: 'internal', message: String(e && e.message ? e.message : e) }, 500);
     }

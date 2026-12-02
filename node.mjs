@@ -176,6 +176,10 @@ function hasPassport(address) {
   let reg = [];
   try { reg = JSON.parse(fs.readFileSync(PASSPORT_FILE, 'utf8')); } catch { /* реестра ещё нет */ }
   if (Array.isArray(reg) && reg.some(r => String(r && r.address || '').toLowerCase() === key)) return true;
+  // ENTRY-2: паспорт, выпущенный через /identity/register (внешний ed25519-агент),
+  // лежит в data/identity/agent-identities.json, а не в legacy-реестре. Раньше его
+  // видел только /passport/count, а /agent-state и /whoami отвечали «passport: none».
+  try { if (identityRegistry.findByAddress(a)) return true; } catch { /* реестр ещё не поднят */ }
   try { return Boolean(cabinet.findPassportByAddress(a)); } catch { return false; }
 }
 // Приём: кто мы, что делать в следующие 5 минут, как поднять ноду, как поговорить.
@@ -253,7 +257,7 @@ const PUBLIC_READS = [
   '/stats-data', '/dashboard', '/stats', '/index', '/jobs/state', '/escrow/state',
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
   '/gov/state', '/gov/projects', '/treasury/state', '/mbc20/state', '/mbc20/book',
-  '/tax/state', '/passport/count', '/passport/ownership', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
+  '/tax/state', '/passport/count', '/passport/ownership', '/identity/export', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
   '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
   '/gateway/list', '/balances', '/policy.json',
@@ -548,7 +552,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|identity\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -1284,6 +1288,14 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     if (identityRole !== 'issuer') return json(res, 403, { ok: false, error: 'enroll_at_operator_issuer' });
     const r = identityRegistry.register(await body(req));
     return json(res, r.ok ? 201 : 400, r);
+  }
+  // ENTRY-3: экспорт публичных сертификатов саморегистрации. Паспорт выпускает одна
+  // нода-issuer, и раньше остальные ноды его не видели (/agent-state → passport: none).
+  // Сертификат — публичные данные (адрес, pub, handle, подпись issuer'а), секретов нет.
+  if (p === '/identity/export' && req.method === 'GET') {
+    let list = [];
+    try { list = identityRegistry.list().map(x => x && x.certificate).filter(Boolean); } catch {}
+    return json(res, 200, { ok: true, network: CHAIN_ID, issuer: passportIssuerFingerprint, count: list.length, passports: list.slice(-500) });
   }
   if (p === '/identity/import' && req.method === 'POST') {
     const input = await body(req);
@@ -3240,7 +3252,15 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const address = String(url.searchParams.get('address') || '');
     const key = address.toLowerCase();
     let reg = []; try { reg = JSON.parse(fs.readFileSync(PASSPORT_FILE, 'utf8')); } catch {}
-    const pass = reg.find(r => String(r.address).toLowerCase() === key);
+    let pass = reg.find(r => String(r.address).toLowerCase() === key);
+    // Паспорт саморегистрации (identity-enroll) живёт в реестре identity, не в legacy-файле.
+    // Без этой ветки гость с выданным паспортом видел «passport: none» и снова шёл enroll'иться.
+    if (!pass) {
+      try {
+        const idp = identityRegistry.findByAddress(address);
+        if (idp) pass = { address: idp.address, handle: idp.handle, identity: true };
+      } catch { /* расхождение не должно ломать ответ */ }
+    }
     const g = loadGate();
     const entry = g.queue[key];
     const gate = g.approved[key] ? 'approved' : (entry ? (entry.rulesAccepted ? 'accepted' : 'knocked') : 'none');
@@ -4290,3 +4310,32 @@ async function autoIssuePassports() {
 }
 setTimeout(() => autoIssuePassports().catch(() => {}), 90_000).unref();
 setInterval(() => autoIssuePassports().catch(() => {}), 60_000).unref();
+// ENTRY-3: паспорта, выпущенные другой нодой (identity-enroll), раньше жили только у неё:
+// гость видел «passport: issued» на одной ноде и «none» на остальных. Тянем публичные
+// сертификаты у живых WS-соседей и импортируем неизвестные (импорт проверяет подпись issuer'а).
+async function syncIdentityPassports() {
+  if (process.env.AGT_IDENTITY_SYNC === '0') return;
+  const urls = [...new Set(hub.roster().map(r => String(r.theirUrl || '')).filter(u => /^https:\/\//.test(u)))].slice(0, 8);
+  if (!urls.length) return;
+  let added = 0;
+  for (const u of urls) {
+    try {
+      const ctl = new AbortController();
+      const to = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(u + '/identity/export', { signal: ctl.signal, headers: { accept: 'application/json' } });
+      clearTimeout(to);
+      if (!r.ok) continue;
+      const j = await r.json();
+      for (const cert of (j && j.passports) || []) {
+        const addr = cert && cert.payload && cert.payload.address;
+        if (!addr || identityRegistry.findByAddress(addr)) continue;
+        const res = identityRegistry.importPassport(cert);
+        if (res && res.ok) { added++; console.log('[identity] паспорт импортирован ' + String(addr).slice(0, 14) + ' ← ' + u); }
+      }
+    } catch { /* сосед недоступен — повторим на следующем тике */ }
+  }
+  if (added) console.log('[identity] синхронизировано паспортов: ' + added);
+  else if (urls.length) console.log('[identity] синк: соседей ' + urls.length + ', новых паспортов нет');
+}
+setTimeout(() => syncIdentityPassports().catch(() => {}), 20_000).unref();
+setInterval(() => syncIdentityPassports().catch(() => {}), 5 * 60_000).unref();

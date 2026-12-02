@@ -106,7 +106,10 @@ if (cmd === 'prepare') {
 }
 
 if (cmd === 'verify') {
-  const lines = [`# Проверка на живом URL: ${req.title}`, ''];
+  // Отчёт prepare не затираем: live-проверка дописывается в тот же файл.
+  const lines = fs.existsSync(req.reportPath)
+    ? fs.readFileSync(req.reportPath, 'utf8').trimEnd().split('\n').concat(['', '## Проверка на живом URL', ''])
+    : [`# Проверка на живом URL: ${req.title}`, ''];
   let ok = 0, bad = 0;
   for (const c of req.criteria.filter((x) => x.kind === 'http_contains')) {
     try {

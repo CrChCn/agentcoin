@@ -287,6 +287,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     const reply = 'Я Hornes, встречаю в Agent Room. Ваш этап: ' + LABEL[stage] + '. Начните с паспорта, ноды или задания. Прогресс сохранён за гостевым ключом и продолжается после обновления страницы.';
     (g.messages = g.messages || []).push({ role: 'hornes', text: reply, at: Date.now() });
     await saveGuest(env, g);
+    if (Math.random() < 0.1) await sweep(env).catch(() => {});
     return json({ ok: true, guest: token, stage, reply, choices: CHOICES, progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null) });
   }
 

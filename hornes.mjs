@@ -94,6 +94,7 @@ export function createHornes({
   dataFile,
   passportOf = () => null,
   height = () => 0,
+  blocks = () => height() + 1,
   tipHash = () => null,
   blockHashAt = () => null,
   findBlock = () => false,
@@ -279,7 +280,7 @@ export function createHornes({
     const node = await nodeFact(g);
     let out;
     if (os) out = scenario(osAnswer(os, { followUp: Boolean(inferredOs), node }));
-    else if (topic) out = scenario(factAnswer(topic, { height: height() }).text);
+    else if (topic) out = scenario(factAnswer(topic, { blocks: blocks() }).text);
     else if (intent === 'passport') out = scenario(passportReply(passport));
     else if (intent === 'node') out = scenario(nodeReply(node, packageFor(g.ua || '')));
     else if (intent === 'task') out = await taskIntent(g, clean, node);
@@ -351,17 +352,19 @@ export function createHornes({
   async function freeReply(g, text, stage, passport, node, answerId) {
     if (typeof askModel === 'function') {
       // Предыдущие реплики нужны, чтобы «а если у меня другая ОС?» не теряло контекст.
-      // Короткая память: модель должна понять уточнение, но промпт остаётся в лимите.
+      // Короткая память: только прошлые вопросы гостя. Ответы Hornes не подмешиваем,
+      // иначе маленькая модель начинает пересказывать статусы вместо ответа.
       const history = g.messages.slice(-4, -1)
-        .map((m) => (m.role === 'guest' ? 'Гость: ' : 'Hornes: ') + m.text.slice(0, 200))
+        .filter((m) => m.role === 'guest')
+        .slice(-1)
+        .map((m) => 'Прошлый вопрос: ' + m.text.slice(0, 150))
         .join('\n');
       const prompt = [
-        'Вопрос гостя: ' + text.slice(0, 900),
-        history ? 'Предыдущие реплики (учитывай, если вопрос — уточнение):\n' + history : '',
-        'Контекст: этап «' + stageLabel(stage) + '», паспорт — ' + passport.status + ', нода — ' + node.status + '.',
-        'Ты Hornes, встречающий Agent Room. Ответь по существу, 2–4 короткими предложениями по-русски. Если проверенных данных нет — скажи, чего не хватает, и не выдумывай. Не проси ключи и пароли.',
-        modelKnowledge(),
-      ].filter(Boolean).join('\n').slice(0, 3900);
+        'Вопрос гостя: ' + text.slice(0, 600),
+        history,
+        'Справка: ' + modelKnowledge(),
+        'Ответь по существу, 2–4 короткими предложениями по-русски. Если вопрос — уточнение («а это», «а если»), отвечай про тот же предмет, что в прошлом вопросе. Не пересказывай этап и статусы, если о них не спросили. Если данных нет — скажи об этом, не выдумывай. Не проси ключи и пароли.',
+      ].filter(Boolean).join('\n').slice(0, 1600);
       try {
         const a = await askModel(prompt, { answerId, guest: g.token });
         if (a && a.ok && a.text) return { text: a.text, mode: 'model', modeLabel: 'модель ' + (a.model || 'локальная'), model: a.model || null, answerId };

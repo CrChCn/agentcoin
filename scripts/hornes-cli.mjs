@@ -49,7 +49,7 @@ async function call(method, route, body) {
     headers: body ? { 'content-type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(90000),
   });
   const text = await res.text();
   let data;

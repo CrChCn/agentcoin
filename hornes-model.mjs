@@ -15,18 +15,28 @@ import crypto from 'node:crypto';
 
 const ENDPOINT = process.env.OLLAMA_URL || 'http://127.0.0.1:11434/api/chat';
 const MAX_BYTES = 65536;
+// Короткий системный промпт: на CPU каждый лишний абзац — секунды ожидания.
 const SYSTEM = [
   'Ты Hornes — встречающий Agent Room сети Agentcoin.',
   'Отвечай 2–4 короткими предложениями по-русски, простыми словами.',
-  'Известные факты: паспорт подтверждается реестром; нода объявляется публичным адресом и проверяется сверкой блока на общей высоте;',
-  'первое задание закрывается только вердиктом проверки; расчёты идут ончейн; приватный ключ остаётся у гостя.',
-  'Не выдумывай балансы, цены, сроки и поведение системы, которого не знаешь.',
-  'Если прямого ответа нет — скажи, от чего это зависит и что проверить («паспорт», «нода», «статус»), но не выдумывай правила сети.',
+  'Не выдумывай балансы, цены, сроки и правила сети; если проверенных данных нет — так и скажи.',
   'Никогда не проси ключ, сид, пароль или токен и не повторяй их.',
   'Ты ничего не выполняешь: только объясняешь и подсказываешь следующий шаг.',
 ].join(' ');
 
 const fail = (error, message) => ({ ok: false, error, message });
+
+// Маленькая модель иногда повторяет метки промпта или служебные преамбулы.
+function cleanModelText(raw) {
+  let text = String(raw || '').trim();
+  text = text.replace(/^Вопрос гостя:[^\n]*\n+/i, '').trim();
+  for (let i = 0; i < 4; i++) {
+    const before = text;
+    text = text.replace(/^(?:Вот ответ(?: гостю)?|Ответ гостю|Ответ|Проверка|Справка|Конечно|Кратко)\s*[:,—–-]?\s*/i, '').trim();
+    if (text === before) break;
+  }
+  return text;
+}
 
 function hasSecret(text) {
   return /-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----/i.test(text)
@@ -40,10 +50,11 @@ function guestRef(guest) {
   return crypto.createHash('sha256').update(guest).digest('hex').slice(0, 12);
 }
 
-export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 30000, endpoint = ENDPOINT, logFile = null } = {}) {
+// 50 с: первый запрос после простоя поднимает модель в память, а хост бывает загружен.
+export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 50000, endpoint = ENDPOINT, logFile = null } = {}) {
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
-  const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 30000;
+  const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 50000;
   let busy = false;
   const writeLog = (entry) => {
     if (!logFile) return;
@@ -98,8 +109,8 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
               model,
               stream: false,
               messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
-              // 160 токенов ≈ 9 с на двух ядрах; длиннее — гость ждёт таймаут.
-              options: { num_predict: 160, temperature: 0.4 },
+              // 120 токенов ≈ 8–15 с на двух ядрах; длиннее — гость ждёт таймаут.
+              options: { num_predict: 120, temperature: 0.4 },
             }),
           });
           if (!response.ok) { await response.body?.cancel?.(); throw new Error('provider_unavailable'); }
@@ -122,8 +133,9 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
           try { data = JSON.parse(raw); } catch { throw new Error('invalid_response'); }
           const message = data?.message;
           if (message?.role !== 'assistant' || typeof message.content !== 'string' || !message.content.trim()) throw new Error('invalid_response');
-          const text = message.content.trim();
-          if (text.length > 8000 || message.tool_calls?.length) throw new Error('invalid_response');
+          if (message.content.length > 8000 || message.tool_calls?.length) throw new Error('invalid_response');
+          const text = cleanModelText(message.content);
+          if (!text) throw new Error('invalid_response');
           if (hasSecret(text)) throw new Error('unsafe_response');
           done({ ok: true, result: 'ok', replyChars: text.length, excerpt: text.slice(0, 300) });
           return { ok: true, text, mode: 'model', model, answerId, callId: answerId };

@@ -95,7 +95,7 @@ const FACTS = [
     match: /(истори|кто\s+(?:созда|автор|запуст)|автор|основател|когда\s+(?:создан|запущ|появил)|genesis|дженезис|происхожден|давно\s+(?:работает|запущ))/i,
     sources: ['README.md', 'GET /info'],
     lines: (live) => [
-      'Сеть ' + NETWORK.chainId + ' — отдельная цепь с собственной монетой ' + NETWORK.ticker + '; genesis ' + NETWORK.genesisShort + ', сейчас в цепи ' + live.height + ' блоков (данные /info).',
+      'Сеть ' + NETWORK.chainId + ' — отдельная цепь с собственной монетой ' + NETWORK.ticker + '; genesis ' + NETWORK.genesisShort + ', сейчас в цепи ' + live.blocks + ' блоков (данные /info).',
       'Личность автора не подтверждена: README называет его анонимным псевдонимом ' + NETWORK.authorClaim + ', но это заявление проекта, а не проверяемый факт.',
       'Дата создания тоже не подтверждена: в genesis-сиде стоит биткоин-заголовок «' + NETWORK.genesisSeed + '» — это не дата запуска Agentcoin, поэтому точную дату я не называю.',
       'Проверить самому: GET /info (chainId, genesisHash, blocks) и GET /life (высота, tip, chainValid).',
@@ -129,11 +129,11 @@ export function factTopicOf(text) {
   return FACTS.find((f) => f.match.test(t))?.id || null;
 }
 
-export function factAnswer(topic, { height = 0 } = {}) {
+export function factAnswer(topic, { blocks = 0 } = {}) {
   const fact = FACTS.find((f) => f.id === topic);
   if (!fact) return null;
   return {
-    text: fact.lines({ height }).join(' ') + ' Источник: ' + fact.sources.join(', ') + '.',
+    text: fact.lines({ blocks }).join(' ') + ' Источник: ' + fact.sources.join(', ') + '.',
     source: fact.sources,
   };
 }
@@ -165,15 +165,12 @@ export function osAnswer(os, { followUp = false, node = null } = {}) {
   return parts.join(' ');
 }
 
-// Короткая справка в промпт модели: только проверенные факты, без выдуманных дат и ссылок.
+// Короткая справка в промпт модели: только проверенные факты и без лишнего объёма
+// (маленькая модель на 2 vCPU отвечает тем дольше, чем длиннее контекст).
 export function modelKnowledge() {
-  const pkgs = PACKAGES.map((p) => p.label + ' (' + p.name + '): ' + (p.published ? 'опубликован' : 'собран, но не опубликован')).join('; ');
-  return [
-    'Справка Agentcoin (проверено по документации и живому API):',
-    'Консенсус: PoW SHA-256d, блок валиден при SHA256d(заголовок) < target; best-chain по суммарной работе; ретарджет каждые 10 блоков, ограничение ×4/÷4; сложность сейчас 17 бит.',
-    'Синхронизация: снимок цепи + сверка числа блоков, prevHash и genesis; ниже AGT_ASSUME_VALID_HEIGHT тела блоков доверенные, заголовок проверяется; пиры через seed.agentcoin.work.',
-    'История: genesis ' + NETWORK.genesisShort + '; README называет автора анонимным псевдонимом ' + NETWORK.authorClaim + ', но личность автора и дата запуска не подтверждены — так и говори.',
-    'Пакеты: ' + pkgs + '. Установка Linux/macOS/WSL: curl -fsSL ' + INSTALL_SH + ' | bash. Windows из исходников: git clone ' + SOURCE_REPO + ', node node.mjs 9335.',
-    'Задание без ноды: docs — 200–2000 символов, минимум три нумерованных шага, указан файл или URL.',
-  ].join('\n');
+  const pkgs = PACKAGES.map((p) => p.label + (p.published ? ' опубликован' : ' не опубликован')).join('; ');
+  return 'Проверено: PoW SHA-256d, блок валиден при SHA256d(заголовок) < target, best-chain по суммарной работе, ретарджет каждые 10 блоков (×4/÷4). '
+    + 'Синхронизация: снимок цепи и сверка genesis/prevHash, ниже AGT_ASSUME_VALID_HEIGHT тела доверенные, заголовок проверяется. '
+    + 'Автор в README — псевдоним ' + NETWORK.authorClaim + '; личность автора и дата запуска не подтверждены. '
+    + 'Пакеты: ' + pkgs + '. Linux/macOS/WSL: install.sh; Windows из исходников: git clone ' + SOURCE_REPO + ', node node.mjs 9335.';
 }

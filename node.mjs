@@ -662,15 +662,18 @@ function getHornes() {
       } catch { /* identity-реестр не поднят */ }
       return null;
     };
-    const blockOf = (h) => { try { const b = bc.chain.chain?.[h]; return b ? (b.hash || b.header?.hash || null) : null; } catch { return null; } };
+    const blockOf = (h) => { try { const b = bc.chain?.[h]; return b ? (b.hash || b.header?.hash || null) : null; } catch { return null; } };
     hornesInstance = createHornes({
       dataFile: path.join(DATA_DIR, 'hornes-guests.json'),
       passportOf,
-      height: () => { try { const t = bc.chain.tip(); return t ? Number(t.height ?? t.header?.height ?? 0) : 0; } catch { return 0; } },
-      tipHash: () => { try { const t = bc.chain.tip(); return t ? (t.hash || t.header?.hash || null) : null; } catch { return null; } },
+      // bc — сам Blockchain, а bc.chain — массив блоков (раньше здесь было bc.chain.tip(),
+      // поэтому высота всегда была 0 и сверка блока не работала).
+      height: () => { try { const t = bc.tip(); if (!t) return 0; const n = Number(t.height); return Number.isFinite(n) ? n : bc.blockCount() - 1; } catch { return 0; } },
+      blocks: () => { try { return bc.blockCount(); } catch { return 0; } },
+      tipHash: () => { try { const t = bc.tip(); return t ? (t.hash || t.header?.hash || null) : null; } catch { return null; } },
       blockHashAt: blockOf,
-      findBlock: (hash) => { try { return (bc.chain.chain || []).slice(-20000).some((b) => (b.hash || b.header?.hash) === hash); } catch { return false; } },
-      genesisHash: bc.chain.chain?.[0]?.hash || undefined,
+      findBlock: (hash) => { try { return (bc.chain || []).slice(-20000).some((b) => (b.hash || b.header?.hash) === hash); } catch { return false; } },
+      genesisHash: bc.chain?.[0]?.hash || undefined,
       dial: (ep) => endpointDial(ep),
       askModel: (prompt, meta) => hornesModel.ask(prompt, meta),
     });

@@ -29,6 +29,16 @@ test('hornes-model: секреты и пустой вопрос не уходя�
   assert.equal(called, 0);
 });
 
+test('hornes-model: служебные метки промпта не попадают в ответ', async () => {
+  const model = createHornesModel({ model: 'qwen2.5:1.5b', fetchFn: async () => okBody('Вопрос гостя: зачем монеты?\n\nОтвет: Чтобы платить за работу.') });
+  const out = await model.ask('зачем монеты?');
+  assert.equal(out.ok, true);
+  assert.equal(out.text, 'Чтобы платить за работу.');
+  const model2 = createHornesModel({ model: 'qwen2.5:1.5b', fetchFn: async () => okBody('Вот ответ гостю:\n\nПроверка: Всё в порядке.') });
+  const out2 = await model2.ask('всё хорошо?');
+  assert.equal(out2.text, 'Всё в порядке.');
+});
+
 test('hornes-model: журнал связывает answerId с моделью и результатом', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hornes-model-'));
   const logFile = path.join(dir, 'calls.jsonl');

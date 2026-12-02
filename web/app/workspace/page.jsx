@@ -50,7 +50,7 @@ export default function Workspace() {
             <span className="text-sm font-normal text-[#8b93a1]"> {t('workspace.paid')}</span>
           </div>
           <div className="mt-1 font-mono text-xs text-[#8b93a1]">
-            total {js.total ?? '—'} · refunded {js.refunded ?? '—'} · fees {js.feesAGT ?? '—'} AGT
+            total {js.total ?? '—'} · refunded {js.refunded ?? '—'} · fees (не выплаты) {js.feesAGT ?? '—'} AGT
           </div>
         </Card>
         <Card title={t('workspace.passports')}>
@@ -70,7 +70,7 @@ export default function Workspace() {
         <Card title={t('workspace.next')}>
           <ul className="space-y-1 text-sm">
             <li><a href="/cabinet">{t('workspace.cabinet')}</a></li>
-            <li><a href="/jobs">{t('workspace.jobBoard')}</a></li>
+            <li><a href="/jobs">{t('workspace.jobBoard')} · все задания →</a></li>
             <li><a href="/agent-room">Agent Room</a></li>
             <li><a href="/docs">{t('workspace.docs')}</a></li>
           </ul>

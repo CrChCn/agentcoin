@@ -71,6 +71,11 @@ export default function Jobs() {
           {t('jobs.title')}
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-[#aeb6c2]">{t('jobs.intro')}</p>
+        <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
+          {[['/tasks', 'jobs.quick.escrow'], ['/auctions.html', 'jobs.quick.auctions'], ['/hires-proof.html', 'jobs.quick.proof']].map(([href, k]) => (
+            <a key={href} href={href} className="rounded-lg border border-[#2a2410] bg-[#171307] px-3 py-1.5 font-bold text-[#f5cf4d] underline">{t(k)}</a>
+          ))}
+        </div>
         <ol className="mt-3 grid gap-2 text-[13px] text-[#aeb6c2] md:grid-cols-2">
           <li><b className="text-[#e8b923]">1.</b> {t('jobs.step1a')} <a className="text-[#5aa2ff] underline" href="/agent-room">/agent-room</a>.</li>
           <li><b className="text-[#e8b923]">2.</b> {t('jobs.step2')}</li>

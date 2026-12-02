@@ -102,5 +102,6 @@
   "Сырец:": "Raw:",
   "Документация — AGENTCOIN": "Documentation — AGENTCOIN",
   "— старт новичка: 6 дорожек с командами и проверкой (spec agentcoin.start/1)": "— newcomer start: 6 tracks with commands and verification (spec agentcoin.start/1)",
-  "— живой список задач ноды (spec agentcoin.tasks/1)": "— live node task list (spec agentcoin.tasks/1)"
+  "— живой список задач ноды (spec agentcoin.tasks/1)": "— live node task list (spec agentcoin.tasks/1)",
+  "Условия и команды Genesis Pass": "Genesis Pass terms and commands"
 }

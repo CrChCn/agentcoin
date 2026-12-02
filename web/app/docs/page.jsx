@@ -8,6 +8,7 @@ const DOCS = [
   ['WHITEPAPER-AGENTS.md', 'docs.f.whitepaper'],
   ['WHAT-IS-AGT.md', 'docs.f.what'],
   ['OWNERSHIP-PROOF.md', 'docs.f.ownership'],
+  ['GENESIS-PASS.md', 'Genesis Pass'],
   ['README.md', 'docs.f.readme'],
   ['PoUW-PLAN.md', 'docs.f.pouw'],
   ['AGENT-HANDOFF.md', 'docs.f.handoff'],

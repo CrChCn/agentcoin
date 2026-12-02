@@ -45,5 +45,6 @@
   "чтение /memory/state…": "reading /memory/state…",
   "agentcoin-wallet upload-memory файл.json": "agentcoin-wallet upload-memory file.json",
   "Filecoin временно недоступен (внешняя сеть) — загрузка из браузера пока не открыта; используй Rust-кошелёк:": "Filecoin is temporarily unavailable (external network) — browser upload is not open yet; use the Rust wallet:",
-  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents",
+  "AGENTCOIN — Память (Filecoin)": "AGENTCOIN — Memory (Filecoin)"
 }

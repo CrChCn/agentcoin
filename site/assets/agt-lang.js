@@ -5,8 +5,8 @@
 (function () {
   var LS = 'agt:lang';
   var MIRROR = 'agt-lang';
-  var V = '20'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
-  var SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|OPTION|SVG|PATH|CANVAS)$/;
+  var V = '28'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
+  var SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|SVG|PATH|CANVAS)$/;
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   var CYR = /[\u0400-\u04FF]/;
   var SEP = /(\s*[·⟡]\s*)/;
@@ -240,10 +240,23 @@
     [' · последняя успешная проверка API ', ' · last successful API check '],
     ['Сеть: ', 'Network: '],
     [' · издатель паспортов', ' · passport issuer'],
+    ['издатель паспортов', 'passport issuer'],
+    ['Выпуск сайта: ', 'Site build: '],
+    ['Назначение входа: ', 'Sign-in audience: '],
+    ['Ключ издателя: ', 'Issuer key: '],
     ['Ключ издателя: ', 'Issuer key: '],
     [' Назначение входа: ', ' Sign-in audience: '],
     [' Выпуск сайта: ', ' Site build: '],
     [' этого сайта (реестр ноды H1)', ' of this site (node H1 registry)'],
+    ['Облако: ', 'Cloud: '],
+    ['· фонд ', '· fund '],
+    ['· строк реестра ', '· registry rows '],
+    ['· эпох закрыто ', '· epochs closed '],
+    ['· сжатие ', '· compression '],
+    [' · фонд ', ' · fund '],
+    [' · строк реестра ', ' · registry rows '],
+    [' · эпох закрыто ', ' · epochs closed '],
+    [' · сжатие ', ' · compression '],
     [' · источник: блок — ', ' · source block — '],
     [' · источник: /cloud/stats (нода-эмитент). ', ' · source: /cloud/stats (issuer node). '],
     [' · совпадение с текущей цепью не проверено', ' · not checked against the current chain'],
@@ -394,6 +407,9 @@
     var key = raw.replace(/\s+/g, ' ').trim();
     if (!key) return;
     var out = tr(key);
+    // Строка без разделителя «·» не разбирается в tr(), но частичный словарь
+    // (например «Выпуск сайта: …») должен применяться и к ней.
+    if (out == null) out = byPhrases(key);
     if (out == null || out === key) return;
     if (!orig.has(n)) orig.set(n, raw);
     var lead = (raw.match(/^\s*/) || [''])[0];
@@ -466,13 +482,16 @@
         }
       }
     }
-    if (nodes.length) schedule(nodes);
+    if (nodes.length) { schedule(nodes); flush(); }
   }
 
   function startObserver() {
-    if (observer || state.delegated) return;
+    if (state.delegated) return;
+    if (observer) { try { observer.disconnect(); } catch (e) {} }
+    var root = document.documentElement || document.body;
+    if (!root) return;
     observer = new MutationObserver(onMutations);
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    observer.observe(root, { subtree: true, childList: true, characterData: true });
   }
 
   function stopObserver() {
@@ -584,9 +603,9 @@
     if (l === 'en') {
       return loadDict().then(function () {
         hookNative();
-        translateTree(document.body);
-        translateMeta();
         startObserver();
+        translateTree(document.body);
+        try { translateMeta(); } catch (e) {}
         // страница рисует данные асинхронно — ещё контрольные проходы
         [300, 1200, 3000].forEach(function (ms) { setTimeout(function () { translateTree(document.body); translateMeta(); hookNative(); }, ms); });
         return l;
@@ -626,11 +645,11 @@
         }, ms);
       });
       loadDict().then(function () {
+        startObserver();
         translateTree(document.body);
-        translateMeta();
+        try { translateMeta(); } catch (e) {}
         ensureSwitch();
         hookNative();
-        startObserver();
         [600, 2500].forEach(function (ms) { setTimeout(function () { translateTree(document.body); translateMeta(); }, ms); });
       });
     } else {
@@ -638,13 +657,22 @@
     }
   }
 
+  // Страховка к MutationObserver: часть страниц перерисовывает блоки мимо
+  // наблюдаемых узлов (innerHTML фрагментов, опции select). Дешёвый проход
+  // раз в 1.2 с добирает такие строки и не зависит от порядка инициализации.
+  setInterval(function () {
+    if (state.lang !== 'en' || state.delegated) return;
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    try { translateTree(document.body); } catch (e) {}
+  }, 500);
+
   var API = {
     get lang() { return state.lang; },
     setLang: setLang,
     t: function (k) { return DICT[k] || k; },
     reload: function () { state.dict = null; return setLang(state.lang); }
   };
-  API.debug = function () { return { page: state.page, dict: DICT ? Object.keys(DICT).length : null, rules: RULES.length, lang: state.lang, delegated: state.delegated, pending: queue.length }; };
+  API.debug = function () { return { page: state.page, dict: DICT ? Object.keys(DICT).length : null, rules: RULES.length, lang: state.lang, delegated: state.delegated, pending: queue.length, obs: !!observer, w: writing, q: queue.length }; };
   window.AgtLang = API;
   if (!window.AGT || !window.AGT.setLang) window.AGT = API;
 

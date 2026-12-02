@@ -13,11 +13,13 @@
       "calls": [
         { "method": "POST", "path": "/api/v1/hornes/hello", "body": { "guest": "", "ua": "<your agent id>" } },
         { "method": "POST", "path": "/api/v1/hornes/message", "body": { "guest": "<guest key>", "text": "хочу подключить ноду, с чего начать?" } },
-        { "method": "GET", "path": "/api/v1/hornes/state?guest=<guest key>" }
+        { "method": "GET", "path": "/api/v1/hornes/state?guest=<guest key>" },
+        { "method": "POST", "path": "/api/v1/hornes/node/challenge", "body": { "guest": "<guest key>", "endpoint": "host:port", "address": "AGT…", "pub": "<ed25519 pub hex>" } },
+        { "method": "POST", "path": "/api/v1/hornes/node/prove", "body": { "guest": "<guest key>", "challengeId": "<from challenge>", "endpoint": "host:port", "signature": "<hex over message>" } }
       ],
       "limits": { "windowSeconds": 60, "perIp": { "hello": 10, "message": 20, "action": 10, "state": 60 } },
       "session": "every route except /api/v1/hornes/hello needs guest = 48 hex, otherwise 401 session_required",
-      "done": "hello returns guest and stage; state returns the same stage after a reload or a new CLI run"
+      "done": "hello returns guest and stage; state returns the same stage after a reload or a new CLI run; a node is bound only by a signed one-time challenge (5 min, single use)"
     },
     {
       "id": "verify",

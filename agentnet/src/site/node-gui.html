@@ -34,6 +34,11 @@
   <button data-act="rollback">Откатить обновление</button>
   <div id="msg"></div>
 </div>
+<div class="panel"><h2>Помощник кабинета · локальная ИИ-модель</h2>
+  <input id="ask" maxlength="2000" placeholder="Вопрос локальной ИИ-модели (без ключей, мнемоники и паролей)" style="width:100%;padding:8px;border-radius:7px;border:1px solid var(--line);background:#0f1620;color:var(--txt);font:inherit">
+  <div style="margin-top:8px"><button id="askBtn">Спросить локальную ИИ-модель</button><span id="askState" class="dim"></span></div>
+  <div id="answer" class="mono" style="margin-top:10px;white-space:pre-wrap;max-height:320px;overflow:auto"></div>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -59,6 +64,7 @@ async function refresh() {
     ['обновление', `${esc(s.version)}`],
   ];
   $('status').innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
+  if (s.nodeId) nodeAddress = s.nodeId;
   return s;
 }
 async function act(a) {
@@ -68,6 +74,57 @@ async function act(a) {
   refresh();
 }
 for (const b of document.querySelectorAll('button[data-act]')) b.addEventListener('click', () => act(b.dataset.act));
+
+// Сессия кабинета выдаётся нодой вместе с этой страницей; вопросы без неё — 401.
+const SESSION = '__AGT_SESSION__';
+let nodeAddress = null;
+async function assistantAsk(prompt) {
+  const r = await fetch('/assistant/message', {
+    method: 'POST', cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ address: nodeAddress, token: SESSION, prompt }),
+  });
+  const payload = await r.json().catch(() => ({ error: 'bad_json' }));
+  if (!r.ok || payload.ok === false) {
+    const err = new Error(payload.error || ('HTTP ' + r.status));
+    err.status = r.status;
+    err.code = payload.error;
+    throw err;
+  }
+  return { answer: payload.text, status: r.status, model: payload.model };
+}
+window.AgentcoinAssistantAsk = assistantAsk;
+
+$('askBtn').addEventListener('click', async () => {
+  const prompt = $('ask').value.trim();
+  if (!prompt || prompt.length > 2000) {
+    $('answer').textContent = 'Вопрос должен содержать от 1 до 2000 символов.';
+    return;
+  }
+  $('askBtn').disabled = true;
+  $('answer').textContent = 'Ожидаю ответ модели… (локальная модель на CPU может думать до минуты)';
+  $('askState').textContent = '';
+  try {
+    const res = await window.AgentcoinAssistantAsk(prompt);
+    $('answer').textContent = res.answer;
+    $('askState').className = 'ok';
+    $('askState').textContent = ` HTTP ${res.status}${res.model ? ' · ' + res.model : ''}`;
+  } catch (e) {
+    const hint = e.code === 'assistant_unavailable'
+      ? ' Модель не настроена: нужны Ollama на 127.0.0.1:11434 и AGT_ASSISTANT_MODEL.'
+      : e.code === 'provider_unavailable' ? ' Ollama не ответила или такой модели нет на 127.0.0.1:11434.'
+      : e.code === 'assistant_busy' ? ' Помощник занят предыдущим вопросом.'
+      : e.code === 'assistant_rate_limit' ? ' Повторите через 10 секунд.'
+      : e.code === 'assistant_timeout' ? ' Модель не ответила за 20 секунд.'
+      : '';
+    $('answer').textContent = `Ответ не получен: ${e.code || e.message}.${hint}`;
+    $('askState').className = 'bad';
+    $('askState').textContent = ` HTTP ${e.status || '—'}`;
+  } finally {
+    $('askBtn').disabled = false;
+  }
+});
+
 refresh();
 setInterval(refresh, 3000);
 </script>

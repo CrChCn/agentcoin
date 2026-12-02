@@ -3,6 +3,7 @@
    штрафы/баны, NAT-статус, локальный управляющий API и GUI. */
 'use strict';
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import { PeerBook, normalizeEndpoint } from './peers.mjs';
 import { AnnounceRegistry, buildAnnouncement, verifyAnnouncement } from './registration.mjs';
 import { BootstrapLoop } from './bootstrap-client.mjs';
 import { startWsDialBridge } from './ws.mjs';
+import { createAssistantService, resolveAssistantModel } from './assistant-service.mjs';
 import { Discovery, parseSeed } from './discovery.mjs';
 import { openChain } from './chain.mjs';
 import { acquireGuard, GuardError } from './guard.mjs';
@@ -88,6 +90,20 @@ export class AgentcoinNode extends EventEmitter {
     });
     this.replay = new ReplayGuard();
     this.sessions = new Map(); // "nodeId:direction" → session
+    // Сессия кабинета: выдаётся только странице локального GUI при её отдаче.
+    // Нужна помощнику, чтобы вопрос принимался лишь от вошедшего кабинета, а не от
+    // любого локального процесса или чужой вкладки.
+    this.cabinet = {
+      token: randomHex(24),
+      issuedAt: Date.now(),
+      ttlMs: 12 * 3600000,
+      address: this.identity.nodeId,
+    };
+    this.assistant = createAssistantService({
+      model: resolveAssistantModel({ dataDir }),
+      ...(this.config.assistant?.timeoutMs ? { timeoutMs: this.config.assistant.timeoutMs } : {}),
+    });
+    this.assistantLastRequest = new Map();
     this.pending = new Set();
     this.announcements = new Map(); // nodeId → {payload, receivedAt, expiresAt, via}
     // Реестр сторонних нод, объявившихся подписанным POST /register.
@@ -967,6 +983,9 @@ export class AgentcoinNode extends EventEmitter {
         bodiesAdded: this.sync.bodiesAdded,
       },
       announcements: this.announcements.size,
+      // Возможность ноды: локальный помощник кабинета (POST /assistant/message).
+      // configured значит только «адаптер и имя модели заданы», не «модель ответила».
+      assistant: { ...this.assistant.status(), route: 'POST /assistant/message' },
       registry: this.registry.snapshot(),
       bootstrap: this._bootstrapLoop
         ? this._bootstrapLoop.snapshot()
@@ -1156,6 +1175,25 @@ export class AgentcoinNode extends EventEmitter {
     return { ...rest, nodeId: env.nodeId, announcement: env };
   }
 
+  // Запрос к помощнику принимаем только с loopback и только от своей страницы:
+  // чужой Origin (другая вкладка/сайт) отсекается, даже если узнал адрес порта.
+  _cabinetRequestOk(req) {
+    const addr = String(req.socket?.remoteAddress || '');
+    if (!/^(127\.|::1$|::ffff:127\.)/.test(addr)) return false;
+    const origin = req.headers?.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(origin))) return false;
+    return true;
+  }
+
+  _cabinetSessionOk(token) {
+    const expected = this.cabinet.token;
+    if (typeof token !== 'string' || token.length !== expected.length) return false;
+    if (Date.now() - this.cabinet.issuedAt > this.cabinet.ttlMs) return false;
+    const a = Buffer.from(token);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
   async _onApi(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
@@ -1262,9 +1300,40 @@ export class AgentcoinNode extends EventEmitter {
         return;
       }
       if (p === '/gui' || p === '/') {
-        const html = fs.readFileSync(path.join(__dirname, 'site', 'node-gui.html'), 'utf8');
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        // Токен кабинета отдаём только вместе со страницей GUI (same-origin, loopback).
+        const html = fs.readFileSync(path.join(__dirname, 'site', 'node-gui.html'), 'utf8')
+          .replace('__AGT_SESSION__', this.cabinet.token);
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-frame-options': 'DENY',
+        });
         return res.end(html);
+      }
+      // --- Помощник кабинета: локальная модель, только объяснения. ---
+      if (p === '/assistant/status' && req.method === 'GET') {
+        if (!this._cabinetRequestOk(req)) return json(403, { error: 'session_invalid_or_foreign' });
+        if (!this._cabinetSessionOk(req.headers['x-agentcoin-session'])) return json(401, { error: 'session_invalid_or_foreign' });
+        return json(200, { ok: true, assistant: this.assistant.status() });
+      }
+      if (p === '/assistant/message' && req.method === 'POST') {
+        const input = await readBody();
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return json(400, { error: 'assistant_input_invalid' });
+        if (Object.keys(input).some((k) => !['address', 'token', 'prompt'].includes(k))) return json(400, { error: 'assistant_input_invalid' });
+        if (!this._cabinetRequestOk(req)) return json(403, { error: 'session_invalid_or_foreign' });
+        if (input.address !== this.cabinet.address || !this._cabinetSessionOk(input.token)) {
+          return json(401, { error: 'session_invalid_or_foreign' });
+        }
+        const now = Date.now();
+        for (const [key, at] of this.assistantLastRequest) if (now - at > 60000) this.assistantLastRequest.delete(key);
+        if (this.assistantLastRequest.has(this.id) && now - this.assistantLastRequest.get(this.id) < 10000) {
+          return json(429, { error: 'assistant_rate_limit' });
+        }
+        if (this.assistantLastRequest.size >= 4096) return json(503, { error: 'assistant_capacity' });
+        this.assistantLastRequest.set(this.id, now);
+        // Токен и адрес остаются на ноде: в модель уходят только system prompt и вопрос.
+        const answer = await this.assistant.ask(input.prompt);
+        return json(answer.ok ? 200 : 503, answer);
       }
       return json(404, { error: 'not_found' });
     } catch (e) {

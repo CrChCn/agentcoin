@@ -459,12 +459,40 @@ export class WsHub {
     return n;
   }
 
-  roster() { return [...this.peers].map(p => ({ theirUrl: p.theirUrl, self: p.self })); }
+  // AGIP-53: в реестре не должно быть «полузакрытых» записей: сокет закрыт/уничтожен
+  // или пир молчит дольше WS_IDLE_MS — такой пир не пир. Раньше roster() и stats()
+  // считали всё, что лежит в this.peers, до следующего sweepSilent (до 10 с + окно 60 с).
+  _livePeers(now = Date.now()) {
+    const out = [];
+    for (const p of [...this.peers]) {
+      const dead = !p || p.closed || !p.socket || p.socket.destroyed || !p.socket.writable;
+      if (dead) { this.peers.delete(p); if (p && this.byTheir.get(p.theirUrl) === p) this.byTheir.delete(p.theirUrl); continue; }
+      if (isSilent(p, now)) continue; // молчащего не считаем, его добьёт sweepSilent
+      out.push(p);
+    }
+    return out;
+  }
+  roster() {
+    const now = Date.now();
+    return this._livePeers(now).map(p => ({
+      theirUrl: p.theirUrl,
+      // направление — только по факту: isClient = мы дозвонились (out), иначе входящий (in).
+      // Раньше считали по p.self, а там лежит наш собственный URL — всегда truthy,
+      // поэтому все пиры фальшиво становились «out» и счётчики не сходились с stats().
+      direction: p.isClient ? 'out' : 'in',
+      self: p.self || false,
+      lastSeenAgeMs: now - (p.lastSeen || 0),
+      // AGIP-53: полезность канала — отдельно от его живости. Пиру, который только
+      // пингует, нечего дать счётчику «активных»; присылающий блоки — active.
+      usefulAgeMs: p.lastUsefulAt ? now - p.lastUsefulAt : null,
+    }));
+  }
   stats() {
     // ETAP1/FR-P2P-05/07: peer_count/inbound/outbound + подсети /24 (eclipse-детектор)
+    const live = this._livePeers();
     let outbound = 0;
     const ips44 = [];
-    for (const p of this.peers) {
+    for (const p of live) {
       if (p.isClient) outbound++;
       const ra = p.ip || (p.socket && p.socket.remoteAddress ? p.socket.remoteAddress : null);
       if (ra) {
@@ -473,8 +501,8 @@ export class WsHub {
       }
     }
     const subnets = [...new Set(ips44)];
-    const withIp = [...this.peers].map(p => p.ip || p.socket?.remoteAddress).filter(Boolean).length;
-    return { peer_count: this.peers.size, inbound: this.peers.size - outbound, outbound, withIp,
+    const withIp = live.map(p => p.ip || p.socket?.remoteAddress).filter(Boolean).length;
+    return { peer_count: live.length, inbound: live.length - outbound, outbound, withIp,
       subnets, subnetsOk: subnets.length >= 2,
       note: 'subnetsOk=false, если все пиры в одной /24 — eclipse-предупреждение (одиночный хост)' };
   }
@@ -495,6 +523,7 @@ export class WsHub {
     try { msg = JSON.parse(txt); } catch { return; }
     if (process.env.AGT_WS_DEBUG) console.log(`[wsHub] in: ${String(txt).slice(0, 80)}`);
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'inv-block' || msg.type === 'inv-tx') peer.lastUsefulAt = Date.now();
     if (msg.type === 'ping') { peer.sendJson({ type: 'pong', ts: Date.now() }); return; }
     if (msg.type === 'pong') return;
     if (msg.type === 'inv-block' && handlers.onBlock) { handlers.onBlock(msg, peer); return; }

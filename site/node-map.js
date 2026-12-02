@@ -56,6 +56,8 @@
         var url = p && p.url ? String(p.url) : '';
         return {
           url: url, dir: (p && p.direction === 'out') ? 'out' : 'in',
+          httpOk: p ? p.httpOk : null,
+          state: (p && p.state) || null,
           label: url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
           a: old[url] ? old[url].a : (i / Math.max(1, list.length)) * Math.PI * 2
         };
@@ -130,7 +132,7 @@
     for (var pi = 0; pi < peers.length; pi++) {
       var ppr = peers[pi];
       var ppx = cx + Math.cos(ppr.a) * prx, ppy = cy + Math.sin(ppr.a) * pry;
-      var pc = ppr.dir === 'in' ? 'rgba(57,217,138,0.95)' : 'rgba(232,185,35,0.95)';
+      var pc = ppr.httpOk === false ? 'rgba(255,92,122,0.95)' : (ppr.dir === 'in' ? 'rgba(57,217,138,0.95)' : 'rgba(232,185,35,0.95)');
       ctx.fillStyle = pc;
       ctx.beginPath(); ctx.arc(ppx, ppy, 2.6, 0, Math.PI * 2); ctx.fill();
       if (ppr.label && peers.length <= 8) {
@@ -145,7 +147,8 @@
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(125,147,168,0.85)';
     ctx.font = '11px Consolas,monospace';
-    ctx.fillText('нод: ' + nodes.length + ' · пиров: ' + peers.length + ' (in ' + inN + ' / out ' + outN + ')', 12, 18);
+    var verN = 0; for (var vc = 0; vc < peers.length; vc++) if (peers[vc].httpOk !== false) verN++;
+    ctx.fillText('нод: ' + nodes.length + ' · каналов: ' + peers.length + ' · адреса отвечают: ' + verN, 12, 18);
     if (!nodes.length && !peers.length) {
       ctx.fillStyle = '#ff5c7a';
       ctx.fillText('данные ещё не пришли — карта ждёт /api/v1/network/nodes', 12, 36);

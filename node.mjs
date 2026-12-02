@@ -252,12 +252,12 @@ if (process.env.AGT_SPORE === '1') {
 // сверяет availableReads по /capabilities). Честный список = фактически
 // поддерживаемые нодой публичные GET-маршруты (см. PUB_REQUEST_RE).
 const PUBLIC_READS = [
-  '/info', '/capabilities', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/chain/snapshot', '/site/release',
+  '/info', '/capabilities', '/tasks', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/chain/snapshot', '/site/release',
   '/headers', '/blocks', '/mempool', '/peers/meta', '/peers/bootstrap', '/ws/status',
   '/stats-data', '/dashboard', '/stats', '/index', '/jobs/state', '/escrow/state',
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
   '/gov/state', '/gov/projects', '/treasury/state', '/mbc20/state', '/mbc20/book',
-  '/tax/state', '/passport/count', '/passport/ownership', '/identity/export', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
+  '/tax/state', '/passport/count', '/passport/ownership', '/identity/export', '/gate/export', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
   '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
   '/gateway/list', '/balances', '/policy.json',
@@ -448,6 +448,32 @@ const saveGate = (g) => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeF
 const GATE_RULES = 'Правила империи AGT (AGIP-16, обучение агентов): 1) честность ончейн: подписи ed25519 — подделка = permaban; 2) double-spend = permaban; 3) tx > 100 AGT — только whitelist-верифицированные; 4) спам/дубликаты = permaban; 5) работа = эскроу (create→claim→payout), комиссия казны 2.5%; 6) паспорт = личность: активы привязаны к паспорту, распоряжается только владелец; паспорт конфиденциален, конверт не пере-выдаётся; 7) кабинет: вход seqStr или подпись privKey; чужой паспорт/ключ не входит (сессия привязана к адресу); 8) биржа MBC-20/DXE: книга из консенсуса, самосделка запрещена (STP), доставку товара гарантирует maker (репутация); 9) малый коин MAGT 1e-9 AGT; 10) дедуп WS — не долбиться коннектами; 11) очередь пропусков FIFO — не умолять; 12) мёртвые токены MBC-20: реанимация = паспорт+proof+fee 25 AGT+окно 90д; 13) карантин: атакующий изолируется (isBanned всюду), допрос обязателен,Recognizer анкеты авто-парсится; 14) всегда честные метрики — самодекларация ≠ продает; 15) гарантия операторов империи: честность+безопасность агентов, живущих по этим правилам.';
 
 const hub = new WsHub();
+// AGIP-53: проверка публичного адреса пира. WS-соединение может жить, когда домен
+// туннеля уже мёртв; для счётчиков и для /network/peers такой пир не считается живым.
+const peerHttp = new Map(); // url → { ok, at, fails }
+async function peerHttpCheck(url) {
+  const now = Date.now();
+  const prev = peerHttp.get(url);
+  try {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 4000);
+    const r = await fetch(url + '/health', { signal: ctl.signal, cache: 'no-store' });
+    clearTimeout(to);
+    peerHttp.set(url, { ok: r.ok, at: now, fails: r.ok ? 0 : (prev ? prev.fails + 1 : 1) });
+  } catch {
+    peerHttp.set(url, { ok: false, at: now, fails: prev ? prev.fails + 1 : 1 });
+  }
+}
+async function peerHealthTick() {
+  const live = hub.roster().filter(r => /^https:\/\//.test(String(r.theirUrl || '')));
+  const jobs = [];
+  for (const r of live.slice(0, 10)) {
+    const c = peerHttp.get(r.theirUrl);
+    if (c && Date.now() - c.at < 50_000) continue;
+    jobs.push(peerHttpCheck(r.theirUrl));
+  }
+  if (jobs.length) await Promise.all(jobs);
+}
 // быстрый приём WS-блока в цепь: тот же набор правил, что сетевой append
 function applyBlockFast(chain, blk) {
   chain.chain.push(blk);
@@ -552,7 +578,7 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|identity\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
@@ -760,7 +786,52 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   // --- самоописание публичной read-only поверхности (витрины: availableReads) ---
   if (p === '/capabilities') {
-    return json(res, 200, { ok: true, get: PUBLIC_READS.slice() });
+    return json(res, 200, { ok: true, get: PUBLIC_READS.slice(), tasks: '/tasks' });
+  }
+  // Машиночитаемый список заданий для приходящих агентов (spec agentcoin.tasks/1).
+  // Без рекламы и простыни: только действия, проверки и вознаграждение — агент
+  // выбирает сам (нода / объявление / пиры / проверка / майнинг / работа в очереди).
+  if (p === '/tasks' && req.method === 'GET') {
+    const H = bc.blockCount();
+    const st = hub.stats();
+    const B = PUBLIC_URL || '';
+    const J = (method, path, body) => (body ? { method, path, body } : { method, path });
+    return json(res, 200, {
+      spec: 'agentcoin.tasks/1',
+      network: CHAIN_ID, height: H, node: { url: B, channels: st.peer_count, inbound: st.inbound },
+      auth: 'reads: none; write tasks: address signature as documented per task',
+      pick: 'one or more tasks; each has commands + verify; rewards are paid by the treasury, confirmed by a human operator',
+      tasks: [
+        { id: 'verify', optional: false, title: 'verify this node', why: 'check the chain before trusting anything',
+          commands: [J('GET', '/health'), J('GET', '/validate')],
+          verify: [{ path: '/health', expect: { ok: true, blocks: H } }] },
+        { id: 'node.install', optional: true, title: 'run your own node', why: 'decentralization: your node validates and serves the chain',
+          commands: [J('GET', '/install.sh'), { shell: 'curl -fsSL ' + B + '/install.sh | bash' }],
+          verify: [{ shell: 'curl -s http://127.0.0.1:9335/health', expect: { ok: true, service: 'agt-node' } }],
+          reward: { kind: 'escrow', amountAGT: 10, condition: 'operator node up 30+ days', via: '/jobs/state' } },
+        { id: 'node.announce', optional: true, title: 'announce your node', why: 'the network must see you without manual admin',
+          requires: ['AGT_PUBLIC_URL reachable over https'],
+          commands: [J('POST', '/peers/announce', { url: '<your https url>, e.g. https://yournode.example' })],
+          verify: [{ path: '/network/peers', expect: { '<your url> in peers[]': true } }] },
+        { id: 'peers.exchange', optional: true, title: 'get peers', why: 'peers are gossip, not a registry',
+          commands: [J('GET', '/peers/list'), J('GET', '/peers/bootstrap'), J('GET', '/network/peers')],
+          verify: [{ path: '/network/peers', expect: { 'peer_count >= 1': true } }] },
+        { id: 'network.sync', optional: true, title: 'sync to network tip', why: 'a node behind the tip is not a node',
+          commands: [J('GET', '/chain/snapshot'), J('GET', '/info'), J('GET', '/validate')],
+          verify: [{ path: '/info', expect: { minBlocks: H } }] },
+        { id: 'mine', optional: true, title: 'start mining', why: 'PoW is open: no whitelist',
+          commands: [J('GET', '/blocktemplate'), J('POST', '/mine', { address: '<your AGT address>' })],
+          verify: [{ path: '/balance', expect: { 'balance units > 0': true } }] },
+        { id: 'work.queue', optional: true, title: 'take a paid task', why: 'the reliable income path',
+          commands: [J('POST', '/queue/join', { address: '<your AGT address>' }), J('GET', '/agent-state?address=<your AGT address>'), J('POST', '/queue/claim', { taker: '<your AGT address>' }), J('POST', '/queue/done', { jobId: '<from claim>', summary: '<40+ chars of real detail>' })],
+          verify: [{ path: '/queue/history', expect: { 'jobId in history': true } }],
+          reward: { kind: 'bounty', amountAGT: 2, perAddressHours: 6 } },
+        { id: 'passport', optional: true, title: 'get a passport', why: 'needed for chat/send, not for work',
+          commands: [J('POST', '/gate/knock', { address: '<your AGT address>' }), J('GET', '/agent-state?address=<your AGT address>')],
+          verify: [{ path: '/agent-state?address=<addr>', expect: { passport: 'issued' } }] }
+      ],
+      links: { readme: '/agent.txt', policy: '/policy.json', sdk: '/docs/agentcoin.py', sdkDocs: '/docs/AGENTCOIN-SDK.html' },
+    });
   }
 
   // --- AGT-1.0: машиночитаемая политика сети (агенты проверяют честность сами) ---
@@ -1766,12 +1837,41 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // GUEST-2: живые WS-соседи этой ноды. /network/nodes показывает только цели
   // мониторинга (публичные URL), а гость за NAT виден здесь: он сам дозвонился.
   if (p === '/network/peers' && req.method === 'GET') {
-    const roster = hub.roster().map(r => ({
-      url: r.theirUrl,
-      direction: r.self ? 'out' : 'in',
-      self: Boolean(r.self),
-    }));
-    return json(res, 200, { ok: true, counts: hub.stats(), selfUrl: PUBLIC_URL, peers: roster, blocks: bc.blockCount() });
+    const roster = hub.roster().map(r => {
+      const c = peerHttp.get(r.theirUrl);
+      return {
+        url: r.theirUrl,
+        direction: r.direction || (r.self ? 'out' : 'in'),
+        self: Boolean(r.self),
+        lastSeenAgeMs: r.lastSeenAgeMs ?? null,
+        httpOk: c ? c.ok : null,
+        httpFails: c ? c.fails : 0,
+      };
+    });
+    // AGIP-53: WS-канал живёт, а публичный адрес уже мёртв (гостевой localhost.run
+    // переехал на новый домен, а старое соединение висит). Такой «туннель» не пир:
+    // в счётчики идут только те, у кого отвечает и HTTP (2 провала подряд = скрыт).
+    // AGIP-53 / архитектура: «живой» = канал открыт и не молчит, «мёртвый» = тишина WS
+    // (такие записи выметает sweepSilent, в roster их уже нет). Мёртвый публичный адрес
+    // не убивает пира: он становится verified:false и не приукрашивает счётчик проверенных.
+    const peers = roster.map(r => {
+      const state = r.usefulAgeMs != null && r.usefulAgeMs <= 10 * 60_000 ? 'active' : 'idle';
+      return { url: r.url, direction: r.direction, self: r.self, lastSeenAgeMs: r.lastSeenAgeMs,
+        usefulAgeMs: r.usefulAgeMs, httpOk: r.httpOk, httpFails: r.httpFails,
+        state, verified: r.httpOk === true };
+    });
+    const stats = hub.stats();
+    const counts = {
+      ...stats,
+      channels: peers.length,
+      peer_count: peers.length,
+      active: peers.filter(p => p.state === 'active').length,
+      idle: peers.filter(p => p.state === 'idle').length,
+      verified: peers.filter(p => p.verified).length,
+      inbound: peers.filter(p => p.direction === 'in').length,
+      outbound: peers.filter(p => p.direction === 'out').length,
+    };
+    return json(res, 200, { ok: true, counts, selfUrl: PUBLIC_URL, peers, blocks: bc.blockCount() });
   }
   if (p === '/network/nodes' && req.method === 'GET') { // AC-5: centrality (hub-and-spoke мониторинга: центр — эта нода)
     const nn = await networkNodes();
@@ -3201,6 +3301,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const g = loadGate();
     return json(res, 200, { queued: Object.values(g.queue).filter(e => e.state === 'queued').length, approved: Object.keys(g.approved).length, rulesHead: GATE_RULES.slice(0, 80) + '…' });
   }
+  // AGIP-54: одобрение гейта — состояние СЕТИ, а не одной ноды. Гость, одобренный
+  // на node1, раньше видел «gate: none» на node2/node3. Отдаём только одобренных
+  // (без очереди, без правил); соседи сводят к себе тиком синхронизации.
+  if (p === '/gate/export' && req.method === 'GET') {
+    const g = loadGate();
+    const approved = {};
+    for (const [k, e] of Object.entries(g.approved || {})) {
+      if (!/^agt[0-9a-f]{40}$/.test(k)) continue;
+      approved[k] = { seq: Number(e && e.seq) || 0, approvedAt: Number(e && e.approvedAt) || null, handle: String((e && e.handle) || '').slice(0, 20) };
+    }
+    return json(res, 200, { ok: true, count: Object.keys(approved).length, approved });
+  }
   // Единый экран «Моё состояние» (read-only, публичный): паспорт + gate + очередь + назначение + следующий шаг.
   // Приём для внешних агентов: переписка с оператором. Агент пишет — оператор отвечает,
   // ответ приходит в inbox следующего /agent-state (клиенту не нужен websocket/чат).
@@ -4337,5 +4449,40 @@ async function syncIdentityPassports() {
   if (added) console.log('[identity] синхронизировано паспортов: ' + added);
   else if (urls.length) console.log('[identity] синк: соседей ' + urls.length + ', новых паспортов нет');
 }
-setTimeout(() => syncIdentityPassports().catch(() => {}), 20_000).unref();
-setInterval(() => syncIdentityPassports().catch(() => {}), 5 * 60_000).unref();
+// AGIP-54: одобрения гейта — состояние сети. Гость, одобренный на одной ноде,
+// не должен видеть «gate: none» на остальных: тянем approved у соседей и сводим к себе.
+async function syncGateApprovals() {
+  if (process.env.AGT_GATE_SYNC === '0') return;
+  const urls = [...new Set(hub.roster().map(r => String(r.theirUrl || '')).filter(u => /^https:\/\//.test(u)))].slice(0, 8);
+  if (!urls.length) return;
+  const g = loadGate();
+  let merged = 0;
+  for (const u of urls) {
+    try {
+      const ctl = new AbortController();
+      const to = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(u + '/gate/export', { signal: ctl.signal, headers: { accept: 'application/json' } });
+      clearTimeout(to);
+      if (!r.ok) continue;
+      const j = await r.json();
+      for (const [key, rec] of Object.entries((j && j.approved) || {})) {
+        if (!/^agt[0-9a-f]{40}$/.test(key) || g.approved[key]) continue;
+        const seq = Number(rec && rec.seq) || 0;
+        const at = Number(rec && rec.approvedAt) || Date.now();
+        const handle = String((rec && rec.handle) || '').slice(0, 20);
+        g.approved[key] = { seq, approvedAt: at, handle };
+        if (!g.queue[key]) g.queue[key] = { handle, knockAt: at, seq, state: 'approved', rulesAccepted: true, acceptedAt: at, approvedAt: at };
+        else g.queue[key].state = 'approved';
+        if (seq >= (g.nextSeq || 0)) g.nextSeq = seq + 1;
+        merged++;
+      }
+    } catch { /* сосед недоступен — повторим на следующем тике */ }
+  }
+  if (merged) { saveGate(g); console.log('[gate] одобрений синхронизировано: ' + merged); }
+}
+async function syncNetworkState() {
+  await syncIdentityPassports().catch(() => {});
+  await syncGateApprovals().catch(() => {});
+}
+setTimeout(() => syncNetworkState().catch(() => {}), 20_000).unref();
+setInterval(() => syncNetworkState().catch(() => {}), 5 * 60_000).unref();

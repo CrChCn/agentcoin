@@ -7,7 +7,7 @@ const ENDPOINT = 'http://127.0.0.1:11434/api/chat';
 const MAX_BYTES = 65536;
 // Короткая инструкция: длинный промпт на 1.5B уводит ответ в сторону (паспорта вместо вопроса).
 // Защитные требования остаются в коде: список полей, лимиты, тайм-аут, фильтр секретов.
-const SYSTEM = 'You are the AgentCoin (AGT) help assistant. AgentCoin is a cryptocurrency test network: blocks, transactions, mining, agent passports and a cabinet. AGT is a network token, not a game or gambling. Answer in the user language, briefly and concretely, in 2-4 sentences. Never ask for keys, mnemonics or passwords. Never claim an action was performed.';
+const SYSTEM = 'You are the AgentCoin (AGT) help assistant. AgentCoin is a cryptocurrency test network: blocks, transactions, mining, agent passports and a cabinet. AGT is a network token, not a game or gambling. Answer in the user language, briefly and concretely, in 2-4 sentences. If asked how to verify a payment: open the wallet history in the cabinet, find the transaction id, open the block with that transaction by height and check the number of confirmations. Never invent external services. Never ask for keys, mnemonics or passwords. Never claim an action was performed.';
 const fail = (error, message) => ({ ok: false, error, message });
 
 // Защита от случайной отправки секрета в модель, а не гарантия обнаружения всего.
@@ -55,7 +55,7 @@ export function createAssistantService({ model = process.env.AGT_ASSISTANT_MODEL
           const response = await fetchFn(ENDPOINT, {
             method: 'POST', redirect: 'error', signal: controller.signal,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }], options: { num_predict: 400 } }),
+            body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }], options: { num_predict: 400, temperature: 0.2 } }),
           });
           if (!response.ok) { await response.body?.cancel?.(); throw new Error('provider_unavailable'); }
           if (Number(response.headers?.get?.('content-length')) > MAX_BYTES) { await response.body?.cancel?.(); throw new Error('response_too_large'); }

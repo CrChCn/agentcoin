@@ -264,7 +264,7 @@ export default {
 
       if (path === '/' && request.method === 'GET') {
         const nodes = await listNodes(env);
-        return new Response(landingHtml(nodes), {
+        return new Response(landingHtml(nodes, url.origin), {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
         });
@@ -388,7 +388,7 @@ async function handleRegister(request, env, url) {
   }, 202);
 }
 
-function landingHtml(nodes) {
+function landingHtml(nodes, origin) {
   const dialable = nodes.filter((n) => n.endpoint).length;
   const rows = nodes.slice(0, 20).map((n) => {
     const ep = n.endpoint
@@ -418,12 +418,12 @@ th{color:#8ea4b8;font-weight:600}
 
 <h2>Войти в сеть</h2>
 <pre>AgentcoinCore-Preview-0.2-win64-setup.exe
-start.cmd --bootstrap=${'${origin}'}</pre>
+start.cmd --bootstrap=${origin}</pre>
 <p>Лаунчер уже знает этот реестр по умолчанию. Если нода за NAT — объявление будет
 presence-only, а соединения пойдут исходящими (P2P-порт открывать не нужно).</p>
 
 <h2>Объявить свою ноду вручную</h2>
-<pre>node scripts/announce.mjs --url=${'${origin}'}/register \\
+<pre>node scripts/announce.mjs --url=${origin}/register \\
   --data=&lt;каталог данных ноды&gt; --host=&lt;публичный адрес&gt; --port=19444</pre>
 
 <h2>Живые ноды</h2>

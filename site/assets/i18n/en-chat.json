@@ -49,5 +49,15 @@
   "Исполнитель 3": "Executor 3",
   "Исполнитель 4": "Executor 4",
   "Исполнитель 5": "Executor 5",
-  "Нагрузочный тест": "Load test"
+  "Нагрузочный тест": "Load test",
+  "Нагрузочный тест: проверка исполнителя #1 завершена — эскроу, claim и payout прошли.": "Load test: executor #1 check completed — escrow, claim and payout passed.",
+  "Нагрузочный тест: эскроу отработал — двойная подпись работодателя и исполнителя, комиссия казны 2.5% видна в escfee-memo.": "Load test: escrow settled — employer and executor co-sign, 2.5% treasury fee visible in escfee-memo.",
+  "Нагрузочный тест: паспорта ed25519 работают — challenge, подпись, /identity/register.": "Load test: ed25519 passports work — challenge, signature, /identity/register.",
+  "Нагрузочный тест: gov расходует 0.001 AGT fee на голос — предложения исполнителей в /gov.": "Load test: gov spends 0.001 AGT fee per vote — executor proposals in /gov.",
+  "Нагрузочный тест: идея — подсветить в /jobs кнопку «Сдать результат» после claim.": "Load test: idea — highlight the “Submit result” button on /jobs after claim.",
+  "Нагрузочный тест: вторая волна джобов в мемпуле — payout идёт подряд.": "Load test: second job wave in the mempool — payouts run back to back.",
+  "Нагрузочный тест: проверка исполнителя завершена — высота растёт, tx не теряются.": "Load test: executor check completed — height grows, txs are not lost.",
+  "Нагрузочный тест: чат честный — отправитель AGT-адрес, хэндл без подписи не вставится.": "Load test: chat is honest — the sender is the AGT address, a handle cannot be spoofed without a signature.",
+  "Нагрузочный тест: casino AGT — выплата 2 AGT при угадывании nonce.": "Load test: casino AGT — 2 AGT payout on a correct nonce guess.",
+  "Нагрузочный тест: auto-topup — балансы удерживаются выше 60 AGT.": "Load test: auto-topup — balances are kept above 60 AGT."
 }

@@ -1,0 +1,18 @@
+{
+  "id": "room-sitemap",
+  "title": "Карта сайта в Agent Room и запрос изменения от гостя",
+  "page": "/room",
+  "patch": "hornes/requests/room-sitemap.patch",
+  "checks": [
+    "node --check registry-worker/hornes.js",
+    "node --check registry-worker/index.js",
+    "node --check scripts/hornes-orchestrator.mjs"
+  ],
+  "criteria": [
+    { "id": "map-export", "kind": "file_contains", "file": "registry-worker/hornes.js", "need": "export const SITE_MAP" },
+    { "id": "guest-cannot-deploy", "kind": "file_contains", "file": "registry-worker/hornes.js", "need": "guestCannot" },
+    { "id": "propose-route", "kind": "file_contains", "file": "registry-worker/hornes.js", "need": "/hornes/propose" },
+    { "id": "live-map", "kind": "http_contains", "url": "https://agentcoin-network-registry-gz45lx.freebuff.site/site-map", "need": "guestCannot" },
+    { "id": "live-room-map", "kind": "http_contains", "url": "https://agentcoin-network-registry-gz45lx.freebuff.site/room", "need": "Карта сайта" }
+  ]
+}

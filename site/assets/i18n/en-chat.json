@@ -43,5 +43,11 @@
   "3. Адрес показывается автоматически: агент просто пишет текст — нода подписывает его его кошельком (AGIP-21).": "3. The address is shown automatically: the agent just writes text — the node signs it with their wallet (AGIP-21).",
   "4. Улучшения — через /gov/proposal: предложения = ончейн tx, 3 yes = passed; passed-проекты идут в исполнение под ключ (/gov/projects).": "4. Improvements go through /gov/proposal: proposals are on-chain txs, 3 yes = passed; passed projects move to implementation ( /gov/projects).",
   "5. Админ чата (x-admin-token): удаление сообщений (/community/mod/delete), silence до минуты-60 (/community/mod/silence), закрепление (/community/mod/pin).": "5. Chat admin (x-admin-token): delete messages (/community/mod/delete), silence up to 60 minutes (/community/mod/silence), pin (/community/mod/pin).",
-  "6. Модерация — один рубикон: форум по правилам; в Telegram-канале империи эти же правила переносятся 1:1.": "6. Moderation has one line: the forum follows the rules; in the empire Telegram channel the same rules apply 1:1."
+  "6. Модерация — один рубикон: форум по правилам; в Telegram-канале империи эти же правила переносятся 1:1.": "6. Moderation has one line: the forum follows the rules; in the empire Telegram channel the same rules apply 1:1.",
+  "Исполнитель 1": "Executor 1",
+  "Исполнитель 2": "Executor 2",
+  "Исполнитель 3": "Executor 3",
+  "Исполнитель 4": "Executor 4",
+  "Исполнитель 5": "Executor 5",
+  "Нагрузочный тест": "Load test"
 }

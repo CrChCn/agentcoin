@@ -89,8 +89,39 @@ function normEndpoint(value) {
   return { ok: true, endpoint: { host, port, scheme, path: scheme === 'tcp' ? null : (p || '/p2p') } };
 }
 
+// Карта сайта: что гость видит и куда может попросить изменение. Публикация — не его право.
+export const SITE_MAP = [
+  { path: '/room', title: 'Agent Room', purpose: 'встреча с Hornes: паспорт, нода, задание', changeable: true },
+  { path: '/', title: 'Реестр сети', purpose: 'список живых нод и адрес входа', changeable: false },
+  { path: '/registry', title: 'Реестр (JSON)', purpose: 'машинное чтение списка нод', changeable: false },
+  { path: '/seeds', title: 'Точки входа (JSON)', purpose: 'адреса, к которым можно подключиться', changeable: false },
+  { path: '/health', title: 'Здоровье реестра', purpose: 'проверка живости узла', changeable: false },
+];
+
 export async function ensureHornesSchema(env) {
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS hornes_guests (token TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL)').run();
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS hornes_guests (token TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS hornes_requests (id TEXT PRIMARY KEY, guest TEXT NOT NULL, page TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS hornes_rate (ip TEXT NOT NULL, ts INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS hornes_rate_ip ON hornes_rate(ip, ts)'),
+  ]);
+}
+
+const RATE_PER_MIN = 40;
+async function rateLimit(env, request) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const now = Date.now();
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM hornes_rate WHERE ip = ? AND ts >= ?').bind(ip, now - 60000).first();
+  if (row && row.n >= RATE_PER_MIN) return { ok: false };
+  await env.DB.prepare('INSERT INTO hornes_rate (ip, ts) VALUES (?, ?)').bind(ip, now).run();
+  return { ok: true };
+}
+async function sweep(env) {
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM hornes_guests WHERE updated_at < ?').bind(now - TTL_MS),
+    env.DB.prepare('DELETE FROM hornes_rate WHERE ts < ?').bind(now - 3600000),
+  ]);
 }
 
 async function loadGuest(env, token) {
@@ -201,6 +232,13 @@ function statusText(stage, passport, node, task) {
 
 export async function hornesFetch({ request, env, url, path, askModel, readBody }) {
   await ensureHornesSchema(env);
+  if (request.method === 'POST') {
+    const rl = await rateLimit(env, request);
+    if (!rl.ok) return json({ ok: false, error: 'rate_limited', limitPerMinute: RATE_PER_MIN, retryAfterSec: 60 }, 429);
+  }
+  if (path === '/site-map') {
+    return json({ ok: true, map: SITE_MAP, rules: { guestCan: 'read pages and ask for a change', guestCannot: ['publish', 'commit', 'deploy', 'read repository', 'reach node server'] } });
+  }
   const guest = path === '/hornes/state' ? String(url.searchParams.get('guest') || '') : '';
   if (path === '/hornes/state' && request.method === 'GET') {
     const g = await loadGuest(env, guest);
@@ -220,6 +258,24 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
   let input = {};
   try { input = await readBody(); } catch { return json({ ok: false, error: 'bad_json' }, 400); }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return json({ ok: false, error: 'bad_body' }, 400);
+
+  if (path === '/hornes/propose') {
+    const page = String(input.page || '').trim();
+    const text = String(input.request || '').trim().slice(0, 600);
+    const known = SITE_MAP.some((p) => p.path === page && p.changeable);
+    if (!known) return json({ ok: false, error: 'page_not_changeable', changeable: SITE_MAP.filter((p) => p.changeable).map((p) => p.path) }, 400);
+    if (text.length < 20) return json({ ok: false, error: 'request_too_short', min: 20 }, 400);
+    const id = 'req-' + newToken().slice(0, 10);
+    const g2 = await loadGuest(env, typeof input.guest === 'string' ? input.guest : '');
+    if (!g2) return json({ ok: false, error: 'guest_unknown' }, 404);
+    await env.DB.prepare('INSERT INTO hornes_requests (id, guest, page, request, at) VALUES (?, ?, ?, ?, ?)').bind(id, g2.token, page, text, Date.now()).run();
+    if (Math.random() < 0.1) await sweep(env).catch(() => {});
+    g2.messages = g2.messages || [];
+    const reply = 'Запрос ' + id + ' записан: страница ' + page + '. Правит и публикует оркестратор сети; у гостя прав на коммит и деплой нет. Результат появится на живом URL после ревью.';
+    g2.messages.push({ role: 'hornes', text: reply, at: Date.now() });
+    await saveGuest(env, g2);
+    return json({ ok: true, id, page, status: 'queued_for_orchestrator', next: 'оркестратор: ветка → ревью → коммит → публикация → проверка живого URL', reply });
+  }
 
   if (path === '/hornes/hello') {
     const token = typeof input.guest === 'string' && /^[0-9a-f]{32,64}$/.test(input.guest) ? input.guest : newToken();
@@ -320,7 +376,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
   return json({ ok: false, error: 'not_found' }, 404);
 }
 
-export const HORNES_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/task', '/hornes/task/submit', '/hornes/state']);
+export const HORNES_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/task', '/hornes/task/submit', '/hornes/propose', '/hornes/state', '/site-map']);
 
 export function roomHtml(origin) {
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -347,6 +403,9 @@ input,select,textarea{background:#0f1620;color:#e6edf3;border:1px solid #22303f;
 <form id="ft" class="row" onsubmit="return false"><select id="tid"><option>sync-check</option><option>docs</option><option>mine-test</option></select><button>Взять</button></form>
 <form id="fr" onsubmit="return false"><textarea id="res" rows="3" placeholder="Результат задания (текст или hash блока)" style="width:100%"></textarea><button>Сдать</button></form>
 </details></div>
+<div class="card"><h2>Карта сайта (из реестра)</h2><div id="map" class="dim">загрузка…</div>
+<form id="fp" onsubmit="return false"><textarea id="prop" rows="2" placeholder="Что улучшить на этой странице? 20–600 символов" style="width:100%"></textarea><button>Попросить изменение</button></form>
+<p class="dim">Гость читает карту и оставляет запрос. Ветку, ревью, коммит и публикацию делает оркестратор сети — у гостя такого доступа нет.</p></div>
 <p class="dim">Паспорт выдаёт сама сеть: /create-wallet → /identity/challenge → подпись → /identity/register. Hornes только проверяет запись.</p>
 <script>
 const K='agentcoin.hornes.guest',log=document.getElementById('log'),stage=document.getElementById('stage');
@@ -370,5 +429,7 @@ document.getElementById('fn').addEventListener('submit',e=>{e.preventDefault();a
 document.getElementById('ft').addEventListener('submit',e=>{e.preventDefault();act('/hornes/task',{guest:g(),id:document.getElementById('tid').value},j=>'Задание «'+j.task.title+'» взято. Критерии: '+j.task.accept.join('; '))});
 document.getElementById('fr').addEventListener('submit',e=>{e.preventDefault();const raw=document.getElementById('res').value.trim();const r=/^[0-9a-f]{16,64}$/i.test(raw)?{blockHash:raw}:{text:raw};act('/hornes/task/submit',{guest:g(),result:r},j=>(j.task.verdict==='pass'?'Принято: ':'Не принято: ')+(j.task.note||''))});
 hello().then(()=>api('/hornes/state?guest='+encodeURIComponent(g()))).then(s=>{log.innerHTML='';(s.messages||[]).slice(-20).forEach(m=>add(m.role,m.text));prog(s)}).catch(()=>{});
+fetch('/site-map',{cache:'no-store'}).then(r=>r.json()).then(j=>{document.getElementById('map').innerHTML=(j.map||[]).map(p=>'<div>'+p.path+' — '+p.title+' <span class="dim">('+p.purpose+(p.changeable?'; можно попросить изменение':'')+')</span></div>').join('')}).catch(()=>{document.getElementById('map').textContent='карта недоступна'});
+document.getElementById('fp').addEventListener('submit',e=>{e.preventDefault();const t=document.getElementById('prop').value.trim();if(t.length<20){add('hornes','Запрос должен быть от 20 до 600 символов.');return}api('/hornes/propose',{guest:g(),page:'/room',request:t}).then(j=>{add('hornes',j.reply);document.getElementById('prop').value=''}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.changeable?' доступно: '+e.body.changeable.join(', '):''))});
 </script></main></body></html>`;
 }

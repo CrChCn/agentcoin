@@ -233,10 +233,12 @@ function stageOf(g, passport, node) {
   if (g.task && g.task.accepted) return 'task';
   if (node.status === 'synced') return 'task';
   if (node.status !== 'none') return 'sync';
-  if (passport.status === 'issued') return 'node';
+  // Нет пакета — отдельный этап, даже когда паспорт уже выдан: иначе next
+  // снова просит «поставьте пакет», которого для этой ОС не существует.
   if (g.alt === 'task') return 'task';
-  if (g.alt === 'passport') return 'passport';
-  if (g.choice === 'node' && g.os && !packageFor(g.os) && !g.nodeRunning) return 'no-package';
+  if (g.alt === 'passport' && passport.status !== 'issued') return 'passport';
+  if (g.os && !packageFor(g.os) && !g.nodeRunning) return 'no-package';
+  if (passport.status === 'issued') return 'node';
   return g.choice || 'new';
 }
 const LABEL = { new: 'знакомство', passport: 'паспорт', node: 'подключение ноды', 'no-package': 'установка недоступна для этой ОС', sync: 'синхронизация', task: 'первое задание', done: 'первое задание принято' };
@@ -246,9 +248,13 @@ function nextStep(stage, passport, node, task, g = {}) {
   if (stage === 'node') {
     if (g.nodeRunning) return 'пришлите публичный адрес работающей ноды: host:port или wss://host/path';
     if (!g.os) return 'скажите ОС и запущена ли уже нода — дам пакет или другой шаг';
+    if (!packageFor(g.os)) return 'установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: возьмите паспорт или задание без ноды';
     return 'поставьте пакет по инструкции выше и пришлите публичный адрес';
   }
-  if (stage === 'no-package') return 'установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: выберите паспорт или задание без ноды';
+  if (stage === 'no-package') {
+    if (passport.status === 'issued') return 'установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: возьмите задание docs — оно не требует ноды';
+    return 'установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: выберите паспорт или задание без ноды';
+  }
   if (stage === 'sync') return node.status === 'announced' ? 'связь не установилась: проверьте порт и брандмауэр' : 'дождитесь, пока нода догонит сеть — статус обновится';
   if (stage === 'task') return task && task.accepted ? 'выполните задание и пришлите результат' : 'возьмите задание из списка: docs не требует ноды';
   return 'задание принято; следующий шаг — новая задача';
@@ -292,11 +298,17 @@ function publicPackage(g) {
   return { os: pkg.os, url: pkg.url, sha256: pkg.sha256, artifactUrl: pkg.artifactUrl, artifactSha256: pkg.artifactSha256, artifactSize: pkg.artifactSize, command: pkg.command, check: pkg.check, verifiedAt: pkg.verifiedAt };
 }
 
-function statusText(stage, passport, node, task) {
+function statusText(stage, passport, node, task, g = {}) {
   const p = passport.status === 'issued' ? 'подтверждён (' + passport.address + ')' : passport.status === 'pending' ? 'ждёт подтверждения' : 'не начат';
   const n = node.status === 'none' ? 'не объявлена' : node.status + ' — ' + node.detail;
   const t = task ? (task.verdict ? 'вердикт: ' + task.verdict : 'взято: ' + task.id) : 'не взято';
-  return 'Этап: ' + (LABEL[stage] || stage) + '. Паспорт: ' + p + '. Нода: ' + n + '. Задание: ' + t + '. Следующий шаг: ' + nextStep(stage, passport, node, task) + '.';
+  return 'Этап: ' + (LABEL[stage] || stage) + '. Паспорт: ' + p + '. Нода: ' + n + '. Задание: ' + t + '. Следующий шаг: ' + nextStep(stage, passport, node, task, g) + '.';
+}
+function choicesFor(stage, passport) {
+  if (stage === 'new') return CHOICES;
+  // Паспорт уже выдан — предлагать его повторно нельзя, остаётся задание без ноды.
+  if (stage === 'no-package') return passport.status === 'issued' ? ALT_CHOICES.filter((c) => c.id !== 'passport') : ALT_CHOICES;
+  return [];
 }
 
 export async function hornesFetch({ request, env, url, path, askModel, readBody }) {
@@ -318,7 +330,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     return json({
       ok: true, guest: g.token, stage, stageLabel: LABEL[stage],
       progress: { passport, node, task: g.task || null },
-      choices: stage === 'new' ? CHOICES : stage === 'no-package' ? ALT_CHOICES : [],
+      choices: choicesFor(stage, passport),
       os: g.os || null, nodeRunning: Boolean(g.nodeRunning), alt: g.alt || null,
       package: publicPackage(g), tasks: taskList(g),
       next: nextStep(stage, passport, node, g.task || null, g),
@@ -355,11 +367,13 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     const passport = passportFact(g, await passportOf(g.address));
     const node = await nodeFact(env, g);
     const stage = stageOf(g, passport, node);
-    const reply = 'Я Hornes, встречаю в Agent Room. Ваш этап: ' + LABEL[stage] + '. Начните с паспорта, ноды или задания. Прогресс сохранён за гостевым ключом и продолжается после обновления страницы.';
+    const reply = stage === 'new'
+      ? 'Я Hornes, встречаю в Agent Room. Начните с паспорта, ноды или задания. Прогресс сохранён за гостевым ключом и продолжается после обновления страницы.'
+      : 'Я Hornes, встречаю в Agent Room. Ваш этап: ' + LABEL[stage] + '. ' + nextStep(stage, passport, node, g.task || null, g) + '. Прогресс сохранён за гостевым ключом и продолжается после обновления страницы.';
     (g.messages = g.messages || []).push({ role: 'hornes', text: reply, at: Date.now() });
     await saveGuest(env, g);
     if (Math.random() < 0.1) await sweep(env).catch(() => {});
-    return json({ ok: true, guest: token, stage, stageLabel: LABEL[stage], reply, choices: CHOICES, os: g.os || null, nodeRunning: Boolean(g.nodeRunning), package: publicPackage(g), tasks: taskList(g), progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
+    return json({ ok: true, guest: token, stage, stageLabel: LABEL[stage], reply, choices: choicesFor(stage, passport), os: g.os || null, nodeRunning: Boolean(g.nodeRunning), package: publicPackage(g), tasks: taskList(g), progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
   }
 
   const g = await loadGuest(env, typeof input.guest === 'string' ? input.guest : '');
@@ -370,7 +384,9 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     if (!text) return json({ ok: false, error: 'empty_text' }, 400);
     (g.messages = g.messages || []).push({ role: 'guest', text, at: Date.now() });
     const intent = intentOf(text);
-    if (intent !== 'free' && intent !== 'hello') g.choice = intent;
+    // «статус» — вопрос о состоянии, а не смена этапа: иначе он затирает choice
+    // и гость без пакета снова оказывается в «подключении ноды».
+    if (intent !== 'free' && intent !== 'hello' && intent !== 'status') g.choice = intent;
     if (intent === 'passport' || intent === 'task') g.alt = intent;
     if (intent === 'node') g.alt = null;
     const passport = passportFact(g, await passportOf(g.address));
@@ -391,8 +407,8 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
         : stage === 'task' || stage === 'done' || g.alt === 'task'
           ? 'Доступные задания: ' + taskList(g).map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру docs» или используйте форму ниже.'
           : 'Задание без ноды есть: docs — правите текст входа, проверяю по критериям (200–2000 символов, три шага, файл или URL). Скажите «задание».';
-    } else if (intent === 'status') reply = statusText(stage, passport, node, g.task || null);
-    else if (intent === 'hello') reply = 'Здравствуйте. ' + statusText(stage, passport, node, g.task || null);
+    } else if (intent === 'status') reply = statusText(stage, passport, node, g.task || null, g);
+    else if (intent === 'hello') reply = 'Здравствуйте. ' + statusText(stage, passport, node, g.task || null, g);
     else {
       reply = null;
       if (typeof askModel === 'function') {
@@ -401,13 +417,13 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
           if (a && a.ok && a.text) reply = a.text;
         } catch { /* без модели */ }
       }
-      if (!reply) reply = 'Не понял вопрос. Могу: «паспорт», «нода», «задание», «статус». ' + statusText(stage, passport, node, g.task || null);
+      if (!reply) reply = 'Не понял вопрос. Могу: «паспорт», «нода», «задание», «статус». ' + statusText(stage, passport, node, g.task || null, g);
     }
     g.messages.push({ role: 'hornes', text: reply, at: Date.now() });
     if (g.messages.length > MAX_MESSAGES) g.messages.splice(0, g.messages.length - MAX_MESSAGES);
     await saveGuest(env, g);
     return json({ ok: true, guest: g.token, stage, stageLabel: LABEL[stage], intent, reply,
-      choices: stage === 'new' ? CHOICES : stage === 'no-package' ? ALT_CHOICES : [],
+      choices: choicesFor(stage, passport),
       os: g.os || null, nodeRunning: Boolean(g.nodeRunning), alt: g.alt || null,
       package: publicPackage(g), tasks: taskList(g),
       progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
@@ -429,7 +445,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     await saveGuest(env, g);
     return json({
       ok: true, guest: g.token, os, nodeRunning: g.nodeRunning, package: publicPackage(g), reply,
-      stage, stageLabel: LABEL[stage], choices: stage === 'no-package' ? ALT_CHOICES : [],
+      stage, stageLabel: LABEL[stage], choices: choicesFor(stage, passport),
       tasks: taskList(g), next: nextStep(stage, passport, node, g.task || null, g),
     });
   }
@@ -438,9 +454,13 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     const addr = String(input.address || '').trim();
     if (!/^AGT[A-Za-z0-9]{20,}$/.test(addr)) return json({ ok: false, error: 'bad_address' }, 400);
     g.address = addr;
-    const p = await passportOf(addr);
+    const passport = passportFact(g, await passportOf(addr));
+    const node = await nodeFact(env, g);
+    const stage = stageOf(g, passport, node);
     await saveGuest(env, g);
-    return json({ ok: true, guest: g.token, passport: passportFact(g, p), stage: p ? 'node' : 'passport' });
+    return json({ ok: true, guest: g.token, passport, stage, stageLabel: LABEL[stage],
+      choices: choicesFor(stage, passport), package: publicPackage(g),
+      progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
   }
 
   if (path === '/hornes/node') {
@@ -512,7 +532,10 @@ input,select,textarea{background:#0f1620;color:#e6edf3;border:1px solid #22303f;
 <p class="dim">Гость читает карту и оставляет запрос. Ветку, ревью, коммит и публикацию делает оркестратор сети — у гостя такого доступа нет.</p></div>
 <p class="dim">Паспорт выдаёт сама сеть: /create-wallet → /identity/challenge → подпись → /identity/register. Hornes только проверяет запись.</p>
 <script>
-const K='agentcoin.hornes.guest',log=document.getElementById('log'),stage=document.getElementById('stage');
+const K='agentcoin.hornes.guest',log=document.getElementById('log'),stage=document.getElementById('stage'),osel=document.getElementById('os'),rsel=document.getElementById('runn'),pbox=document.getElementById('pkg');
+function restore(j){if(!j)return;if(j.os)osel.value=j.os;rsel.value=j.nodeRunning?'yes':'no';
+if(j.package&&j.package.url){pbox.innerHTML='пакет: <a href="'+j.package.url+'" target="_blank" rel="noopener" style="color:#8ecbff">'+j.package.url+'</a><br>sha256: <code>'+j.package.sha256+'</code>'}
+else if(j.stage==='no-package'){pbox.textContent='опубликованного пакета для этой ОС нет — доступны паспорт и задание docs'}}
 const g=()=>{try{return localStorage.getItem(K)||''}catch(e){return ''}};
 const sg=v=>{try{localStorage.setItem(K,v)}catch(e){}};
 const add=(r,t)=>{const d=document.createElement('div');d.className=r==='guest'?'g':'h';d.textContent=(r==='guest'?'Вы: ':'Hornes: ')+t;log.appendChild(d);log.scrollTop=log.scrollHeight};
@@ -521,7 +544,7 @@ function prog(j){if(!j)return;const p=j.progress||{};const a=[],pp=p.passport||{
 a.push('этап: '+(j.stageLabel||j.stage));a.push('паспорт: '+(pp.status==='issued'?'подтверждён':pp.status==='pending'?'ждёт':'нет'));
 a.push('нода: '+(nn.status||'не объявлена')+(nn.detail?' ('+nn.detail+')':''));
 a.push('задание: '+(tt.verdict||(tt.id?'взято '+tt.id:'нет')));if(j.next)a.push('следующий шаг: '+j.next);stage.textContent=a.join(' · ')}
-function hello(){return api('/hornes/hello',{guest:g(),ua:navigator.userAgent}).then(j=>{sg(j.guest);return j})}
+function hello(){return api('/hornes/hello',{guest:g(),ua:navigator.userAgent}).then(j=>{sg(j.guest);restore(j);return j})}
 function send(t){t=String(t||'').trim();if(!t||t.length>2000){add('hornes','Вопрос должен содержать от 1 до 2000 символов.');return}
 add('guest',t);document.getElementById('text').value='';document.getElementById('send').disabled=true;
 api('/hornes/message',{guest:g(),text:t}).then(j=>{add('hornes',j.reply);prog(j)}).catch(e=>{if(e.status===404){return hello().then(j=>{add('hornes',j.reply);prog(j)})}add('hornes','Ответ не получен: '+e.message)}).then(()=>{document.getElementById('send').disabled=false})}
@@ -529,11 +552,11 @@ document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();se
 document.querySelectorAll('[data-choice]').forEach(b=>b.addEventListener('click',()=>send(b.dataset.choice)));
 const act=(p,b,ok)=>api(p,b).then(j=>{add('hornes',ok(j));prog(j)}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.hint?' '+e.body.hint:'')));
 document.getElementById('fl').addEventListener('submit',e=>{e.preventDefault();const a=document.getElementById('addr').value.trim();act('/hornes/link',{guest:g(),address:a},j=>j.passport.status==='issued'?'Паспорт подтверждён реестром: '+a:'Адрес записан, паспорта в реестре пока нет.')});
-document.getElementById('osgo').addEventListener('click',()=>{const os=document.getElementById('os').value;if(!os){add('hornes','Сначала выберите ОС.');return}api('/hornes/os',{guest:g(),os,running:document.getElementById('runn').value==='yes'}).then(j=>{add('hornes',j.reply);prog(j);const box=document.getElementById('pkg');if(j.package&&j.package.url){box.innerHTML='пакет: <a href="'+j.package.url+'" target="_blank" rel="noopener" style="color:#8ecbff">'+j.package.url+'</a><br>sha256: <code>'+j.package.sha256+'</code>'}else box.textContent=j.package?'':'опубликованного пакета для этой ОС нет — доступны паспорт и задание docs';}).catch(e=>add('hornes','Не получилось: '+e.message))});
+document.getElementById('osgo').addEventListener('click',()=>{const os=document.getElementById('os').value;if(!os){add('hornes','Сначала выберите ОС.');return}api('/hornes/os',{guest:g(),os,running:document.getElementById('runn').value==='yes'}).then(j=>{add('hornes',j.reply);prog(j);restore(j)}).catch(e=>add('hornes','Не получилось: '+e.message))});
 document.getElementById('fn').addEventListener('submit',e=>{e.preventDefault();act('/hornes/node',{guest:g(),endpoint:document.getElementById('ep').value.trim()},j=>'Нода: '+j.node.status+' — '+j.node.detail)});
 document.getElementById('ft').addEventListener('submit',e=>{e.preventDefault();act('/hornes/task',{guest:g(),id:document.getElementById('tid').value},j=>'Задание «'+j.task.title+'» взято. Критерии: '+j.task.accept.join('; '))});
 document.getElementById('fr').addEventListener('submit',e=>{e.preventDefault();const raw=document.getElementById('res').value.trim();const r=/^[0-9a-f]{16,64}$/i.test(raw)?{blockHash:raw}:{text:raw};act('/hornes/task/submit',{guest:g(),result:r},j=>(j.task.verdict==='pass'?'Принято: ':'Не принято: ')+(j.task.note||''))});
-hello().then(()=>api('/hornes/state?guest='+encodeURIComponent(g()))).then(s=>{log.innerHTML='';(s.messages||[]).slice(-20).forEach(m=>add(m.role,m.text));prog(s)}).catch(()=>{});
+hello().then(()=>api('/hornes/state?guest='+encodeURIComponent(g()))).then(s=>{log.innerHTML='';(s.messages||[]).slice(-20).forEach(m=>add(m.role,m.text));prog(s);restore(s)}).catch(()=>{});
 fetch('/site-map',{cache:'no-store'}).then(r=>r.json()).then(j=>{document.getElementById('map').innerHTML=(j.map||[]).map(p=>'<div>'+p.path+' — '+p.title+' <span class="dim">('+p.purpose+(p.changeable?'; можно попросить изменение':'')+')</span></div>').join('')}).catch(()=>{document.getElementById('map').textContent='карта недоступна'});
 document.getElementById('fp').addEventListener('submit',e=>{e.preventDefault();const t=document.getElementById('prop').value.trim();if(t.length<20){add('hornes','Запрос должен быть от 20 до 600 символов.');return}api('/hornes/propose',{guest:g(),page:'/room',request:t}).then(j=>{add('hornes',j.reply);document.getElementById('prop').value=''}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.changeable?' доступно: '+e.body.changeable.join(', '):'')))});
 </script></main></body></html>`;

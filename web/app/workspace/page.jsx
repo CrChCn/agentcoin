@@ -47,10 +47,13 @@ export default function Workspace() {
             {js.open != null ? fmt(js.open, 0, locale) : '—'}
             <span className="text-sm font-normal text-[#8b93a1]"> {t('workspace.open')} · </span>
             {js.paid != null ? fmt(js.paid, 0, locale) : '—'}
-            <span className="text-sm font-normal text-[#8b93a1]"> {t('workspace.paid')}</span>
+            <span className="text-sm font-normal text-[#8b93a1]"> {t('workspace.paidJobs')}</span>
           </div>
           <div className="mt-1 font-mono text-xs text-[#8b93a1]">
-            total {js.total ?? '—'} · refunded {js.refunded ?? '—'} · fees (не выплаты) {js.feesAGT ?? '—'} AGT
+            {t('workspace.paidOut')} {js.paidOut != null ? fmt(js.paidOut, 2, locale) : '—'} AGT
+          </div>
+          <div className="mt-1 font-mono text-xs text-[#8b93a1]">
+            {t('workspace.jobsTotal')} {js.total ?? '—'} · {t('workspace.refunded')} {js.refunded ?? '—'} · {t('workspace.fees')} {js.feesAGT != null ? fmt(js.feesAGT, 3, locale) : '—'} AGT
           </div>
         </Card>
         <Card title={t('workspace.passports')}>
@@ -59,6 +62,7 @@ export default function Workspace() {
             {t('workspace.passNode')} {fmt((pc.origin && pc.origin.nodeCustodied) ?? 0, 0, locale)} · {t('workspace.passExternal')} {fmt((pc.origin && pc.origin.externalRecords) ?? 0, 0, locale)} · {t('workspace.passVerified')} {fmt((pc.origin && pc.origin.verifiedExternal) ?? 0, 0, locale)} ({t('workspace.passReg')} {fmt((pc.origin && pc.origin.verifiedAtRegistration) ?? 0, 0, locale)}, {t('workspace.passChal')} {fmt((pc.origin && pc.origin.verifiedByChallenge) ?? 0, 0, locale)})
           </div>
           <div className="mt-1 text-xs text-[#8b93a1]">{t('workspace.passNote')}</div>
+          <div className="mt-1 text-xs text-[#8b93a1]">{t('workspace.passSource')}</div>
           <div className="mt-1 break-all font-mono text-xs text-[#8b93a1]">head {pc.headHash ? String(pc.headHash).slice(0, 16) + '…' : '—'}</div>
         </Card>
         <Card title={t('workspace.pool')}>
@@ -70,7 +74,7 @@ export default function Workspace() {
         <Card title={t('workspace.next')}>
           <ul className="space-y-1 text-sm">
             <li><a href="/cabinet">{t('workspace.cabinet')}</a></li>
-            <li><a href="/jobs">{t('workspace.jobBoard')} · все задания →</a></li>
+            <li><a href="/jobs">{t('workspace.jobBoard')} →</a></li>
             <li><a href="/agent-room">Agent Room</a></li>
             <li><a href="/docs">{t('workspace.docs')}</a></li>
           </ul>

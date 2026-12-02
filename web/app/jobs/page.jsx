@@ -13,30 +13,49 @@ function left(ts, t) {
   return (h > 0 ? h + t('jobs.unit.h') + ' ' : '') + String(m).padStart(2, '0') + t('jobs.unit.m');
 }
 
+// Абсолютный дедлайн: «до 00:00» не отличает истёкший приём от открытого.
+function tsStr(ts, locale) {
+  if (!ts) return '—';
+  const d = new Date(Number(ts) * 1000);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(locale === 'en' ? 'en-GB' : 'ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+  }) + ' UTC';
+}
+
 function AuctionCard({ a }) {
-  const { t } = useLang();
+  const { t, locale } = useLang();
   const [, tick] = useState(0);
   useEffect(() => { const iv = setInterval(() => tick((x) => x + 1), 30000); return () => clearInterval(iv); }, []);
   const id = a.id || a.jobId || '';
   const st = a.status || '';
-  const stColor = st === 'commit' ? 'bg-[#0b2e1f] text-[#39d98a] shadow-[0_0_12px_rgba(57,217,138,.35)]'
+  const commitTs = Number(a.commitDeadlineTs) || 0;
+  const past = commitTs > 0 && Date.now() / 1000 >= commitTs;
+  const commitClosed = st === 'commit' && past;
+  const phase = st === 'commit' ? (commitClosed ? t('jobs.phase.closed') : t('jobs.phase.open')) : '';
+  const stColor = commitClosed ? 'bg-[#2a1416] text-[#ff9b9b]'
+    : st === 'commit' ? 'bg-[#0b2e1f] text-[#39d98a] shadow-[0_0_12px_rgba(57,217,138,.35)]'
     : st === 'reveal' ? 'bg-[#3a2b00] text-[#ffd75e]' : 'bg-[#1a2230] text-[#8b93a1]';
   return (
     <li className="rounded-xl border border-[#223145] bg-[#0d141f] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <b className="text-sm text-[#e8eef1]">{a.title || id.slice(0, 12)}</b>
-        <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold ${stColor}`}>{st || '?'}</span>
+        <span className="flex flex-wrap items-center justify-end gap-2">
+          <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold ${stColor}`}>{st || '?'}</span>
+          {phase ? <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] ${commitClosed ? 'bg-[#2a1416] text-[#ff9b9b]' : 'bg-[#0b2e1f] text-[#39d98a]'}`}>{phase}</span> : null}
+        </span>
       </div>
       <div className="mt-2 grid grid-cols-2 gap-1 font-mono text-xs text-[#8b93a1] md:grid-cols-4">
         <span>id <b className="text-[#c8d0db]">{id.slice(0, 8)}</b></span>
         <span>{t('jobs.bids')} <b className="text-[#c8d0db]">{a.commits ?? '?'}</b> · {t('jobs.reveals')} <b className="text-[#c8d0db]">{a.reveals ?? '?'}</b></span>
-        <span>{t('jobs.commitUntil')} <b className="text-[#ffd75e]">{left(a.commitDeadlineTs, t)}</b></span>
+        <span>{t('jobs.commitUntil')} <b className="text-[#ffd75e]">{tsStr(a.commitDeadlineTs, locale)}</b>{!past && commitTs ? ' · ' + left(a.commitDeadlineTs, t) : ''}</span>
+        <span>{t('jobs.revealUntil')} <b className="text-[#c8d0db]">{tsStr(a.revealDeadlineTs, locale)}</b></span>
         <span>{a.winner ? <>🏆 <b className="text-[#39d98a]">{String(a.winner).slice(0, 10)}…</b></> : (a.price != null ? <>💰 <b className="text-[#c8d0db]">{a.price} AGT</b></> : <>{t('jobs.employer')} <b className="text-[#c8d0db]">{String(a.employer || '?').slice(0, 10)}…</b></>)}
         </span>
       </div>
       <div className="mt-2 flex gap-3 font-mono text-xs">
         <a className="text-[#e8b923] underline" href={'/api/v1/jobs/auction/state?id=' + id + '&full=1'}>{t('jobs.full')}</a>
-        {a.hasBrief ? <a className="text-[#5aa2ff] underline" href="/auctions.html">{t('jobs.brief')}</a> : null}
+        {a.hasBrief ? <a className="text-[#5aa2ff] underline" href={'/auctions.html#' + id}>{t('jobs.brief')}</a> : null}
       </div>
     </li>
   );
@@ -50,6 +69,10 @@ export default function Jobs() {
   const stats = d.stats || {};
   const hist = d.history || [];
   const auctions = Array.isArray(auc.data) ? auc.data : ((auc.data && auc.data.auctions) || []);
+  const nowS = Date.now() / 1000;
+  const openCommit = auctions.filter((a) => String(a.status) === 'commit' && Number(a.commitDeadlineTs) > nowS).length;
+  const expiredCommit = auctions.filter((a) => String(a.status) === 'commit' && Number(a.commitDeadlineTs) > 0 && Number(a.commitDeadlineTs) <= nowS).length;
+  const revealCount = auctions.filter((a) => String(a.status) === 'reveal').length;
   const [showTest, setShowTest] = useState(false);
   const [flt, setFlt] = useState('all');
   const rowId = (h) => h.id || h.jobId || h.escId || '';
@@ -95,6 +118,7 @@ export default function Jobs() {
 
       <Card title={t('jobs.auctions.title')} right={<Stale show={auc.stale} t={t} />}>
         <div className="mb-2 text-xs text-[#8b93a1]">{t('jobs.auctions.sub')} <a className="font-bold text-[#e8b923] underline" href="/auctions.html">/auctions.html</a></div>
+        <div className="mb-2 font-mono text-xs text-[#8b93a1]">{t('jobs.phase.open')}: <b className="text-[#39d98a]">{openCommit}</b> · {t('jobs.phase.expired')}: <b className="text-[#ff9b9b]">{expiredCommit}</b> · {t('jobs.phase.reveal')}: <b className="text-[#ffd75e]">{revealCount}</b></div>
         <div className="mb-3 flex flex-wrap gap-1">
           {sts.map((s) => (
             <button key={s} onClick={() => setFlt(s)}

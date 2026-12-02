@@ -218,6 +218,7 @@ export function createHornes({
     sweep();
     const t = rawToken && guestOf(rawToken) ? rawToken : token();
     const g = ensureGuest(t);
+    if (ua) g.ua = String(ua).slice(0, 200);
     const passport = passportFact(g);
     const node = await nodeFact(g);
     const task = g.task || null;

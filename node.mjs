@@ -4483,6 +4483,11 @@ async function syncGateApprovals() {
 async function syncNetworkState() {
   await syncIdentityPassports().catch(() => {});
   await syncGateApprovals().catch(() => {});
+  // AGIP-53: проверка публичных адресов пиров — иначе verified навсегда null
+  await peerHealthTick().catch(() => {});
 }
 setTimeout(() => syncNetworkState().catch(() => {}), 20_000).unref();
 setInterval(() => syncNetworkState().catch(() => {}), 5 * 60_000).unref();
+// публичные адреса пиров проверяем чаще, чем общий синк: verified в /network/peers
+setTimeout(() => peerHealthTick().catch(() => {}), 30_000).unref();
+setInterval(() => peerHealthTick().catch(() => {}), 60_000).unref();

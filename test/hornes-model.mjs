@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHornesModel } from '../hornes-model.mjs';
+
+const okBody = (text) => new Response(JSON.stringify({ message: { role: 'assistant', content: text } }), { status: 200 });
+
+test('hornes-model: локальный ответ проходит и не ходит мимо Ollama', async () => {
+  const calls = [];
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b',
+    fetchFn: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return okBody('Нода ставится пакетом с сайта, ключ остаётся у вас.'); },
+  });
+  const out = await model.ask('Этап гостя: знакомство. Вопрос: зачем мне нода?');
+  assert.equal(out.ok, true);
+  assert.match(out.text, /Нода/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:11434/api/chat');
+  assert.equal(calls[0].body.model, 'qwen2.5:1.5b');
+});
+
+test('hornes-model: секреты и пустой вопрос не уходят в модель', async () => {
+  let called = 0;
+  const model = createHornesModel({ model: 'qwen2.5:1.5b', fetchFn: async () => { called++; return okBody('x'); } });
+  assert.equal((await model.ask('private_key = abc123')).error, 'secrets_not_allowed');
+  assert.equal((await model.ask('   ')).error, 'invalid_prompt');
+  assert.equal(called, 0);
+});
+
+test('hornes-model: без модели честно сообщает, что не настроена', async () => {
+  const model = createHornesModel({ model: '' });
+  const st = model.status();
+  assert.equal(st.configured, false);
+  assert.equal((await model.ask('привет')).error, 'assistant_unavailable');
+});
+
+test('hornes-model: битый ответ провайдера не превращается в текст', async () => {
+  const model = createHornesModel({ model: 'qwen2.5:1.5b', fetchFn: async () => new Response('{"message":{"role":"assistant","content":""}}', { status: 200 }) });
+  const out = await model.ask('привет');
+  assert.equal(out.ok, false);
+  assert.equal(out.error, 'invalid_response');
+});

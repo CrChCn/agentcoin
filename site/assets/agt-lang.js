@@ -284,8 +284,20 @@
 
   function byPhrases(s) {
     var out = s, hit = false;
+    // Короткое слово из словаря меняем только целиком: иначе «пуст» превращал
+    // «запустить» в «заemptyить», а «Пустой журнал» — в «emptyой журнал».
+    var WORD = /^[\u0410-\u044f\u0401\u0451-]{1,6}$/;
     for (var i = 0; i < PHRASES.length; i++) {
-      if (out.indexOf(PHRASES[i][0]) !== -1) { out = out.split(PHRASES[i][0]).join(PHRASES[i][1]); hit = true; }
+      var src = PHRASES[i][0];
+      if (out.indexOf(src) === -1) continue;
+      if (WORD.test(src)) {
+        var re = new RegExp('(^|[^\\u0410-\\u044f\\u0401\\u0451])' + src + '($|[^\\u0410-\\u044f\\u0401\\u0451])', 'g');
+        var before = out;
+        out = out.replace(re, function (_, a, b) { return a + PHRASES[i][1] + b; });
+        if (out !== before) hit = true;
+        continue;
+      }
+      out = out.split(src).join(PHRASES[i][1]); hit = true;
     }
     // Частичный перевод лучше, чем русская строка целиком: непокрытые куски
     // останутся как есть, а словарные — переведутся уже сейчас.

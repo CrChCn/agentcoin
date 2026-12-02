@@ -4,6 +4,9 @@
 (function () {
   'use strict';
   var KEY = 'agentcoin.hornes.guest';
+  // Публичный край agentcoin.work проксирует только /api/v1/*, поэтому зовём
+  // через этот префикс: нода снимает его и отвечает так же, как на /hornes/*.
+  var API = '/api/v1';
   var log = document.getElementById('hornesLog');
   var stageEl = document.getElementById('hornesStage');
   var input = document.getElementById('hornesText');
@@ -19,7 +22,7 @@
   }
   function api(path, payload) {
     var opts = payload ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store' } : { cache: 'no-store' };
-    return fetch(path, opts).then(function (r) {
+    return fetch(API + path, opts).then(function (r) {
       return r.json().then(function (j) {
         if (!r.ok || j.ok === false) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
         return j;

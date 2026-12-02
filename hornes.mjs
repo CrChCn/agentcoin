@@ -307,10 +307,10 @@ export function createHornes({
 
   async function freeReply(g, text, stage, passport, node) {
     if (typeof askModel === 'function') {
-      const facts = 'Этап гостя: ' + stageLabel(stage) + '. Паспорт: ' + passport.status + '. Нода: ' + node.status + '. '
-        + 'Ты Hornes, встречающий Agent Room. Отвечай коротко, по-русски, только про AgentCoin. Не проси ключи и пароли.';
+      const facts = 'Вопрос гостя: ' + text + '\nКонтекст (используй только если он уместен): этап «' + stageLabel(stage) + '», паспорт — ' + passport.status + ', нода — ' + node.status + '.'
+        + ' Ты Hornes, встречающий Agent Room сети Agentcoin. Сначала ответь на вопрос по существу, коротко и по-русски; не пересказывай контекст, если его не спросили. Не проси ключи и пароли.';
       try {
-        const a = await askModel(facts + '\nВопрос гостя: ' + text);
+        const a = await askModel(facts);
         if (a && a.ok && a.text) return a.text;
       } catch { /* падаем в подсказку */ }
     }

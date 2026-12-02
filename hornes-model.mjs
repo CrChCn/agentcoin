@@ -1,0 +1,102 @@
+/* hornes-model.mjs — локальная модель для свободного разговора Hornes.
+ *
+ * Отдельный адаптер, чтобы не менять поведение кабинетного помощника на ноде:
+ * - говорит только с локальным Ollama (127.0.0.1:11434), никуда наружу не ходит;
+ * - модель из AGT_HORNES_MODEL, иначе AGT_ASSISTANT_MODEL;
+ * - тот же контур безопасности: лимит длины, один запрос без истории и tool calls,
+ *   фильтр случайно вставленных секретов, таймаут и ограничение тела ответа.
+ * Этап, задания и статусы Hornes остаются детерминированными: модель отвечает
+ * только на свободные вопросы.
+ */
+'use strict';
+
+const ENDPOINT = process.env.OLLAMA_URL || 'http://127.0.0.1:11434/api/chat';
+const MAX_BYTES = 65536;
+const SYSTEM = [
+  'Ты Hornes — встречающий Agent Room сети Agentcoin.',
+  'Отвечай 2–4 короткими предложениями по-русски, простыми словами.',
+  'Известные факты: паспорт подтверждается реестром; нода объявляется публичным адресом и проверяется сверкой блока на общей высоте;',
+  'первое задание закрывается только вердиктом проверки; расчёты идут ончейн; приватный ключ остаётся у гостя.',
+  'Не выдумывай балансы, цены, сроки и поведение системы, которого не знаешь.',
+  'Если прямого ответа нет — скажи, от чего это зависит и что проверить («паспорт», «нода», «статус»), но не выдумывай правила сети.',
+  'Никогда не проси ключ, сид, пароль или токен и не повторяй их.',
+  'Ты ничего не выполняешь: только объясняешь и подсказываешь следующий шаг.',
+].join(' ');
+
+const fail = (error, message) => ({ ok: false, error, message });
+
+function hasSecret(text) {
+  return /-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----/i.test(text)
+    || /(?:private[ _-]?key|mnemonic|seed[ _-]?phrase|password|парол[ья]|приватн\S*\s+ключ|секретн\S*\s+ключ)\s*[=:]\s*\S+/i.test(text)
+    || /\b[0-9a-f]{64,}\b/i.test(text);
+}
+
+export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 30000, endpoint = ENDPOINT } = {}) {
+  const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
+  const configured = valid && typeof fetchFn === 'function';
+  const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 30000;
+  let busy = false;
+  return {
+    status() { return { mode: 'local_ollama', configured, endpoint, ...(valid ? { model } : {}) }; },
+    async ask(prompt) {
+      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) return fail('invalid_prompt', 'Введите текст от 1 до 2000 символов.');
+      if (hasSecret(prompt)) return fail('secrets_not_allowed', 'Не отправляйте ключи, мнемонику, пароли или токены.');
+      if (!configured) return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
+      if (busy) return fail('assistant_busy', 'Hornes ещё отвечает на прошлый вопрос.');
+      busy = true;
+      const controller = new AbortController();
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => { controller.abort(); reject(new Error('assistant_timeout')); }, duration);
+      });
+      try {
+        const work = (async () => {
+          const response = await fetchFn(endpoint, {
+            method: 'POST', redirect: 'error', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              stream: false,
+              messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
+              // 160 токенов ≈ 9 с на двух ядрах; длиннее — гость ждёт таймаут.
+              options: { num_predict: 160, temperature: 0.4 },
+            }),
+          });
+          if (!response.ok) { await response.body?.cancel?.(); throw new Error('provider_unavailable'); }
+          if (Number(response.headers?.get?.('content-length')) > MAX_BYTES) { await response.body?.cancel?.(); throw new Error('response_too_large'); }
+          if (!response.body?.getReader) throw new Error('invalid_response');
+          const reader = response.body.getReader();
+          let bytes = 0, raw = '';
+          const decoder = new TextDecoder();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              bytes += value.byteLength;
+              if (bytes > MAX_BYTES) throw new Error('response_too_large');
+              raw += decoder.decode(value, { stream: true });
+            }
+            raw += decoder.decode();
+          } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+          let data;
+          try { data = JSON.parse(raw); } catch { throw new Error('invalid_response'); }
+          const message = data?.message;
+          if (message?.role !== 'assistant' || typeof message.content !== 'string' || !message.content.trim()) throw new Error('invalid_response');
+          const text = message.content.trim();
+          if (text.length > 8000 || message.tool_calls?.length) throw new Error('invalid_response');
+          if (hasSecret(text)) throw new Error('unsafe_response');
+          return { ok: true, text, mode: 'local_ollama', model };
+        })();
+        return await Promise.race([work, timeout]);
+      } catch (error) {
+        const allowed = ['assistant_timeout', 'provider_unavailable', 'response_too_large', 'invalid_response', 'unsafe_response'];
+        const code = allowed.includes(error?.message) ? error.message : controller.signal.aborted ? 'assistant_timeout' : 'provider_unavailable';
+        return fail(code, 'Локальная модель не ответила безопасным текстом. Этап и факты сохранены.');
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+        busy = false;
+      }
+    },
+  };
+}

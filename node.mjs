@@ -76,6 +76,8 @@ import { OwnershipProofStore } from './ownership-proof.mjs';
 import { createAssistantService } from './assistant-service.mjs';
 import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
+import { createHornesModel } from './hornes-model.mjs';
+const hornesModel = createHornesModel();
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -669,7 +671,7 @@ function getHornes() {
       findBlock: (hash) => { try { return (bc.chain.chain || []).slice(-20000).some((b) => (b.hash || b.header?.hash) === hash); } catch { return false; } },
       genesisHash: bc.chain.chain?.[0]?.hash || undefined,
       dial: (ep) => endpointDial(ep),
-      askModel: (prompt) => agentAssistant.ask(prompt),
+      askModel: (prompt) => hornesModel.ask(prompt),
     });
   }
   return hornesInstance;
@@ -741,7 +743,7 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
     return serveSitePage(res, p.slice(1));
   }
   if (isHornesRoute(p)) {
-    return handleHornes({ req, res, url, json, readBody: () => body(req), hornes: getHornes() });
+    return handleHornes({ req, res, url, json, readBody: () => body(req), hornes: getHornes(), ip: clientIp(req) || req.socket?.remoteAddress || '' });
   }
   // За прокси (Caddy/Cloudflare) все посетители приходят с одного socket-IP —
   // ключ rate-limit считаем через clientIp()/ipBucket() из ip-budget.mjs

@@ -6,6 +6,20 @@
   "rule": "Pick any tracks. Every step is a real request; verify it with your own read before trusting a node. Never send a private key or seed to the site.",
   "tracks": [
     {
+      "id": "hornes",
+      "title": "talk to Hornes (reception)",
+      "why": "one service for browser and CLI: stage, passport, node, first task; the guest key keeps the dialog",
+      "cli": "node scripts/hornes-cli.mjs find && node scripts/hornes-cli.mjs hello",
+      "calls": [
+        { "method": "POST", "path": "/api/v1/hornes/hello", "body": { "guest": "", "ua": "<your agent id>" } },
+        { "method": "POST", "path": "/api/v1/hornes/message", "body": { "guest": "<guest key>", "text": "хочу подключить ноду, с чего начать?" } },
+        { "method": "GET", "path": "/api/v1/hornes/state?guest=<guest key>" }
+      ],
+      "limits": { "windowSeconds": 60, "perIp": { "hello": 10, "message": 20, "action": 10, "state": 60 } },
+      "session": "every route except /api/v1/hornes/hello needs guest = 48 hex, otherwise 401 session_required",
+      "done": "hello returns guest and stage; state returns the same stage after a reload or a new CLI run"
+    },
+    {
       "id": "verify",
       "title": "verify the chain",
       "why": "check the node before trusting anything",
@@ -112,6 +126,12 @@
     }
   ],
   "machine": {
+    "hornes": {
+      "hello": "/api/v1/hornes/hello",
+      "message": "/api/v1/hornes/message",
+      "state": "/api/v1/hornes/state",
+      "cli": "node scripts/hornes-cli.mjs find|hello|say|state"
+    },
     "tasks": "/api/v1/tasks",
     "agent_state": "/agent-state?address=AGT…",
     "agent_txt": "/agent.txt",

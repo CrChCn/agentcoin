@@ -9,6 +9,9 @@
  * только на свободные вопросы.
  */
 'use strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 
 const ENDPOINT = process.env.OLLAMA_URL || 'http://127.0.0.1:11434/api/chat';
 const MAX_BYTES = 65536;
@@ -31,18 +34,55 @@ function hasSecret(text) {
     || /\b[0-9a-f]{64,}\b/i.test(text);
 }
 
-export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 30000, endpoint = ENDPOINT } = {}) {
+// В журнал не попадает ни гостевая сессия, ни текст вопроса — только ссылка на гостя.
+function guestRef(guest) {
+  if (typeof guest !== 'string' || !guest) return null;
+  return crypto.createHash('sha256').update(guest).digest('hex').slice(0, 12);
+}
+
+export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 30000, endpoint = ENDPOINT, logFile = null } = {}) {
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
   const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 30000;
   let busy = false;
+  const writeLog = (entry) => {
+    if (!logFile) return;
+    try {
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      fs.appendFileSync(logFile, JSON.stringify(entry) + '\n');
+    } catch { /* журнал не должен ломать ответ гостю */ }
+  };
   return {
-    status() { return { mode: 'local_ollama', configured, endpoint, ...(valid ? { model } : {}) }; },
-    async ask(prompt) {
-      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) return fail('invalid_prompt', 'Введите текст от 1 до 2000 символов.');
-      if (hasSecret(prompt)) return fail('secrets_not_allowed', 'Не отправляйте ключи, мнемонику, пароли или токены.');
-      if (!configured) return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
-      if (busy) return fail('assistant_busy', 'Hornes ещё отвечает на прошлый вопрос.');
+    status() { return { mode: 'local_ollama', configured, endpoint, logFile: logFile || null, ...(valid ? { model } : {}) }; },
+    async ask(prompt, meta = {}) {
+      const started = Date.now();
+      const answerId = typeof meta.answerId === 'string' ? meta.answerId.slice(0, 64) : null;
+      const base = {
+        at: new Date().toISOString(), answerId, guestRef: guestRef(meta.guest),
+        model: valid ? model : null, promptChars: typeof prompt === 'string' ? prompt.length : 0,
+      };
+      let logged = false;
+      const done = (entry) => {
+        if (logged) return;
+        logged = true;
+        writeLog({ ...base, ...entry, ms: Date.now() - started });
+      };
+      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000) {
+        done({ ok: false, result: 'error', error: 'invalid_prompt' });
+        return fail('invalid_prompt', 'Введите текст от 1 до 4000 символов.');
+      }
+      if (hasSecret(prompt)) {
+        done({ ok: false, result: 'error', error: 'secrets_not_allowed' });
+        return fail('secrets_not_allowed', 'Не отправляйте ключи, мнемонику, пароли или токены.');
+      }
+      if (!configured) {
+        done({ ok: false, result: 'error', error: 'assistant_unavailable' });
+        return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
+      }
+      if (busy) {
+        done({ ok: false, result: 'error', error: 'assistant_busy' });
+        return fail('assistant_busy', 'Hornes ещё отвечает на прошлый вопрос.');
+      }
       busy = true;
       const controller = new AbortController();
       let timer;
@@ -85,12 +125,14 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
           const text = message.content.trim();
           if (text.length > 8000 || message.tool_calls?.length) throw new Error('invalid_response');
           if (hasSecret(text)) throw new Error('unsafe_response');
-          return { ok: true, text, mode: 'local_ollama', model };
+          done({ ok: true, result: 'ok', replyChars: text.length, excerpt: text.slice(0, 300) });
+          return { ok: true, text, mode: 'model', model, answerId, callId: answerId };
         })();
         return await Promise.race([work, timeout]);
       } catch (error) {
         const allowed = ['assistant_timeout', 'provider_unavailable', 'response_too_large', 'invalid_response', 'unsafe_response'];
         const code = allowed.includes(error?.message) ? error.message : controller.signal.aborted ? 'assistant_timeout' : 'provider_unavailable';
+        done({ ok: false, result: 'error', error: code });
         return fail(code, 'Локальная модель не ответила безопасным текстом. Этап и факты сохранены.');
       } finally {
         clearTimeout(timer);

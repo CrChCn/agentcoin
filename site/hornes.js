@@ -16,8 +16,16 @@
   function guest() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
   function setGuest(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
   function el(cls, text) { var d = document.createElement('div'); d.className = cls; d.textContent = text; return d; }
-  function add(role, text) {
-    log.appendChild(el(role === 'guest' ? 'g' : 'h', (role === 'guest' ? 'Вы: ' : 'Hornes: ') + text));
+  function add(role, text, meta) {
+    var line = el(role === 'guest' ? 'g' : 'h', (role === 'guest' ? 'Вы: ' : 'Hornes: ') + text);
+    if (meta && meta.modeLabel) {
+      var badge = document.createElement('span');
+      badge.className = 'hm';
+      badge.textContent = '[' + meta.modeLabel + '] ';
+      if (meta.answerId) badge.title = 'ID ответа: ' + meta.answerId;
+      line.insertBefore(badge, line.firstChild);
+    }
+    log.appendChild(line);
     log.scrollTop = log.scrollHeight;
   }
   function api(path, payload) {
@@ -61,7 +69,7 @@
     sendBtn.disabled = true;
     api('/hornes/message', { guest: guest(), text: q }).then(function (j) {
       setGuest(j.guest);
-      add('hornes', j.reply);
+      add('hornes', j.reply, j);
       renderProgress(j);
     }).catch(function (e) {
       if (e.status === 404) { hello(); return; }
@@ -123,7 +131,7 @@
       log.innerHTML = '';
       var msgs = (s.messages || []).slice(-20);
       if (!msgs.length && j && j.reply) add('hornes', j.reply);
-      msgs.forEach(function (m) { add(m.role, m.text); });
+      msgs.forEach(function (m) { add(m.role, m.text, m); });
       renderProgress(s);
     });
   }).catch(function () { /* гость ещё не создан */ });

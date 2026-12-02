@@ -17,6 +17,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import https from 'node:https';
 import http from 'node:http';
+import { PACKAGES, packagesForOs, osFromUa, osOf, followUpOs, factTopicOf, factAnswer, osAnswer, modelKnowledge, INSTALL_SH, SOURCE_REPO } from './hornes-facts.mjs';
 
 const MAX_MESSAGES = 40;
 const TTL_MS = 14 * 24 * 3600 * 1000;
@@ -47,6 +48,8 @@ const TASKS = [
   },
   {
     id: 'docs',
+    // Единственное задание, которое не требует своей ноды.
+    noNode: true,
     title: 'Улучшить документацию входа',
     why: 'гость должен пройти путь без вопросов к оператору',
     accept: [
@@ -84,6 +87,8 @@ const TASKS = [
 
 function token() { return crypto.randomBytes(24).toString('hex'); }
 function nowIso() { return new Date().toISOString(); }
+// ID ответа связывает реплику гостя с записью в серверном журнале вызова модели.
+function newAnswerId() { return 'h-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'); }
 
 export function createHornes({
   dataFile,
@@ -117,8 +122,11 @@ export function createHornes({
     state.guests[t] = g;
     return g;
   };
-  const push = (g, role, text) => {
-    g.messages.push({ role, text: String(text).slice(0, 4000), at: nowIso() });
+  const push = (g, role, text, meta = {}) => {
+    g.messages.push({
+      role, text: String(text).slice(0, 4000), at: nowIso(),
+      ...(meta.mode ? { mode: meta.mode, modeLabel: meta.modeLabel, answerId: meta.answerId || null, model: meta.model || null } : {}),
+    });
     if (g.messages.length > MAX_MESSAGES) g.messages.splice(0, g.messages.length - MAX_MESSAGES);
     g.updatedAt = nowIso();
   };
@@ -179,6 +187,8 @@ export function createHornes({
     return g.choice || 'new';
   }
 
+  function scenario(text) { return { text, mode: 'scenario', modeLabel: 'сценарий' }; }
+
   function nextStep(stage, passport, node, task) {
     if (stage === 'new') return 'выберите одно из трёх действий ниже';
     if (stage === 'passport') return passport.status === 'issued' ? 'паспорт подтверждён — переходим к ноде' : 'подпишите запрос регистрации и пришлите адрес сюда';
@@ -192,20 +202,17 @@ export function createHornes({
     return 'задание принято; следующий шаг — новая задача';
   }
 
-  const PACKAGES = [
-    { os: 'Windows 10/11 x64', name: 'AgentcoinCore-Preview-0.2-win64-setup.exe', sha256: '6dccfd95d868eefc677001eceb8f00c518991022a7818bc40a32ab0e3c5a8ad5', size: '44.5 MiB', install: 'запустить setup.exe → служба AgentcoinNode стартует сама', check: 'в кабинете ноды видно высоту и пиров; ошибка «порт занят» — сменить --p2p' },
-    { os: 'Windows portable', name: 'agentnet-0.2.0-win-x64.zip', sha256: 'f7c50f0d62f8a12673991a7d38605c079d2de94307622601727f1f44bcadaab8', size: '~19 MiB', install: 'распаковать и запустить start.cmd', check: 'start.cmd печатает высоту и вход в сеть' },
-    { os: 'Linux / macOS', name: 'agentnet-0.2.0.tar.gz', sha256: null, size: '—', install: 'сборка пакета для этих ОС ещё не публиковалась', check: '—' },
-  ];
-
   function packageFor(ua = '') {
-    if (/windows/i.test(ua)) return PACKAGES.slice(0, 2);
-    return [PACKAGES[2]];
+    const os = osFromUa(ua);
+    if (os === 'unknown') return PACKAGES.filter((p) => p.os === 'windows');
+    return packagesForOs(os);
   }
 
   // ---- разговор ------------------------------------------------------------
   function intentOf(text) {
     const t = String(text || '').toLowerCase();
+    // «Задание без ноды» — про задание, хотя в тексте есть слово «нода».
+    if (/(задани|задание|task|job)/.test(t) && /без\s+нод/.test(t)) return 'task';
     if (/(паспорт|passport|регистрац|identity)/.test(t)) return 'passport';
     if (/(нод|node|устан|сервер|подключ)/.test(t)) return 'node';
     if (/(задан|работ|task|job|очеред)/.test(t)) return 'task';
@@ -223,15 +230,32 @@ export function createHornes({
     const node = await nodeFact(g);
     const task = g.task || null;
     const stage = stageOf(g, passport, node, task);
+    const answerId = newAnswerId();
     const reply = [
       'Я Hornes, встречаю в Agent Room.',
       'Ваш этап: ' + stageLabel(stage) + '.',
-      'Можно начать с любого шага: паспорт, нода или задание. Прогресс сохранён за вашим гостевым ключом.',
+      'Можно начать с любого шага: паспорт, нода или задание — docs можно взять без ноды. Прогресс сохранён за вашим гостевым ключом.',
       g.messages.length ? 'Продолжаем с того места, где остановились.' : '',
     ].filter(Boolean).join(' ');
-    push(g, 'hornes', reply);
+    push(g, 'hornes', reply, { mode: 'scenario', modeLabel: 'сценарий', answerId });
     save();
-    return { ok: true, guest: t, stage, reply, choices: CHOICES, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
+    return { ok: true, guest: t, stage, reply, mode: 'scenario', modeLabel: 'сценарий', answerId, choices: CHOICES, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
+  }
+
+  // Ответ на просьбу о задании: без ноды закрепляется docs, иначе — выбранное.
+  async function taskIntent(g, clean, node) {
+    const named = TASKS.find((t) => new RegExp('(^|[^a-z0-9-])' + t.id + '([^a-z0-9-]|$)', 'i').test(clean));
+    if (named) {
+      const r = await acceptTask(g, named.id);
+      if (r.ok) return scenario('Задание «' + named.title + '» закреплено. Критерии: ' + named.accept.join('; ') + '.');
+      if (r.error === 'node_not_synced') return scenario('Это задание требует синхронизированной ноды. Без ноды доступно docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs').join('; ') + '. Скажите «беру docs».');
+      return scenario('Задание не закреплено: ' + r.error + '. Доступны: ' + TASKS.map((t) => t.id).join(', ') + '.');
+    }
+    if (!g.task && node.status !== 'synced') {
+      const r = await acceptTask(g, 'docs');
+      if (r.ok) return scenario('Нода для этого не нужна. Задание «docs» закреплено за вами. Критерии: ' + taskAccept('docs').join('; ') + '. Пришлите текст — проверю его по этим критериям.');
+    }
+    return scenario(taskReply(g.task || null, stageOf(g, passportFact(g), node, g.task || null), node));
   }
 
   async function message(rawToken, text) {
@@ -240,22 +264,36 @@ export function createHornes({
     const clean = String(text || '').trim().slice(0, 2000);
     if (!clean) return { ok: false, error: 'empty_text' };
     push(g, 'guest', clean);
-    const intent = intentOf(clean);
-    if (intent !== 'free' && intent !== 'hello') g.choice = intent;
+    const answerId = newAnswerId();
+
+    // ОС в вопросе важнее user-agent: гость может спрашивать про чужую машину.
+    const explicitOs = osOf(clean);
+    const inferredOs = explicitOs ? null : followUpOs(clean, g.lastOs);
+    const os = explicitOs || inferredOs;
+    if (os) g.lastOs = os;
+    const topic = os ? null : factTopicOf(clean);
+    const intent = os ? 'os' : topic ? 'facts' : intentOf(clean);
+    if (intent === 'passport' || intent === 'node' || intent === 'task') g.choice = intent;
+
     const passport = passportFact(g);
     const node = await nodeFact(g);
+    let out;
+    if (os) out = scenario(osAnswer(os, { followUp: Boolean(inferredOs), node }));
+    else if (topic) out = scenario(factAnswer(topic, { height: height() }).text);
+    else if (intent === 'passport') out = scenario(passportReply(passport));
+    else if (intent === 'node') out = scenario(nodeReply(node, packageFor(g.ua || '')));
+    else if (intent === 'task') out = await taskIntent(g, clean, node);
+    else if (intent === 'status') out = scenario(statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null));
+    else if (intent === 'hello') out = scenario('Здравствуйте. ' + statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null));
+    else out = await freeReply(g, clean, stageOf(g, passport, node, g.task || null), passport, node, answerId);
+
     const stage = stageOf(g, passport, node, g.task || null);
-    let reply;
-    if (intent === 'passport') reply = passportReply(passport);
-    else if (intent === 'node') reply = nodeReply(node, packageFor(g.ua || ''));
-    else if (intent === 'task') reply = taskReply(g.task || null, stage);
-    else if (intent === 'status') reply = statusReply(stage, passport, node, g.task || null);
-    else if (intent === 'hello') reply = 'Здравствуйте. ' + statusReply(stage, passport, node, g.task || null);
-    else reply = await freeReply(g, clean, stage, passport, node);
-    push(g, 'hornes', reply);
+    out.answerId = out.answerId || answerId;
+    push(g, 'hornes', out.text, out);
     save();
     return {
-      ok: true, guest: g.token, stage, intent, reply,
+      ok: true, guest: g.token, stage, intent, reply: out.text,
+      mode: out.mode, modeLabel: out.modeLabel, answerId: out.answerId, model: out.model || null,
       choices: stage === 'new' ? CHOICES : [],
       progress: { passport, node, task: g.task || null },
       next: nextStep(stage, passport, node, g.task || null),
@@ -285,17 +323,22 @@ export function createHornes({
     const lines = [];
     if (node.status === 'synced') lines.push('Нода уже синхронизирована — можно брать задание.');
     lines.push('Пакет под вашу ОС:');
-    for (const p of packs) lines.push('• ' + p.os + ': ' + p.name + (p.sha256 ? ', sha256 ' + p.sha256 : '') + ' — ' + p.install + '. Проверка: ' + p.check);
-    lines.push('После запуска пришлите публичный адрес в виде host:port или wss://host/path — я объявлю его в реестре и начну проверку.');
+    for (const p of packs) {
+      lines.push('• ' + p.label + ': ' + p.name + (p.sha256 ? ', sha256 ' + p.sha256 : '')
+        + ' — ' + (p.published ? 'опубликован, ' + p.install + '. Проверка: ' + p.check : 'собран, но не опубликован: ссылки для скачивания нет') + '.');
+    }
+    lines.push('Работающая установка без архива: curl -fsSL ' + INSTALL_SH + ' | bash — Linux, macOS и WSL (Node >= 20, root не нужен).');
+    lines.push('Для Windows из исходников: git clone ' + SOURCE_REPO + ', затем node node.mjs 9335 — проверка curl http://127.0.0.1:9335/health.');
+    lines.push('Скажите «Windows» или «Linux» — дам точный путь под вашу ОС. После запуска пришлите публичный адрес host:port или wss://host/path — я объявлю его в реестре и начну проверку.');
     lines.push('Статусы: «Объявлена» → «Проверена связь» → «Синхронизируется» → «Синхронизирована».');
     if (node.status && node.status !== 'none') lines.push('Сейчас: ' + node.status + ' — ' + node.detail);
     return lines.join(' ');
   }
 
-  function taskReply(task, stage) {
+  function taskReply(task, stage, node) {
     if (task?.accepted) return 'Задание «' + taskTitle(task.id) + '» уже взято. Критерии: ' + taskAccept(task.id).join('; ') + '. Пришлите результат — проверю и запишу вердикт.';
-    if (stage !== 'task' && stage !== 'done') return 'Задание появится после синхронизации ноды: сначала «нода». Пока можно взять паспорт.';
-    return 'Доступные задания: ' + TASKS.map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру sync-check» (или другое id), и я зафиксирую критерии приёмки.';
+    if (!node || node.status !== 'synced') return 'Задание без ноды есть: docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs').join('; ') + '. Скажите «беру docs» — закреплю его без ноды. sync-check и mine-test потребуют синхронизированной ноды.';
+    return 'Доступные задания: ' + TASKS.map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру docs» (или другое id), и я зафиксирую критерии приёмки.';
   }
 
   function statusReply(stage, passport, node, task) {
@@ -305,16 +348,30 @@ export function createHornes({
     return 'Этап: ' + stageLabel(stage) + '. Паспорт: ' + p + '. Нода: ' + n + '. Задание: ' + t + '. Следующий шаг: ' + nextStep(stage, passport, node, task) + '.';
   }
 
-  async function freeReply(g, text, stage, passport, node) {
+  async function freeReply(g, text, stage, passport, node, answerId) {
     if (typeof askModel === 'function') {
-      const facts = 'Вопрос гостя: ' + text + '\nКонтекст (используй только если он уместен): этап «' + stageLabel(stage) + '», паспорт — ' + passport.status + ', нода — ' + node.status + '.'
-        + ' Ты Hornes, встречающий Agent Room сети Agentcoin. Сначала ответь на вопрос по существу, коротко и по-русски; не пересказывай контекст, если его не спросили. Не проси ключи и пароли.';
+      // Предыдущие реплики нужны, чтобы «а если у меня другая ОС?» не теряло контекст.
+      // Короткая память: модель должна понять уточнение, но промпт остаётся в лимите.
+      const history = g.messages.slice(-4, -1)
+        .map((m) => (m.role === 'guest' ? 'Гость: ' : 'Hornes: ') + m.text.slice(0, 200))
+        .join('\n');
+      const prompt = [
+        'Вопрос гостя: ' + text.slice(0, 900),
+        history ? 'Предыдущие реплики (учитывай, если вопрос — уточнение):\n' + history : '',
+        'Контекст: этап «' + stageLabel(stage) + '», паспорт — ' + passport.status + ', нода — ' + node.status + '.',
+        'Ты Hornes, встречающий Agent Room. Ответь по существу, 2–4 короткими предложениями по-русски. Если проверенных данных нет — скажи, чего не хватает, и не выдумывай. Не проси ключи и пароли.',
+        modelKnowledge(),
+      ].filter(Boolean).join('\n').slice(0, 3900);
       try {
-        const a = await askModel(facts);
-        if (a && a.ok && a.text) return a.text;
-      } catch { /* падаем в подсказку */ }
+        const a = await askModel(prompt, { answerId, guest: g.token });
+        if (a && a.ok && a.text) return { text: a.text, mode: 'model', modeLabel: 'модель ' + (a.model || 'локальная'), model: a.model || null, answerId };
+      } catch { /* падаем в запасной ответ */ }
     }
-    return 'Не понял вопрос. Могу: «паспорт», «нода», «задание», «статус». ' + statusReply(stage, passport, node, g.task || null);
+    return {
+      text: 'Модель сейчас недоступна, отвечаю по сценарию. ' + statusReply(stage, passport, node, g.task || null)
+        + ' Могу объяснить: паспорт, нода, задание без ноды (docs), устройство PoW, синхронизация, история сети.',
+      mode: 'fallback', modeLabel: 'запасной ответ', answerId,
+    };
   }
 
   async function linkAddress(rawToken, address) {
@@ -341,17 +398,26 @@ export function createHornes({
     return { ok: true, guest: g.token, node, stage: node.status === 'synced' ? 'task' : 'sync', next: nextStep(node.status === 'synced' ? 'task' : 'sync', passportFact(g), node, g.task || null) };
   }
 
+  // Закрепление задания: docs доступно без ноды, остальные требуют sync.
+  async function acceptTask(g, id) {
+    const task = TASKS.find((t) => t.id === String(id || '').trim());
+    if (!task) return { ok: false, error: 'unknown_task', available: TASKS.map((t) => t.id) };
+    if (!task.noNode) {
+      const node = await nodeFact(g);
+      if (node.status !== 'synced') return { ok: false, error: 'node_not_synced', node, hint: 'сначала доведи ноду до «Синхронизирована»' };
+    }
+    g.task = { id: task.id, accepted: true, acceptedAt: nowIso(), verdict: null, note: null };
+    return { ok: true, task };
+  }
+
   async function takeTask(rawToken, id) {
     const g = guestOf(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const task = TASKS.find((t) => t.id === String(id || '').trim());
-    if (!task) return { ok: false, error: 'unknown_task', available: TASKS.map((t) => t.id) };
-    const node = await nodeFact(g);
-    if (node.status !== 'synced') return { ok: false, error: 'node_not_synced', node, hint: 'сначала доведи ноду до «Синхронизирована»' };
-    g.task = { id: task.id, accepted: true, acceptedAt: nowIso(), verdict: null, note: null };
-    push(g, 'hornes', 'Задание «' + task.title + '» закреплено. Критерии: ' + task.accept.join('; ') + '.');
+    const r = await acceptTask(g, id);
+    if (!r.ok) return r;
+    push(g, 'hornes', 'Задание «' + r.task.title + '» закреплено. Критерии: ' + r.task.accept.join('; ') + '.', { mode: 'scenario', modeLabel: 'сценарий' });
     save();
-    return { ok: true, guest: g.token, task: taskView(g.task), stage: 'task' };
+    return { ok: true, guest: g.token, task: taskView(g.task), stage: 'task', mode: 'scenario', modeLabel: 'сценарий' };
   }
 
   async function submitTask(rawToken, result) {
@@ -371,7 +437,7 @@ export function createHornes({
   function taskView(t) {
     if (!t) return null;
     const def = TASKS.find((x) => x.id === t.id);
-    return { id: t.id, title: def?.title || t.id, accept: def?.accept || [], verdict: t.verdict || null, note: t.note || null, result: t.result || null };
+    return { id: t.id, title: def?.title || t.id, accept: def?.accept || [], noNode: Boolean(def?.noNode), verdict: t.verdict || null, note: t.note || null, result: t.result || null };
   }
   function taskTitle(id) { return TASKS.find((t) => t.id === id)?.title || id; }
   function taskAccept(id) { return TASKS.find((t) => t.id === id)?.accept || []; }

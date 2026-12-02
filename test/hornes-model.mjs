@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createHornesModel } from '../hornes-model.mjs';
 
 const okBody = (text) => new Response(JSON.stringify({ message: { role: 'assistant', content: text } }), { status: 200 });
@@ -24,6 +27,22 @@ test('hornes-model: секреты и пустой вопрос не уходя�
   assert.equal((await model.ask('private_key = abc123')).error, 'secrets_not_allowed');
   assert.equal((await model.ask('   ')).error, 'invalid_prompt');
   assert.equal(called, 0);
+});
+
+test('hornes-model: журнал связывает answerId с моделью и результатом', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hornes-model-'));
+  const logFile = path.join(dir, 'calls.jsonl');
+  const model = createHornesModel({ model: 'qwen2.5:1.5b', logFile, fetchFn: async () => okBody('Короткий ответ.') });
+  const guest = 'a'.repeat(48);
+  const out = await model.ask('вопрос', { answerId: 'h-test-1', guest });
+  assert.equal(out.answerId, 'h-test-1');
+  const line = JSON.parse(fs.readFileSync(logFile, 'utf8').trim());
+  assert.equal(line.answerId, 'h-test-1');
+  assert.equal(line.model, 'qwen2.5:1.5b');
+  assert.equal(line.result, 'ok');
+  assert.equal(line.ok, true);
+  assert.ok(line.guestRef);
+  assert.equal(JSON.stringify(line).includes(guest), false);
 });
 
 test('hornes-model: без модели честно сообщает, что не настроена', async () => {

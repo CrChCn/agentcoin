@@ -125,7 +125,11 @@ try {
     if (r.status !== 200) fail(`message: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
     writeGuest(r.data.guest);
     if (JSON_OUT) console.log(JSON.stringify({ base: BASE, text, answer: r.data }, null, 2));
-    else console.log(r.data.reply + '\n' + stageLine(r.data));
+    else {
+      console.log(r.data.reply);
+      console.log('режим: ' + (r.data.modeLabel || r.data.mode || '—') + (r.data.answerId ? ' · ID ответа: ' + r.data.answerId : ''));
+      console.log(stageLine(r.data));
+    }
   } else if (cmd === 'state') {
     let guest = readGuest();
     if (!guest) fail('гостевого ключа нет: сначала node scripts/hornes-cli.mjs hello');

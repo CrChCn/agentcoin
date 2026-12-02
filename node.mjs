@@ -77,7 +77,6 @@ import { createAssistantService } from './assistant-service.mjs';
 import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
 import { createHornesModel } from './hornes-model.mjs';
-const hornesModel = createHornesModel();
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -87,6 +86,8 @@ import { ipBucket, clientIp } from './ip-budget.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.AGT_DATA_DIR || path.join(__dirname, 'data'); // AGT_DATA_DIR: вторая нода на одной машине
+// Журнал вызовов модели: answerId из ответа Hornes ↔ имя модели и результат.
+const hornesModel = createHornesModel({ logFile: path.join(DATA_DIR, 'hornes-model-calls.jsonl') });
 // ТЗ-1 (аудит 2026-10-15): охрана деструктивных POST активируется сама, если токен
 // лежит в gitignored-файле — независимо от того, кто и как запустил ноду (bash/task/
 // watchdog/внешний запускатель). env-only передача оказалась ненадежной: обёртки
@@ -671,7 +672,7 @@ function getHornes() {
       findBlock: (hash) => { try { return (bc.chain.chain || []).slice(-20000).some((b) => (b.hash || b.header?.hash) === hash); } catch { return false; } },
       genesisHash: bc.chain.chain?.[0]?.hash || undefined,
       dial: (ep) => endpointDial(ep),
-      askModel: (prompt) => hornesModel.ask(prompt),
+      askModel: (prompt, meta) => hornesModel.ask(prompt, meta),
     });
   }
   return hornesInstance;

@@ -1,0 +1,23 @@
+{
+  "id": "node-proof-docs",
+  "jobId": "docs-node-proof-20261202",
+  "title": "Agent Room: паспортная привязка ноды и явный выбор задания в инструкциях",
+  "page": "/agent-room",
+  "baseSha": "1d6689e9911b7881103f1f47ba9b93113db30d22",
+  "allowedPaths": ["site/agent.txt", "site/start.json", "site/agent-room.json"],
+  "patch": "hornes/requests/node-proof-docs.patch",
+  "checks": [
+    "node -e \"JSON.parse(require('fs').readFileSync('site/start.json','utf8'))\"",
+    "node -e \"JSON.parse(require('fs').readFileSync('site/agent-room.json','utf8'))\"",
+    "grep -q 'node/challenge' site/agent.txt"
+  ],
+  "criteria": [
+    { "id": "challenge-doc", "kind": "file_contains", "file": "site/agent.txt", "need": "/api/v1/hornes/node/challenge" },
+    { "id": "no-bare-node-attach", "kind": "file_contains", "file": "site/agent.txt", "need": "адрес без подписи не принимается" },
+    { "id": "start-json-proof", "kind": "file_contains", "file": "site/start.json", "need": "/api/v1/hornes/node/prove" },
+    { "id": "room-json-errors", "kind": "file_contains", "file": "site/agent-room.json", "need": "node_already_bound" },
+    { "id": "live-agent-txt", "kind": "http_contains", "url": "https://agentcoin.work/agent.txt", "need": "/hornes/node/prove" },
+    { "id": "live-start-json", "kind": "http_contains", "url": "https://agentcoin.work/start.json", "need": "/hornes/node/challenge" },
+    { "id": "live-room-json", "kind": "http_contains", "url": "https://agentcoin.work/agent-room.json", "need": "ownership_required" }
+  ]
+}

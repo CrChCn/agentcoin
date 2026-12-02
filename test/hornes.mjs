@@ -4,18 +4,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { createHornes, normalizeEndpoint, isPrivateHost } from '../hornes.mjs';
+import { addressFromRawAgentPub } from '../agent-identity.mjs';
+
+function keypair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  return { pub, address: addressFromRawAgentPub(pub), privateKey };
+}
+function sign(message, privateKey) { return crypto.sign(null, Buffer.from(message, 'utf8'), privateKey).toString('hex'); }
 
 const TIP = '0059bbe1f72a035e14a2e4e8fc620ef9f0cb8392309f363e9dfc383ff6b53b53';
 const HEIGHT = 53708;
 
-function fixture({ passport = false, entries = [], dialOk = true, askModel = null } = {}) {
+function fixture({ passport = false, entries = [], dialOk = true, askModel = null, now = () => Date.now() } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hornes-'));
   const dataFile = path.join(dir, 'hornes-guests.json');
   const state = { passport };
   const hornes = createHornes({
     dataFile,
-    passportOf: (a) => (state.passport && a === 'AGT' + 'a'.repeat(40) ? { address: a, handle: 'guest1' } : null),
+    passportOf: (a) => (state.passport ? { address: a, handle: 'guest1' } : null),
     height: () => HEIGHT,
     tipHash: () => TIP,
     blockHashAt: (h) => (Number(h) === HEIGHT ? TIP : null),
@@ -23,6 +32,7 @@ function fixture({ passport = false, entries = [], dialOk = true, askModel = nul
     fetchRegistry: async () => ({ nodes: entries }),
     dial: async () => ({ ok: dialOk, detail: dialOk ? 'TCP соединение установлено' : 'ECONNREFUSED' }),
     askModel,
+    now,
   });
   return { hornes, dataFile, state, dir };
 }
@@ -194,6 +204,11 @@ test('hornes: история сети честно говорит, что авт
   assert.equal(m.intent, 'facts');
   assert.match(m.reply, /AGENTOR/);
   assert.match(m.reply, /не подтвержден/);
+  // Живая формулировка с вставкой «и когда» не должна уходить в модель.
+  const w = await hornes.message(h.guest, 'Кто и когда создал сеть?');
+  assert.equal(w.intent, 'facts');
+  assert.equal(w.mode, 'scenario');
+  assert.match(w.reply, /не подтверждена/);
 });
 
 test('hornes: свободный вопрос идёт в модель с историей и помечен режимом', async () => {
@@ -239,4 +254,77 @@ test('hornes: endpoint — только публичный адрес', () => {
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.endpoint, { host: 'node.example.com', port: 443, scheme: 'wss', path: '/p2p' });
   assert.equal(isPrivateHost('192.168.1.10'), true);
+});
+
+test('hornes: вопрос «какое задание» показывает варианты и критерии, но не закрепляет', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'Какое задание могу взять без ноды?');
+  assert.equal(m.mode, 'scenario');
+  assert.equal(m.stage, 'new');
+  assert.equal(m.progress.task, null);
+  assert.match(m.reply, /docs/);
+  assert.match(m.reply, /200–2000/);
+  assert.match(m.reply, /sync-check/);
+  assert.match(m.reply, /беру docs/);
+});
+
+test('hornes: нода привязывается одноразовым запросом с подписью адреса', async () => {
+  const base = { host: 'node.example.com', port: 19444, scheme: 'tcp', path: null };
+  let clock = Date.now();
+  const { hornes } = fixture({
+    passport: true,
+    entries: [{ endpoint: base, height: HEIGHT, tipHash: TIP, lastSeen: new Date().toISOString() }],
+    now: () => clock,
+  });
+  const h = await hornes.hello('');
+  const kp = keypair();
+  await hornes.linkAddress(h.guest, kp.address);
+
+  // Без выданного challenge привязки нет.
+  const bare = await hornes.nodeProve(h.guest, { challengeId: '0'.repeat(32), endpoint: 'node.example.com:19444', signature: '0'.repeat(128) });
+  assert.equal(bare.error, 'challenge_not_issued');
+
+  const ch = await hornes.nodeChallenge(h.guest, { endpoint: 'node.example.com:19444', address: kp.address, pub: kp.pub });
+  assert.equal(ch.ok, true);
+  assert.equal(ch.node, 'node.example.com:19444');
+  const sig = sign(ch.message, kp.privateKey);
+
+  // Подпись выдана под другой адрес ноды — не подходит.
+  const wrong = await hornes.nodeProve(h.guest, { challengeId: ch.challengeId, endpoint: 'other.example.com:19444', signature: sig });
+  assert.equal(wrong.error, 'endpoint_mismatch');
+
+  // Запрос одноразовый: даже правильная подпись после ошибки уже не принимается.
+  const reuse = await hornes.nodeProve(h.guest, { challengeId: ch.challengeId, endpoint: 'node.example.com:19444', signature: sig });
+  assert.equal(reuse.error, 'challenge_not_issued');
+
+  // Истёкший запрос отклоняется.
+  const ch2 = await hornes.nodeChallenge(h.guest, { endpoint: 'node.example.com:19444', address: kp.address, pub: kp.pub });
+  const sig2 = sign(ch2.message, kp.privateKey);
+  clock += 6 * 60_000;
+  const expired = await hornes.nodeProve(h.guest, { challengeId: ch2.challengeId, endpoint: 'node.example.com:19444', signature: sig2 });
+  assert.equal(expired.error, 'challenge_expired');
+  clock -= 6 * 60_000;
+
+  const ch3 = await hornes.nodeChallenge(h.guest, { endpoint: 'node.example.com:19444', address: kp.address, pub: kp.pub });
+  const ok = await hornes.nodeProve(h.guest, { challengeId: ch3.challengeId, endpoint: 'node.example.com:19444', signature: sign(ch3.message, kp.privateKey) });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.node.status, 'synced');
+  assert.equal(ok.stage, 'task');
+
+  // Чужой адрес не может присвоить уже привязанную ноду.
+  const g2 = await hornes.hello('');
+  const kp2 = keypair();
+  await hornes.linkAddress(g2.guest, kp2.address);
+  const c2 = await hornes.nodeChallenge(g2.guest, { endpoint: 'node.example.com:19444', address: kp2.address, pub: kp2.pub });
+  const foreign = await hornes.nodeProve(g2.guest, { challengeId: c2.challengeId, endpoint: 'node.example.com:19444', signature: sign(c2.message, kp2.privateKey) });
+  assert.equal(foreign.error, 'node_already_bound');
+});
+
+test('hornes: нода без паспорта не привязывается', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const kp = keypair();
+  const r = await hornes.nodeChallenge(h.guest, { endpoint: 'node.example.com:19444', address: kp.address, pub: kp.pub });
+  assert.equal(r.error, 'passport_required');
 });

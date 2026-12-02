@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import https from 'node:https';
 import http from 'node:http';
 import { PACKAGES, packagesForOs, osFromUa, osOf, followUpOs, factTopicOf, factAnswer, osAnswer, modelKnowledge, INSTALL_SH, SOURCE_REPO } from './hornes-facts.mjs';
+import { createOwnershipChallenge, verifyOwnershipSignature } from './ownership-proof.mjs';
 
 const MAX_MESSAGES = 40;
 const TTL_MS = 14 * 24 * 3600 * 1000;
@@ -164,7 +165,7 @@ export function createHornes({
       && Number(n.endpoint.port) === Number(ep.port));
     if (!hit) return { status: 'not_announced', detail: 'в реестре нет записи для ' + ep.host + ':' + ep.port };
     const reach = dial ? await dial(ep) : { ok: false, detail: 'проверка соединения недоступна' };
-    if (!reach.ok) return { status: 'announced', detail: reach.detail || 'объявлена, но соединение не установлено', height: hit.height };
+    if (!reach.ok) return { status: 'announced', detail: reach.detail || 'объявлена, но соединение не установлено', height: hit.height, checkedAt: nowIso() };
     const our = height();
     const tip = Number(hit.height) || 0;
     // Пустая цепь не может подтвердить общую высоту — говорим прямо, а не угадываем.
@@ -173,10 +174,11 @@ export function createHornes({
     const mineHash = common ? blockHashAt(common) : null;
     const sameChain = Boolean(hit.tipHash && mineHash && String(hit.tipHash).toLowerCase() === String(mineHash).toLowerCase());
     const fresh = hit.lastSeen ? (now() - Date.parse(hit.lastSeen) < 180000) : false;
-    if (sameChain && tip >= our - 2 && fresh) return { status: 'synced', detail: 'tip на высоте ' + common + ' совпал, вершина свежая', height: tip };
-    if (tip < our - 2) return { status: 'syncing', detail: 'нода на ' + tip + ', сеть на ' + our + ' — догоняет', height: tip };
-    if (!sameChain) return { status: 'syncing', detail: 'высота ' + tip + ', но блок на общей высоте не совпал — догоняет или другая цепь', height: tip };
-    return { status: 'syncing', detail: 'вершина устарела — ждём свежее объявление', height: tip };
+    const checkedAt = nowIso();
+    if (sameChain && tip >= our - 2 && fresh) return { status: 'synced', detail: 'tip на высоте ' + common + ' совпал, вершина свежая', height: tip, checkedAt };
+    if (tip < our - 2) return { status: 'syncing', detail: 'нода на ' + tip + ', сеть на ' + our + ' — догоняет', height: tip, checkedAt };
+    if (!sameChain) return { status: 'syncing', detail: 'высота ' + tip + ', но блок на общей высоте не совпал — догоняет или другая цепь', height: tip, checkedAt };
+    return { status: 'syncing', detail: 'вершина устарела — ждём свежее объявление', height: tip, checkedAt };
   }
 
   function stageOf(g, passport, node, task) {
@@ -185,7 +187,9 @@ export function createHornes({
     if (node?.status === 'synced') return 'task';
     if (node?.status && node.status !== 'none') return 'sync';
     if (passport?.status === 'issued') return 'node';
-    return g.choice || 'new';
+    // «Спросил про задание» — не этап: этап «первое задание» начинается только
+    // с закреплённого задания (task.accepted выше), иначе гость остаётся в начале.
+    return g.choice && g.choice !== 'task' ? g.choice : 'new';
   }
 
   function scenario(text) { return { text, mode: 'scenario', modeLabel: 'сценарий' }; }
@@ -247,7 +251,8 @@ export function createHornes({
     return { ok: true, guest: t, stage, reply, mode: 'scenario', modeLabel: 'сценарий', answerId, choices: CHOICES, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
   }
 
-  // Ответ на просьбу о задании: без ноды закрепляется docs, иначе — выбранное.
+  // Задание закрепляется только по явному выбору гостя. Вопрос «какое задание
+  // могу взять» получает список с критериями, но ничего не закрепляет.
   async function taskIntent(g, clean, node) {
     const named = TASKS.find((t) => new RegExp('(^|[^a-z0-9-])' + t.id + '([^a-z0-9-]|$)', 'i').test(clean));
     if (named) {
@@ -256,11 +261,23 @@ export function createHornes({
       if (r.error === 'node_not_synced') return scenario('Это задание требует синхронизированной ноды. Без ноды доступно docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs').join('; ') + '. Скажите «беру docs».');
       return scenario('Задание не закреплено: ' + r.error + '. Доступны: ' + TASKS.map((t) => t.id).join(', ') + '.');
     }
-    if (!g.task && node.status !== 'synced') {
+    const explicit = /(дай|дайте|беру|возьму|выбира|закреп|хочу\s+(?:взять|задани))/i.test(clean);
+    if (explicit && !g.task && node.status !== 'synced') {
       const r = await acceptTask(g, 'docs');
       if (r.ok) return scenario('Нода для этого не нужна. Задание «docs» закреплено за вами. Критерии: ' + taskAccept('docs').join('; ') + '. Пришлите текст — проверю его по этим критериям.');
     }
-    return scenario(taskReply(g.task || null, stageOf(g, passportFact(g), node, g.task || null), node));
+    return scenario(taskListReply(g.task || null, node));
+  }
+
+  function taskListReply(task, node) {
+    if (task?.accepted) return taskReply(task, null, node);
+    const lines = ['Доступные задания:'];
+    for (const t of TASKS) {
+      const open = t.noNode || node.status === 'synced';
+      lines.push('• ' + t.id + ' — ' + t.title + (t.noNode ? ' (без ноды)' : open ? '' : ' (нужна синхронизированная нода)') + '. Критерии: ' + t.accept.join('; ') + '.');
+    }
+    lines.push('Скажите «беру docs» — закреплю выбранное задание с этими критериями; без явного выбора ничего не закрепляется.');
+    return lines.join(' ');
   }
 
   async function message(rawToken, text) {
@@ -342,8 +359,7 @@ export function createHornes({
 
   function taskReply(task, stage, node) {
     if (task?.accepted) return 'Задание «' + taskTitle(task.id) + '» уже взято. Критерии: ' + taskAccept(task.id).join('; ') + '. Пришлите результат — проверю и запишу вердикт.';
-    if (!node || node.status !== 'synced') return 'Задание без ноды есть: docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs').join('; ') + '. Скажите «беру docs» — закреплю его без ноды. sync-check и mine-test потребуют синхронизированной ноды.';
-    return 'Доступные задания: ' + TASKS.map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру docs» (или другое id), и я зафиксирую критерии приёмки.';
+    return taskListReply(null, node || { status: 'none' });
   }
 
   function statusReply(stage, passport, node, task) {
@@ -403,6 +419,75 @@ export function createHornes({
     push(g, 'hornes', 'Адрес объявлен: ' + ep.endpoint.host + ':' + ep.endpoint.port + '. Статус: ' + node.status + ' — ' + node.detail);
     save();
     return { ok: true, guest: g.token, node, stage: node.status === 'synced' ? 'task' : 'sync', next: nextStep(node.status === 'synced' ? 'task' : 'sync', passportFact(g), node, g.task || null) };
+  }
+
+  // ---- привязка ноды: паспорт + объявленный адрес + ключ в одном одноразовом запросе ----
+  const nodeChallenges = new Map();
+  const NODE_CHALLENGE_TTL_MS = 5 * 60_000;
+  const nodeKeyOf = (ep) => String(ep.host).toLowerCase() + ':' + Number(ep.port);
+
+  async function nodeChallenge(rawToken, input = {}) {
+    const g = guestOf(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const ep = normalizeEndpoint(input.endpoint);
+    if (!ep.ok) return { ok: false, error: ep.reason };
+    // Паспорт — обязательное условие: иначе привязка ноды ничего не подтверждает.
+    const p = passportFact(g);
+    if (p.status !== 'issued') {
+      return { ok: false, error: 'passport_required', hint: 'подтвердите паспорт: POST /hornes/link {guest,address} после записи в реестре' };
+    }
+    const address = String(input.address || g.address || '').trim();
+    if (p.address && address !== p.address) return { ok: false, error: 'address_mismatch', hint: 'подписывает адрес, привязанный к сессии' };
+    let challenge;
+    try {
+      challenge = createOwnershipChallenge(
+        { address, pub: input.pub, node: nodeKeyOf(ep.endpoint) },
+        { now: now(), ttlMs: NODE_CHALLENGE_TTL_MS },
+      );
+    } catch (e) { return { ok: false, error: String(e.code || 'challenge_failed'), hint: 'публичный ключ должен соответствовать адресу' }; }
+    for (const [id, c] of nodeChallenges) if (c.challenge.expiresAt <= now()) nodeChallenges.delete(id);
+    if (nodeChallenges.size >= 200) return { ok: false, error: 'challenge_capacity' };
+    nodeChallenges.set(challenge.challengeId, { challenge, guest: g.token, endpoint: nodeKeyOf(ep.endpoint) });
+    return {
+      ok: true, guest: g.token, challengeId: challenge.challengeId,
+      message: challenge.message, expiresAt: new Date(challenge.expiresAt).toISOString(),
+      node: nodeKeyOf(ep.endpoint),
+      next: 'подпишите message ключом адреса (ed25519) и пришлите POST /hornes/node/prove {guest,challengeId,endpoint,signature}',
+    };
+  }
+
+  async function nodeProve(rawToken, input = {}) {
+    const g = guestOf(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const id = String(input.challengeId || '');
+    const entry = nodeChallenges.get(id);
+    if (!entry || entry.guest !== g.token) return { ok: false, error: 'challenge_not_issued', hint: 'запросите новый: POST /hornes/node/challenge' };
+    nodeChallenges.delete(id); // одноразовый: повторная отправка уже не пройдёт
+    const ep = normalizeEndpoint(input.endpoint);
+    if (!ep.ok) return { ok: false, error: ep.reason };
+    const key = nodeKeyOf(ep.endpoint);
+    if (key !== entry.challenge.node) return { ok: false, error: 'endpoint_mismatch', hint: 'подпись выдана под другой публичный адрес ноды' };
+    try { verifyOwnershipSignature(entry.challenge, input.signature, { now: now() }); }
+    catch (e) { return { ok: false, error: String(e.code || 'invalid_signature'), hint: 'подпишите ровно message из challenge ключом адреса' }; }
+    const addr = entry.challenge.address;
+    if (!state.nodes || typeof state.nodes !== 'object') state.nodes = {};
+    const bound = state.nodes[key];
+    if (bound && bound.address !== addr) return { ok: false, error: 'node_already_bound', hint: 'эта нода уже привязана к другому адресу' };
+    const other = Object.entries(state.nodes).find(([k, v]) => v && v.address === addr && k !== key);
+    if (other) return { ok: false, error: 'address_already_bound', hint: 'к адресу уже привязана нода ' + other[0] };
+    if (g.node?.endpoint && nodeKeyOf(g.node.endpoint) !== key) {
+      return { ok: false, error: 'guest_already_bound', hint: 'к сессии уже привязана нода ' + nodeKeyOf(g.node.endpoint) };
+    }
+    state.nodes[key] = { address: addr, challengeId: id, boundAt: nowIso(), verifiedAt: nowIso(), lastCheck: nowIso() };
+    g.node = { endpoint: ep.endpoint, at: nowIso(), address: addr, verifiedAt: nowIso(), challengeId: id };
+    const node = await nodeFact(g);
+    state.nodes[key].lastCheck = nowIso();
+    push(g, 'hornes', 'Владение нодой подтверждено подписью адреса ' + addr + '. Адрес ноды ' + key + '. Статус: ' + node.status + ' — ' + node.detail);
+    save();
+    return {
+      ok: true, guest: g.token, node, stage: node.status === 'synced' ? 'task' : 'sync',
+      next: nextStep(node.status === 'synced' ? 'task' : 'sync', passportFact(g), node, g.task || null),
+    };
   }
 
   // Закрепление задания: docs доступно без ноды, остальные требуют sync.
@@ -466,7 +551,7 @@ export function createHornes({
     };
   }
 
-  return { hello, message, stateFor, linkAddress, attachNode, takeTask, submitTask, TASKS, CHOICES, _file: file };
+  return { hello, message, stateFor, linkAddress, attachNode, nodeChallenge, nodeProve, takeTask, submitTask, TASKS, CHOICES, _file: file };
 }
 
 // ---- утилиты ---------------------------------------------------------------

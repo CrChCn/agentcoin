@@ -7,7 +7,7 @@
    Лимит считается по clientIp() из ip-budget.mjs (за прокси — по X-Forwarded-For). */
 'use strict';
 
-const POST_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/task', '/hornes/task/submit']);
+const POST_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/node/challenge', '/hornes/node/prove', '/hornes/task', '/hornes/task/submit']);
 const GUEST_RE = /^[0-9a-f]{48}$/;
 const WINDOW_MS = 60_000;
 const LIMITS = { hello: 10, message: 20, action: 10, state: 60 };
@@ -79,9 +79,20 @@ export async function handleHornes({ req, res, url, json, readBody, hornes, ip =
     const out = await hornes.linkAddress(guest, input.address);
     return json(res, out.ok ? 200 : 400, out);
   }
+  if (p === '/hornes/node/challenge') {
+    const out = await hornes.nodeChallenge(guest, input);
+    return json(res, out.ok ? 200 : 409, out);
+  }
+  if (p === '/hornes/node/prove' || (p === '/hornes/node' && input.challengeId && input.signature)) {
+    const out = await hornes.nodeProve(guest, input);
+    return json(res, out.ok ? 200 : 409, out);
+  }
   if (p === '/hornes/node') {
-    const out = await hornes.attachNode(guest, input.endpoint);
-    return json(res, out.ok ? 200 : 400, out);
+    // Адрес без подписи больше не привязывается: сначала одноразовый запрос.
+    return json(res, 409, {
+      ok: false, error: 'ownership_required',
+      hint: 'POST /hornes/node/challenge {guest,endpoint,address,pub} → подпишите message ключом адреса → POST /hornes/node/prove {guest,challengeId,endpoint,signature}',
+    });
   }
   if (p === '/hornes/task') {
     const out = await hornes.takeTask(guest, input.id);

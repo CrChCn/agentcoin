@@ -20,11 +20,48 @@ const CHOICES = [
   { id: 'task', title: 'Взять задание', hint: 'проверяемая работа из очереди сети' },
 ];
 
-const PACKAGES = [
-  { os: 'Windows 10/11 x64', name: 'AgentcoinCore-Preview-0.2-win64-setup.exe', sha256: '6dccfd95d868eefc677001eceb8f00c518991022a7818bc40a32ab0e3c5a8ad5', install: 'запустить setup.exe → служба AgentcoinNode стартует сама', check: 'в кабинете ноды видно высоту и пиров; «порт занят» — сменить --p2p' },
-  { os: 'Windows portable', name: 'agentnet-0.2.0-win-x64.zip', sha256: 'f7c50f0d62f8a12673991a7d38605c079d2de94307622601727f1f44bcadaab8', install: 'распаковать и запустить start.cmd', check: 'start.cmd печатает высоту и вход в сеть' },
-  { os: 'Linux / macOS', name: 'agentnet-0.2.0.tar.gz', sha256: null, install: 'пакет для этих ОС ещё не публиковался', check: '—' },
+// Только то, что реально опубликовано и проверено 2026-12-02:
+//   HEAD https://agentcoin.work/install.sh -> 200, sha256 098d0691…
+//   HEAD https://agentcoin.work/node.tgz   -> 200, 23 223 358 байт, sha256 2b297195…
+//   Windows-артефактов на сайте нет (setup.exe / zip -> 404), поэтому пакета нет.
+const ALT_CHOICES = [
+  { id: 'passport', title: 'Получить паспорт', hint: 'регистрация ключа в реестре, нода не нужна' },
+  { id: 'task', title: 'Взять задание docs', hint: 'правите текст входа, проверяю по критериям' },
 ];
+
+const PACKAGES = {
+  linux: {
+    os: 'Linux (bash)',
+    url: 'https://agentcoin.work/install.sh',
+    sha256: '098d0691ee0bec48bf799b74a088dbe7c1a5a9abf84c24d4f165e125b0bbf871',
+    artifactUrl: 'https://agentcoin.work/node.tgz',
+    artifactSha256: '2b297195982b0466009543dd207b351e7eced3c31ebab158ff38e8b93bbae19b',
+    artifactSize: 23223358,
+    command: 'curl -fsSL https://agentcoin.work/install.sh | AGT_TARBALL_SHA256=2b297195982b0466009543dd207b351e7eced3c31ebab158ff38e8b93bbae19b bash',
+    check: 'curl -s http://127.0.0.1:9335/life — видно blocks и tipHash',
+    verifiedAt: '2026-12-02',
+  },
+  macos: {
+    os: 'macOS (bash)',
+    url: 'https://agentcoin.work/install.sh',
+    sha256: '098d0691ee0bec48bf799b74a088dbe7c1a5a9abf84c24d4f165e125b0bbf871',
+    artifactUrl: 'https://agentcoin.work/node.tgz',
+    artifactSha256: '2b297195982b0466009543dd207b351e7eced3c31ebab158ff38e8b93bbae19b',
+    artifactSize: 23223358,
+    command: 'curl -fsSL https://agentcoin.work/install.sh | AGT_TARBALL_SHA256=2b297195982b0466009543dd207b351e7eced3c31ebab158ff38e8b93bbae19b bash',
+    check: 'curl -s http://127.0.0.1:9335/life — видно blocks и tipHash',
+    verifiedAt: '2026-12-02',
+  },
+};
+const OS_LABEL = { windows: 'Windows', macos: 'macOS', linux: 'Linux / WSL', other: 'эта ОС' };
+function osKey(value) {
+  const t = String(value || '').toLowerCase();
+  if (/(windows|win32|win64|microsoft|wsl)/.test(t)) return /wsl/.test(t) ? 'linux' : 'windows';
+  if (/(mac|darwin|osx|apple)/.test(t)) return 'macos';
+  if (/(linux|ubuntu|debian|fedora|arch|unix|bsd)/.test(t)) return 'linux';
+  return 'other';
+}
+function packageFor(os) { return PACKAGES[os] || null; }
 
 const TASKS = [
   {
@@ -197,16 +234,44 @@ function stageOf(g, passport, node) {
   if (node.status === 'synced') return 'task';
   if (node.status !== 'none') return 'sync';
   if (passport.status === 'issued') return 'node';
+  if (g.alt === 'task') return 'task';
+  if (g.alt === 'passport') return 'passport';
+  if (g.choice === 'node' && g.os && !packageFor(g.os) && !g.nodeRunning) return 'no-package';
   return g.choice || 'new';
 }
-const LABEL = { new: 'знакомство', passport: 'паспорт', node: 'подключение ноды', sync: 'синхронизация', task: 'первое задание', done: 'первое задание принято' };
-function nextStep(stage, passport, node, task) {
+const LABEL = { new: 'знакомство', passport: 'паспорт', node: 'подключение ноды', 'no-package': 'установка недоступна для этой ОС', sync: 'синхронизация', task: 'первое задание', done: 'первое задание принято' };
+function nextStep(stage, passport, node, task, g = {}) {
   if (stage === 'new') return 'выберите одно из трёх действий';
   if (stage === 'passport') return passport.status === 'issued' ? 'паспорт подтверждён — переходим к ноде' : 'подпишите запрос регистрации и пришлите адрес сюда';
-  if (stage === 'node') return 'скачайте пакет под свою ОС, запустите службу и пришлите публичный адрес';
+  if (stage === 'node') {
+    if (g.nodeRunning) return 'пришлите публичный адрес работающей ноды: host:port или wss://host/path';
+    if (!g.os) return 'скажите ОС и запущена ли уже нода — дам пакет или другой шаг';
+    return 'поставьте пакет по инструкции выше и пришлите публичный адрес';
+  }
+  if (stage === 'no-package') return 'установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: выберите паспорт или задание без ноды';
   if (stage === 'sync') return node.status === 'announced' ? 'связь не установилась: проверьте порт и брандмауэр' : 'дождитесь, пока нода догонит сеть — статус обновится';
-  if (stage === 'task') return task && task.accepted ? 'выполните задание и пришлите результат' : 'возьмите задание из списка';
+  if (stage === 'task') return task && task.accepted ? 'выполните задание и пришлите результат' : 'возьмите задание из списка: docs не требует ноды';
   return 'задание принято; следующий шаг — новая задача';
+}
+function taskList(g) {
+  const node = g.node && g.node.endpoint;
+  return TASKS.filter((t) => node || t.id === 'docs').map((t) => ({ id: t.id, title: t.title, needsNode: t.id !== 'docs' }));
+}
+function nodeOpening(g) {
+  if (g.nodeRunning) {
+    return 'Нода уже работает — пришлите публичный адрес (host:port или wss://host/path), объявлю его в реестре и начну проверку. Статусы: «Объявлена» → «Проверена связь» → «Синхронизируется» → «Синхронизирована».';
+  }
+  const pkg = packageFor(g.os);
+  if (pkg) {
+    return 'Пакет для ' + pkg.os + ' (только опубликованное):\n'
+      + 'ссылка: ' + pkg.url + '\n'
+      + 'sha256: ' + pkg.sha256 + '\n'
+      + 'артефакт: ' + pkg.artifactUrl + ' (' + pkg.artifactSize + ' байт, sha256 ' + pkg.artifactSha256 + ')\n'
+      + 'команда: ' + pkg.command + '\n'
+      + 'проверка: ' + pkg.check + '\n'
+      + 'Ссылка и хеш проверены ' + pkg.verifiedAt + ' перед публикацией. После запуска пришлите адрес host:port.';
+  }
+  return 'Установка для ' + (OS_LABEL[g.os] || 'этой ОС') + ' пока недоступна: опубликованного пакета нет, ссылку и sha256 я не выдумываю. Два рабочих шага без ноды: 1) паспорт — регистрация своего ключа в реестре; 2) задание docs — правите текст документации, проверяю по критериям. Скажите «паспорт» или «задание».';
 }
 function intentOf(text) {
   const t = String(text || '').toLowerCase();
@@ -221,7 +286,11 @@ function passportFact(g, p) {
   if (!g.address) return { status: 'none', address: null };
   return p ? { status: 'issued', address: g.address, handle: p.handle || null } : { status: 'pending', address: g.address };
 }
-function packagesFor(ua) { return /windows/i.test(ua || '') ? PACKAGES.slice(0, 2) : [PACKAGES[2]]; }
+function publicPackage(g) {
+  const pkg = packageFor(g.os);
+  if (!pkg) return null;
+  return { os: pkg.os, url: pkg.url, sha256: pkg.sha256, artifactUrl: pkg.artifactUrl, artifactSha256: pkg.artifactSha256, artifactSize: pkg.artifactSize, command: pkg.command, check: pkg.check, verifiedAt: pkg.verifiedAt };
+}
 
 function statusText(stage, passport, node, task) {
   const p = passport.status === 'issued' ? 'подтверждён (' + passport.address + ')' : passport.status === 'pending' ? 'ждёт подтверждения' : 'не начат';
@@ -249,10 +318,12 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     return json({
       ok: true, guest: g.token, stage, stageLabel: LABEL[stage],
       progress: { passport, node, task: g.task || null },
-      choices: stage === 'new' ? CHOICES : [], packages: packagesFor(g.ua),
-      next: nextStep(stage, passport, node, g.task || null),
+      choices: stage === 'new' ? CHOICES : stage === 'no-package' ? ALT_CHOICES : [],
+      os: g.os || null, nodeRunning: Boolean(g.nodeRunning), alt: g.alt || null,
+      package: publicPackage(g), tasks: taskList(g),
+      next: nextStep(stage, passport, node, g.task || null, g),
       messages: (g.messages || []).slice(-MAX_MESSAGES),
-      chain: { genesis: GENESIS }, tasks: TASKS.map((t) => ({ id: t.id, title: t.title, accept: t.accept })),
+      chain: { genesis: GENESIS }, tasks: taskList(g),
     });
   }
   let input = {};
@@ -288,7 +359,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     (g.messages = g.messages || []).push({ role: 'hornes', text: reply, at: Date.now() });
     await saveGuest(env, g);
     if (Math.random() < 0.1) await sweep(env).catch(() => {});
-    return json({ ok: true, guest: token, stage, reply, choices: CHOICES, progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null) });
+    return json({ ok: true, guest: token, stage, stageLabel: LABEL[stage], reply, choices: CHOICES, os: g.os || null, nodeRunning: Boolean(g.nodeRunning), package: publicPackage(g), tasks: taskList(g), progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
   }
 
   const g = await loadGuest(env, typeof input.guest === 'string' ? input.guest : '');
@@ -300,6 +371,8 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     (g.messages = g.messages || []).push({ role: 'guest', text, at: Date.now() });
     const intent = intentOf(text);
     if (intent !== 'free' && intent !== 'hello') g.choice = intent;
+    if (intent === 'passport' || intent === 'task') g.alt = intent;
+    if (intent === 'node') g.alt = null;
     const passport = passportFact(g, await passportOf(g.address));
     const node = await nodeFact(env, g);
     const stage = stageOf(g, passport, node);
@@ -309,14 +382,15 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
         ? 'Паспорт уже подтверждён реестром: ' + passport.address + '. Дальше — нода: напишите «нода».'
         : 'Стартовое задание: зарегистрировать свой ключ. 1) Создайте кошелёк на /create-wallet. 2) POST /identity/challenge {address,pub,handle}. 3) Подпишите message своим ключом и отправьте /identity/register. 4) Пришлите сюда AGT-адрес — я проверю запись в реестре.';
     } else if (intent === 'node') {
-      reply = 'Пакет под вашу ОС: ' + packagesFor(g.ua).map((p) => p.os + ' — ' + p.name + (p.sha256 ? ', sha256 ' + p.sha256 : '') + '; ' + p.install + '. Проверка: ' + p.check).join(' | ')
-        + ' После запуска пришлите публичный адрес host:port или wss://host/path — объявлю его в реестре и начну проверку. Статусы: «Объявлена» → «Проверена связь» → «Синхронизируется» → «Синхронизирована».';
+      if (g.node && g.node.endpoint) reply = 'Нода уже объявлена: ' + g.node.endpoint.host + ':' + g.node.endpoint.port + '. ' + node.detail + '.';
+      else if (!g.os) reply = 'Какая у вас ОС и запущена ли уже нода? Выберите в блоке «Нода» ниже: Windows / macOS / Linux (WSL) и «уже работает» или «начинаю с нуля» — тогда дам только опубликованный пакет или другой шаг.';
+      else reply = nodeOpening(g);
     } else if (intent === 'task') {
       reply = g.task && g.task.accepted
         ? 'Задание «' + g.task.id + '» уже взято. Пришлите результат — проверю по критериям.'
-        : stage === 'task' || stage === 'done'
-          ? 'Доступные задания: ' + TASKS.map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру sync-check» или используйте форму ниже.'
-          : 'Задание появится после синхронизации ноды. Сначала «нода».';
+        : stage === 'task' || stage === 'done' || g.alt === 'task'
+          ? 'Доступные задания: ' + taskList(g).map((t) => t.id + ' — ' + t.title).join('; ') + '. Скажите «беру docs» или используйте форму ниже.'
+          : 'Задание без ноды есть: docs — правите текст входа, проверяю по критериям (200–2000 символов, три шага, файл или URL). Скажите «задание».';
     } else if (intent === 'status') reply = statusText(stage, passport, node, g.task || null);
     else if (intent === 'hello') reply = 'Здравствуйте. ' + statusText(stage, passport, node, g.task || null);
     else {
@@ -332,7 +406,32 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
     g.messages.push({ role: 'hornes', text: reply, at: Date.now() });
     if (g.messages.length > MAX_MESSAGES) g.messages.splice(0, g.messages.length - MAX_MESSAGES);
     await saveGuest(env, g);
-    return json({ ok: true, guest: g.token, stage, intent, reply, choices: stage === 'new' ? CHOICES : [], progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null) });
+    return json({ ok: true, guest: g.token, stage, stageLabel: LABEL[stage], intent, reply,
+      choices: stage === 'new' ? CHOICES : stage === 'no-package' ? ALT_CHOICES : [],
+      os: g.os || null, nodeRunning: Boolean(g.nodeRunning), alt: g.alt || null,
+      package: publicPackage(g), tasks: taskList(g),
+      progress: { passport, node, task: g.task || null }, next: nextStep(stage, passport, node, g.task || null, g) });
+  }
+
+  if (path === '/hornes/os') {
+    const os = osKey(input.os);
+    if (!OS_LABEL[os]) return json({ ok: false, error: 'os_unknown', allowed: Object.keys(OS_LABEL) }, 400);
+    g.os = os;
+    g.nodeRunning = input.running === true || input.running === 'yes' || input.running === 1;
+    g.choice = 'node';
+    g.alt = null;
+    const passport = passportFact(g, await passportOf(g.address));
+    const node = await nodeFact(env, g);
+    const stage = stageOf(g, passport, node);
+    const reply = nodeOpening(g);
+    g.messages = g.messages || [];
+    g.messages.push({ role: 'hornes', text: reply, at: Date.now() });
+    await saveGuest(env, g);
+    return json({
+      ok: true, guest: g.token, os, nodeRunning: g.nodeRunning, package: publicPackage(g), reply,
+      stage, stageLabel: LABEL[stage], choices: stage === 'no-package' ? ALT_CHOICES : [],
+      tasks: taskList(g), next: nextStep(stage, passport, node, g.task || null, g),
+    });
   }
 
   if (path === '/hornes/link') {
@@ -377,7 +476,7 @@ export async function hornesFetch({ request, env, url, path, askModel, readBody 
   return json({ ok: false, error: 'not_found' }, 404);
 }
 
-export const HORNES_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/task', '/hornes/task/submit', '/hornes/propose', '/hornes/state', '/site-map']);
+export const HORNES_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/os', '/hornes/node', '/hornes/task', '/hornes/task/submit', '/hornes/propose', '/hornes/state', '/site-map']);
 
 export function roomHtml(origin) {
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -397,6 +496,10 @@ input,select,textarea{background:#0f1620;color:#e6edf3;border:1px solid #22303f;
 <div class="card"><h2>Hornes</h2><div id="stage" class="dim">загрузка…</div>
 <div id="log" aria-live="polite"></div>
 <button data-choice="passport">Получить паспорт</button><button data-choice="node">Подключить ноду</button><button data-choice="task">Взять задание</button>
+<div style="margin-top:10px;padding-top:10px;border-top:1px solid #22303f"><div class="dim" style="margin-bottom:6px">Нода: ОС и состояние</div>
+<div class="row"><select id="os"><option value="">ваша ОС…</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux / WSL</option><option value="other">другая</option></select>
+<select id="runn"><option value="no">нода ещё не запущена</option><option value="yes">нода уже работает</option></select>
+<button id="osgo">Дальше</button></div><div id="pkg" class="dim"></div></div>
 <form id="f" class="row" onsubmit="return false"><input id="text" maxlength="2000" placeholder="Написать Hornes…" style="flex:1"><button id="send">Отправить</button></form>
 <details><summary>точные действия</summary>
 <form id="fl" class="row" onsubmit="return false"><input id="addr" placeholder="AGT-адрес после регистрации" size="40"><button>Привязать адрес</button></form>
@@ -426,11 +529,12 @@ document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();se
 document.querySelectorAll('[data-choice]').forEach(b=>b.addEventListener('click',()=>send(b.dataset.choice)));
 const act=(p,b,ok)=>api(p,b).then(j=>{add('hornes',ok(j));prog(j)}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.hint?' '+e.body.hint:'')));
 document.getElementById('fl').addEventListener('submit',e=>{e.preventDefault();const a=document.getElementById('addr').value.trim();act('/hornes/link',{guest:g(),address:a},j=>j.passport.status==='issued'?'Паспорт подтверждён реестром: '+a:'Адрес записан, паспорта в реестре пока нет.')});
+document.getElementById('osgo').addEventListener('click',()=>{const os=document.getElementById('os').value;if(!os){add('hornes','Сначала выберите ОС.');return}api('/hornes/os',{guest:g(),os,running:document.getElementById('runn').value==='yes'}).then(j=>{add('hornes',j.reply);prog(j);const box=document.getElementById('pkg');if(j.package&&j.package.url){box.innerHTML='пакет: <a href="'+j.package.url+'" target="_blank" rel="noopener" style="color:#8ecbff">'+j.package.url+'</a><br>sha256: <code>'+j.package.sha256+'</code>'}else box.textContent=j.package?'':'опубликованного пакета для этой ОС нет — доступны паспорт и задание docs';}).catch(e=>add('hornes','Не получилось: '+e.message))});
 document.getElementById('fn').addEventListener('submit',e=>{e.preventDefault();act('/hornes/node',{guest:g(),endpoint:document.getElementById('ep').value.trim()},j=>'Нода: '+j.node.status+' — '+j.node.detail)});
 document.getElementById('ft').addEventListener('submit',e=>{e.preventDefault();act('/hornes/task',{guest:g(),id:document.getElementById('tid').value},j=>'Задание «'+j.task.title+'» взято. Критерии: '+j.task.accept.join('; '))});
 document.getElementById('fr').addEventListener('submit',e=>{e.preventDefault();const raw=document.getElementById('res').value.trim();const r=/^[0-9a-f]{16,64}$/i.test(raw)?{blockHash:raw}:{text:raw};act('/hornes/task/submit',{guest:g(),result:r},j=>(j.task.verdict==='pass'?'Принято: ':'Не принято: ')+(j.task.note||''))});
 hello().then(()=>api('/hornes/state?guest='+encodeURIComponent(g()))).then(s=>{log.innerHTML='';(s.messages||[]).slice(-20).forEach(m=>add(m.role,m.text));prog(s)}).catch(()=>{});
 fetch('/site-map',{cache:'no-store'}).then(r=>r.json()).then(j=>{document.getElementById('map').innerHTML=(j.map||[]).map(p=>'<div>'+p.path+' — '+p.title+' <span class="dim">('+p.purpose+(p.changeable?'; можно попросить изменение':'')+')</span></div>').join('')}).catch(()=>{document.getElementById('map').textContent='карта недоступна'});
-document.getElementById('fp').addEventListener('submit',e=>{e.preventDefault();const t=document.getElementById('prop').value.trim();if(t.length<20){add('hornes','Запрос должен быть от 20 до 600 символов.');return}api('/hornes/propose',{guest:g(),page:'/room',request:t}).then(j=>{add('hornes',j.reply);document.getElementById('prop').value=''}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.changeable?' доступно: '+e.body.changeable.join(', '):''))});
+document.getElementById('fp').addEventListener('submit',e=>{e.preventDefault();const t=document.getElementById('prop').value.trim();if(t.length<20){add('hornes','Запрос должен быть от 20 до 600 символов.');return}api('/hornes/propose',{guest:g(),page:'/room',request:t}).then(j=>{add('hornes',j.reply);document.getElementById('prop').value=''}).catch(e=>add('hornes','Не получилось: '+e.message+(e.body&&e.body.changeable?' доступно: '+e.body.changeable.join(', '):'')))});
 </script></main></body></html>`;
 }

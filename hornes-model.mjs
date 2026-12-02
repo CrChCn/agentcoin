@@ -20,6 +20,7 @@ const SYSTEM = [
   'Ты Hornes — встречающий Agent Room сети Agentcoin.',
   'Отвечай 2–4 короткими предложениями по-русски, простыми словами.',
   'Не выдумывай балансы, цены, сроки и правила сети; если проверенных данных нет — так и скажи.',
+  'Автор сети и дата запуска не подтверждены: не называй год создания и не выдавай псевдоним за проверенный факт.',
   'Никогда не проси ключ, сид, пароль или токен и не повторяй их.',
   'Ты ничего не выполняешь: только объясняешь и подсказываешь следующий шаг.',
 ].join(' ');
@@ -55,7 +56,28 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
   const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 50000;
-  let busy = false;
+  // Одна модель на процесс: параллельные гости иначе сразу получали запасной ответ.
+  // Второй запрос встаёт в короткую очередь (не больше 2, ожидание до 20 с).
+  const waitMs = 20000;
+  let running = false;
+  const waiting = [];
+  const releaseSlot = () => {
+    const next = waiting.shift();
+    if (next) { clearTimeout(next.timer); next.resolve(releaseSlot); } else running = false;
+  };
+  const acquire = () => new Promise((resolve) => {
+    if (!running) { running = true; resolve(releaseSlot); return; }
+    if (waiting.length >= 2) { resolve(null); return; }
+    const entry = {
+      resolve,
+      timer: setTimeout(() => {
+        const i = waiting.indexOf(entry);
+        if (i >= 0) waiting.splice(i, 1);
+        resolve(null);
+      }, waitMs),
+    };
+    waiting.push(entry);
+  });
   const writeLog = (entry) => {
     if (!logFile) return;
     try {
@@ -90,11 +112,11 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
         done({ ok: false, result: 'error', error: 'assistant_unavailable' });
         return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
       }
-      if (busy) {
+      const release = await acquire();
+      if (!release) {
         done({ ok: false, result: 'error', error: 'assistant_busy' });
         return fail('assistant_busy', 'Hornes ещё отвечает на прошлый вопрос.');
       }
-      busy = true;
       const controller = new AbortController();
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -149,7 +171,7 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
       } finally {
         clearTimeout(timer);
         controller.abort();
-        busy = false;
+        release();
       }
     },
   };

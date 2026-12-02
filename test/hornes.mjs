@@ -212,6 +212,17 @@ test('hornes: свободный вопрос идёт в модель с ист
   assert.match(prompts[1].p, /SHA-256d/);
 });
 
+test('hornes: вопрос про проверку блоков и майнинг не уходит в сценарий установки', async () => {
+  const { hornes } = fixture({ askModel: async () => ({ ok: true, text: 'модель' }) });
+  const h = await hornes.hello('');
+  const v = await hornes.message(h.guest, 'Как ноды проверяют блоки и как майнить?');
+  assert.equal(v.intent, 'facts');
+  assert.equal(v.mode, 'scenario');
+  assert.match(v.reply, /prevHash/);
+  assert.match(v.reply, /POST \/mine/);
+  assert.doesNotMatch(v.reply, /Пакет под вашу ОС/);
+});
+
 test('hornes: без модели ответ помечен как запасной', async () => {
   const { hornes } = fixture({ askModel: async () => ({ ok: false, error: 'assistant_timeout' }) });
   const h = await hornes.hello('');

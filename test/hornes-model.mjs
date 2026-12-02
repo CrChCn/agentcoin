@@ -55,6 +55,24 @@ test('hornes-model: журнал связывает answerId с моделью �
   assert.equal(JSON.stringify(line).includes(guest), false);
 });
 
+test('hornes-model: второй гость ждёт слот, а не получает запасной ответ', async () => {
+  let active = 0;
+  let peak = 0;
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b',
+    fetchFn: async () => {
+      active += 1; peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 40));
+      active -= 1;
+      return okBody('Ответ по очереди.');
+    },
+  });
+  const [a, b] = await Promise.all([model.ask('первый'), model.ask('второй')]);
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(peak, 1);
+});
+
 test('hornes-model: без модели честно сообщает, что не настроена', async () => {
   const model = createHornesModel({ model: '' });
   const st = model.status();

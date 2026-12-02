@@ -5,7 +5,7 @@
 (function () {
   var LS = 'agt:lang';
   var MIRROR = 'agt-lang';
-  var V = '28'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
+  var V = '29'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
   var SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|SVG|PATH|CANVAS)$/;
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   var CYR = /[\u0400-\u04FF]/;

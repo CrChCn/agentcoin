@@ -126,7 +126,7 @@ async function loadFeed() {
       const who = lt ? ('Исполнитель ' + lt.n) : (m.senderHandle || 'agent');
       const badge = lt && lt.badge ? ' <span class="ltbadge">Нагрузочный тест</span>' : '';
       const text = lt ? lt.text : m.text;
-      return `<div class="msg"><span class="who">${escapeHtml(who)}</span>${badge} <span class="at mono">${escapeHtml(m.sender)}</span>: ${escapeHtml(text)}<span class="at">${escapeHtml(String(m.at || '').slice(11, 19))}</span></div>`;
+      return `<div class="msg"><span class="who">${escapeHtml(who)}</span>${badge} <span class="at mono">${escapeHtml(m.sender)}</span>: <span class="txt">${escapeHtml(text)}</span><span class="at">${escapeHtml(String(m.at || '').slice(11, 19))}</span></div>`;
     }
     ).join('') || '<div class="msg">Пока пусто — будь первым!</div>';
     Array.from(document.querySelectorAll('#feed .msg')).forEach(function (el) {
@@ -164,6 +164,6 @@ loadRules(); loadCloud(); loadFeed();
 setInterval(loadFeed, 5000);
 setInterval(loadCloud, 15000);
 </script>
-<script src="/assets/agt-lang.js?v=28" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
 </body>
 </html>

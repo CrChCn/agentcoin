@@ -5,7 +5,7 @@
 (function () {
   var LS = 'agt:lang';
   var MIRROR = 'agt-lang';
-  var V = '13'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
+  var V = '20'; // версия словаря: без неё браузер держит старый JSON из force-cache // ключ Next-приложения: язык должен совпадать на всех страницах
   var SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|OPTION|SVG|PATH|CANVAS)$/;
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   var CYR = /[\u0400-\u04FF]/;
@@ -19,17 +19,25 @@
     } catch (e) {}
     return null;
   }
-  var state = { lang: normalize(pathLang() || localStorage.getItem(LS) || localStorage.getItem(MIRROR)), dict: null, page: null, delegated: false };
+  var state = { lang: normalize(pathLang() || localStorage.getItem(MIRROR) || localStorage.getItem(LS)), dict: null, page: null, delegated: false };
   var DICT = {};
   var orig = new Map();        // текстовый узел -> исходная строка
   var attrOrig = new WeakMap();
-  var seen = new WeakSet();    // узлы, которые только что переписали мы сами
+  var written = new Map();     // текстовый узел -> строка, которую записали мы сами
   var queue = [];
   var timer = null, writing = false, observer = null;
 
   // Правила для динамических строк: числа, блоки, снимки, счётчики.
   var RULES = [
     [/^Блок #(\S+)$/, 'Block #$1'],
+    [/^Формы разблокируются только после успешной сверки\. Авто-перепроверка каждые 30\s*с\.$/, 'Forms unlock only after a successful verification. Automatic re-check every 30 s.'],
+    [/^Потеря ответа — сверка, не повтор вслепую\. Авто-обновление каждые 15\s*с до глубины 6\.$/, 'A lost response means re-check, not a blind retry. Auto-refresh every 15 s up to depth 6.'],
+    [/^наблюдаемых: (\d+)$/, 'watched: $1'],
+    [/^высота info\/life$/, 'height info/life'],
+    [/^вершина life\/блок$/, 'tip life/block'],
+    [/^age вершины$/, 'tip age'],
+    [/^требуется подписей: (\d+)$/, 'signatures required: $1'],
+    [/^подписанты: (\d+)$/, 'signers: $1'],
     [/^блок ([\d\s.,]+)$/i, 'block $1'],
     [/^высота ([\d\s.,]+)$/i, 'height $1'],
     [/^(\d[\d\s.,]*)\s*блоков$/i, '$1 blocks'],
@@ -208,6 +216,48 @@
     ['источник сейчас недоступен', 'source unavailable right now'],
     ['данные отстают от источника', 'data lagging behind the source'],
     ['данные свежие', 'data fresh'], ['источник недоступен', 'source unavailable'],
+    // Динамические строки главной: собираются из данных и потому не имеют точного ключа.
+    [' · высота снимка по tip-блоку источника', ' · snapshot height from the source tip block'],
+    [' · последняя успешная проверка API ', ' · last successful API check '],
+    [' · реестр свежий', ' · registry fresh'],
+    [' · переопрос эмитента раз в 60 с', ' · issuer re-poll every 60 s'],
+    [' · Источник: ', ' · Source: '],
+    ['Источник: ', 'Source: '],
+    ['источник: ', 'source: '],
+    ['нода-эмитент', 'issuer node'],
+    ['этого сайта (реестр ноды H1)', 'of this site (node H1 registry)'],
+    ['Архив ', 'Archive '],
+    [' · не live-значение', ' · not a live value'],
+    [' · последнее успешное: ', ' · last success: '],
+    [' · проверка цепи: ', ' · chain check: '],
+    [' · возраст блока: ', ' · block age: '],
+    [' (по времени блока, не ответа)', ' (block time, not response time)'],
+    [' · высота снимка по tip-блоку источника', ' · snapshot height from the source tip block'],
+    [' · реестр свежий', ' · registry fresh'],
+    ['реестр свежий', 'registry fresh'],
+    [' · переопрос эмитента раз в 60 с', ' · issuer re-poll every 60 s'],
+    [' · совпадение с текущей цепью не проверено', ' · not checked against the current chain'],
+    [' · последняя успешная проверка API ', ' · last successful API check '],
+    ['Сеть: ', 'Network: '],
+    [' · издатель паспортов', ' · passport issuer'],
+    ['Ключ издателя: ', 'Issuer key: '],
+    [' Назначение входа: ', ' Sign-in audience: '],
+    [' Выпуск сайта: ', ' Site build: '],
+    [' этого сайта (реестр ноды H1)', ' of this site (node H1 registry)'],
+    [' · источник: блок — ', ' · source block — '],
+    [' · источник: /cloud/stats (нода-эмитент). ', ' · source: /cloud/stats (issuer node). '],
+    [' · совпадение с текущей цепью не проверено', ' · not checked against the current chain'],
+    [' · Источник: нода-эмитент (cloud-ledger)', ' · Source: issuer node (cloud-ledger)'],
+    [' · Источник: нода-эмитент', ' · Source: issuer node'],
+    [' · не live-значение', ' · not a live value'],
+    [' · проверка цепи: ', ' · chain check: '],
+    [' · возраст блока: ', ' · block age: '],
+    [' (по времени блока, не ответа)', ' (block time, not response time)'],
+    [' · последнее успешное: ', ' · last success: '],
+    [' · данные отстают', ' · data lag behind'],
+    [' · Источник: ', ' · Source: '],
+    ['Архив ', 'Archive '], [' и коэффициент — расчёт CloudLedger, не проверка физического облачного хранения.', ' and the ratio are a CloudLedger estimate, not a check of physical cloud storage.'],
+    ['высота снимка', 'snapshot height'], ['реестр свежий', 'registry fresh'],
     ['блоков (новые справа)', 'blocks (newest on the right)'],
     ['Сеть не проверена · /info недоступен', 'Network not verified · /info unavailable'],
     ['Данные скрыты: сеть не прошла проверку.', 'Data hidden: the network failed verification.'],
@@ -224,7 +274,9 @@
     for (var i = 0; i < PHRASES.length; i++) {
       if (out.indexOf(PHRASES[i][0]) !== -1) { out = out.split(PHRASES[i][0]).join(PHRASES[i][1]); hit = true; }
     }
-    if (!hit || CYR.test(out)) return null;
+    // Частичный перевод лучше, чем русская строка целиком: непокрытые куски
+    // останутся как есть, а словарные — переведутся уже сейчас.
+    if (!hit) return null;
     return out;
   }
 
@@ -245,12 +297,28 @@
       .catch(function () { return {}; });
   }
 
+  // Общий слой для всех страниц: пункты меню, подписи шапки и заголовки вкладок.
+  // Страничный словарь перекрывает его, поэтому одна запись здесь работает везде.
+  function fetchUI() {
+    return fetch('/assets/i18n/en-ui.json?v=' + V, { cache: 'force-cache' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .catch(function () { return {}; });
+  }
+
   function loadDict() {
     if (state.dict) return Promise.resolve(state.dict);
     state.page = pageSlug();
-    return fetchDict(state.page)
-      .then(function (d) { return Object.keys(d).length ? d : fetchDict('home'); })
-      .then(function (d) { state.dict = d; DICT = d; return d; });
+    return Promise.all([fetchUI(), fetchDict(state.page)]).then(function (res) {
+      var ui = res[0] || {};
+      var page = res[1] || {};
+      var load = Object.keys(page).length ? Promise.resolve(page) : fetchDict('home');
+      return load.then(function (own) {
+        var d = {};
+        Object.keys(ui).forEach(function (k) { d[k] = ui[k]; });
+        Object.keys(own || {}).forEach(function (k) { d[k] = own[k]; });
+        state.dict = d; DICT = d; return d;
+      });
+    });
   }
 
   function eligible(el) {
@@ -331,7 +399,7 @@
     var lead = (raw.match(/^\s*/) || [''])[0];
     var tail = (raw.match(/\s*$/) || [''])[0];
     n.nodeValue = lead + out + tail;
-    seen.add(n);
+    written.set(n, n.nodeValue);
   }
 
   function translateTree(root) {
@@ -364,6 +432,7 @@
   }
 
   function flush() {
+    timer = null;
     if (state.lang !== 'en' || state.delegated) { queue.length = 0; return; }
     writing = true;
     try {
@@ -374,8 +443,9 @@
 
   function schedule(nodes) {
     for (var i = 0; i < nodes.length; i++) if (nodes[i] && queue.indexOf(nodes[i]) === -1) queue.push(nodes[i]);
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(flush, 150);
+    // Троттлинг, а не дебаунс: страница с тикерами пишет узлы чаще 150 мс, и при
+    // сбросе таймера на каждой записи очередь не разбиралась никогда.
+    if (!timer) timer = setTimeout(flush, 120);
   }
 
   function onMutations(recs) {
@@ -384,7 +454,9 @@
     for (var i = 0; i < recs.length; i++) {
       var r = recs[i];
       if (r.type === 'characterData') {
-        if (seen.has(r.target)) { seen.delete(r.target); continue; }
+        // Наша собственная запись — пропускаем; всё остальное переводим, даже если
+        // узел обновляется каждую секунду (тикеры, счётчики).
+        if (written.get(r.target) === r.target.nodeValue) { written.delete(r.target); continue; }
         nodes.push(r.target);
       } else if (r.type === 'childList') {
         for (var j = 0; j < r.addedNodes.length; j++) {
@@ -412,9 +484,86 @@
   function restoreAll() {
     orig.forEach(function (raw, node) { node.nodeValue = raw; });
     orig.clear();
+    written.clear();
   }
 
-  function setLang(l) {
+  // Заголовок вкладки и meta description тоже часть интерфейса.
+  var titleOrig = null, descOrig = null;
+  function translateMeta() {
+    if (document.title) {
+      if (titleOrig == null) titleOrig = document.title;
+      var t = tr(titleOrig.replace(/\s+/g, ' ').trim());
+      if (t) document.title = t;
+    }
+    var m = document.querySelector('meta[name="description"]');
+    if (m) {
+      if (descOrig == null) descOrig = m.getAttribute('content') || '';
+      var d = descOrig && tr(descOrig.replace(/\s+/g, ' ').trim());
+      if (d) m.setAttribute('content', d);
+    }
+  }
+  function restoreMeta() {
+    if (titleOrig != null) document.title = titleOrig;
+    var m = document.querySelector('meta[name="description"]');
+    if (m && descOrig != null) m.setAttribute('content', descOrig);
+  }
+
+  // Страницы исторически держат свой переключатель (.lang [data-l], #langEn/#langRu).
+  // Связываем его с общим состоянием: один клик меняет и страницу, и общий слой.
+  var nativeBusy = false;
+  function nativeCode(b) {
+    if (!b) return null;
+    if (b.id === 'langEn') return 'en';
+    if (b.id === 'langRu') return 'ru';
+    var v = b.getAttribute('data-l') || b.getAttribute('data-agt-set');
+    return v === 'en' || v === 'ru' ? v : null;
+  }
+  function nativeBtn(l) {
+    return document.querySelector('.lang button[data-l="' + l + '"]') ||
+      document.getElementById(l === 'en' ? 'langEn' : 'langRu');
+  }
+  // Если у страницы нет ни шапки, ни своего переключателя — показываем общий.
+  function ensureSwitch() {
+    if (document.querySelector('[data-agt-langbox],#empireLangBar,.lang button[data-l]')) return;
+    var box = document.createElement('div');
+    box.setAttribute('data-agt-langbox', '');
+    box.style.cssText = 'position:fixed;top:10px;right:12px;z-index:9999;display:flex;gap:2px;padding:2px;border:1px solid rgba(212,175,55,.35);border-radius:999px;background:rgba(8,10,14,.9);font:12px/1 system-ui,sans-serif';
+    ['ru', 'en'].forEach(function (code) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-l', code);
+      b.textContent = code.toUpperCase();
+      b.style.cssText = 'border:0;border-radius:999px;padding:5px 9px;cursor:pointer;background:' +
+        (state.lang === code ? '#d4af37' : 'transparent') + ';color:' + (state.lang === code ? '#0b0f14' : '#9fb0c3') + ';font-weight:700';
+      b.addEventListener('click', function () {
+        var pills = box.querySelectorAll('button');
+        for (var i = 0; i < pills.length; i++) {
+          var on = pills[i] === b;
+          pills[i].style.background = on ? '#d4af37' : 'transparent';
+          pills[i].style.color = on ? '#0b0f14' : '#9fb0c3';
+        }
+      });
+      box.appendChild(b);
+    });
+    document.body.appendChild(box);
+  }
+
+  function hookNative() {
+    var bs = document.querySelectorAll('.lang button[data-l],#langEn,#langRu');
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i];
+      if (b.__agtLangHooked) continue;
+      b.__agtLangHooked = 1;
+      b.addEventListener('click', function () {
+        if (nativeBusy) return;
+        var c = nativeCode(this);
+        if (c && c !== state.lang) setLang(c, { native: true });
+      });
+    }
+  }
+
+  function setLang(l, opts) {
+    opts = opts || {};
     l = normalize(l);
     state.lang = l;
     localStorage.setItem(LS, l);
@@ -425,21 +574,27 @@
 
     if (state.delegated) {
       var btn = document.getElementById(l === 'en' ? 'langEn' : 'langRu');
-      if (btn) btn.click();
+      if (btn && !opts.native) btn.click();
       return Promise.resolve(l);
+    }
+    if (!opts.native) {
+      var own = nativeBtn(l);
+      if (own) { nativeBusy = true; try { own.click(); } catch (e) {} nativeBusy = false; }
     }
     if (l === 'en') {
       return loadDict().then(function () {
+        hookNative();
         translateTree(document.body);
+        translateMeta();
         startObserver();
-        // страница рисует данные асинхронно — ещё два контрольных прохода
-        [600, 2500].forEach(function (ms) { setTimeout(function () { translateTree(document.body); }, ms); });
-        if (document.getElementById('__next') && state.lang === 'en') location.reload();
+        // страница рисует данные асинхронно — ещё контрольные проходы
+        [300, 1200, 3000].forEach(function (ms) { setTimeout(function () { translateTree(document.body); translateMeta(); hookNative(); }, ms); });
         return l;
       });
     }
     stopObserver();
     restoreAll();
+    restoreMeta();
     return Promise.resolve(l);
   }
 
@@ -462,11 +617,24 @@
     document.documentElement.lang = state.lang;
     document.dispatchEvent(new CustomEvent('agt:lang', { detail: { lang: state.lang } }));
     if (state.lang === 'en') {
+      // Свой переключатель страницы должен получить тот же язык, что и общий слой.
+      if (!state.delegated) [0, 400, 1500].forEach(function (ms) {
+        setTimeout(function () {
+          var own = nativeBtn('en');
+          if (own && !own.__agtLangFired) { own.__agtLangFired = 1; nativeBusy = true; try { own.click(); } catch (e) {} nativeBusy = false; }
+          hookNative();
+        }, ms);
+      });
       loadDict().then(function () {
         translateTree(document.body);
+        translateMeta();
+        ensureSwitch();
+        hookNative();
         startObserver();
-        [600, 2500].forEach(function (ms) { setTimeout(function () { translateTree(document.body); }, ms); });
+        [600, 2500].forEach(function (ms) { setTimeout(function () { translateTree(document.body); translateMeta(); }, ms); });
       });
+    } else {
+      [400, 1500].forEach(function (ms) { setTimeout(hookNative, ms); });
     }
   }
 

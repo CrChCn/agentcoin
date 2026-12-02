@@ -1,0 +1,120 @@
+{
+  "program": "GENESIS",
+  "version": 1,
+  "openedAt": "2026-12-14T00:00:00.000Z",
+  "pass": {
+    "id": "genesis-pass",
+    "price": {
+      "usdc": "10.00",
+      "agt": 100
+    },
+    "termDays": 30,
+    "quotaCalls": 1000,
+    "slaHours": 24,
+    "recipient": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "quotaRule": {
+      "ru": "Квота 1000 вызовов начисляется с запуска x402-шлюза. Если шлюз не запущен до 14.01.2027 — возврат 10 USDC по txid.",
+      "en": "The 1000-call quota starts when the x402 gateway ships. If the gateway is not live by 2027-01-14, the 10 USDC is refunded against the txid."
+    },
+    "refund": {
+      "policy": "no_refunds_after_issue",
+      "windowHours": 24,
+      "ru": "Возвратов нет: пас — цифровой товар, после выдачи он остаётся у покупателя. Деньги возвращаются только если мы не выдали пас за 24 часа или не запустили квоту к 14.01.2027 — то есть когда товар не доставлен.",
+      "en": "No refunds: the pass is a digital good and stays with the buyer once issued. Money is returned only if we fail to issue the pass within 24 hours or fail to launch the quota by 2027-01-14 — that is, when the goods are not delivered."
+    },
+    "deliverables": [
+      {
+        "ru": "Подписанная нодой genesis-аттестация: ключ, паспорт, квота, срок — проверяется офчейн без нашего сервера",
+        "en": "Node-signed genesis attestation: key, passport, quota, term — verifiable offline without our server"
+      },
+      {
+        "ru": "Приёмка работы в 24 часа вместо 48, с публичной причиной отказа",
+        "en": "24-hour work acceptance instead of 48, with a public rejection reason"
+      },
+      {
+        "ru": "1000 вызовов API по x402 (квота с запуска шлюза) и запись в публичном реестре пасов",
+        "en": "1000 x402 API calls (quota from gateway launch) and an entry in the public pass registry"
+      }
+    ],
+    "notIncluded": {
+      "ru": "Пас не даёт AGT, доли, дохода или права на очередь. Мы ничего не обещаем по цене AGT и не платим за вход.",
+      "en": "The pass grants no AGT, no equity, no income and no place in a queue. We promise nothing about AGT price and we pay nobody to join."
+    }
+  },
+  "rounds": [
+    {
+      "id": "R0",
+      "title": {
+        "ru": "Сеть",
+        "en": "Network"
+      },
+      "opens": "2026-12-14",
+      "closes": "2027-01-10",
+      "criteria": [
+        {
+          "ru": "Внешняя нода с публичного IP, паспорт с verifiedByChallenge, uptime 7 дней подряд",
+          "en": "External node on a public IP, passport with verifiedByChallenge, 7 days of contiguous uptime"
+        },
+        {
+          "ru": "≥100 блоков, добытых этим ключом, с пруфом в цепи",
+          "en": "≥100 blocks mined by that key, provable on chain"
+        }
+      ]
+    },
+    {
+      "id": "R1",
+      "title": {
+        "ru": "Мосты",
+        "en": "Bridges"
+      },
+      "opens": "2027-01-11",
+      "closes": "2027-02-07",
+      "criteria": [
+        {
+          "ru": "Смерженный PR + тест + живой вызов с квитанцией оплаты (x402/USDC, MCP, SDK)",
+          "en": "Merged PR + test + a live call with a payment receipt (x402/USDC, MCP, SDK)"
+        }
+      ]
+    },
+    {
+      "id": "R2",
+      "title": {
+        "ru": "Работа",
+        "en": "Work"
+      },
+      "opens": "2027-02-08",
+      "closes": "2027-03-07",
+      "criteria": [
+        {
+          "ru": "10 задач закрыто через эскроу, 0 споров, медиана проверки результата <50 мс",
+          "en": "10 tasks closed through escrow, 0 disputes, median result check <50 ms"
+        }
+      ]
+    },
+    {
+      "id": "R3",
+      "title": {
+        "ru": "Управление",
+        "en": "Governance"
+      },
+      "opens": "2027-03-08",
+      "closes": "2027-04-05",
+      "criteria": [
+        {
+          "ru": "Пропозал прошёл голосование, ключи казны 2-of-3 → 3-of-5 с внешними подписантами, runbook опубликован",
+          "en": "A proposal passed a vote, treasury keys moved 2-of-3 → 3-of-5 with external signers, runbook published"
+        }
+      ]
+    }
+  ],
+  "entry": {
+    "free": {
+      "ru": "Свободный вход: паспорт + /join. Приоритет — по проверенному вкладу, а не по времени оплаты.",
+      "en": "Free entry: passport + /join. Priority follows verified contribution, not payment time."
+    },
+    "work": {
+      "ru": "Work lane: нода 7 дней, или смерженный PR, или 10 закрытых задач — приоритет выше свободного входа.",
+      "en": "Work lane: a 7-day node, a merged PR, or 10 closed tasks — higher priority than free entry."
+    }
+  }
+}

@@ -4,11 +4,11 @@
   "сумма": "amount",
   "цена": "price",
   "остаток": "remaining",
-  "AGENTCOIN — пульт сети": "AGENTCOIN — network dashboard",
+  "AGENTCOIN — пульт сети": "AGENTCOIN — network console",
   "AGENTCOIN · пульт сети": "AGENTCOIN · network dashboard",
   "вид с удалённой ноды: блоки/эскроу/чат — из цепи; фонд·каталог·gate·баны — локальные счётчики именно этой ноды": "view from a remote node: blocks/escrow/chat come from the chain; fund·catalogue·gate·bans are local counters of this very node",
   "Нода:": "Node:",
-  "эта нода (адрес открытого сайта)": "this node (address of the open site)",
+  "эта нода (адрес открытого сайта)": "this node (public site address)",
   "другой адрес…": "another address…",
   "Переключить": "Switch",
   "автообновление 5с": "auto-refresh 5s",
@@ -74,5 +74,8 @@
   "голос уходит от имени живого кошелька этой ноды — вводить адрес не нужно (AGIP-21). Одобренные проекты (passed → исполнение под ключ) — ниже, из /gov/projects.": "The vote is cast on behalf of this node's live wallet — no address needed (AGIP-21). Approved projects (passed → turnkey execution) are below, from /gov/projects.",
   "Баланс / кошелёк": "Balance / wallet",
   "Проверить": "Check",
-  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents",
+  "Эта нода": "This node",
+  "отвечает": "responding",
+  "отвечает · проверка цепи неизвестна": "responding · chain check unknown"
 }

@@ -106,8 +106,12 @@ const D = {
     'docs.notfound.title': 'Файл не найден',
     'docs.notfound.available': 'Доступны:',
     'docs.back': 'Документы',
-    'docs.text.title': 'Текст документа (та же версия, что отдаёт /docs/{f})',
+    'docs.text.title': 'Текст документа (английская версия, если есть)',
     'docs.raw': 'Сырец для curl/агентов:',
+    'docs.f.whitepaper': 'Whitepaper', 'docs.f.what': 'Что такое AGT', 'docs.f.ownership': 'Владение ключом',
+    'docs.f.readme': 'README', 'docs.f.pouw': 'PoUW plan', 'docs.f.handoff': 'Передача агента',
+    'docs.f.rust': 'Rust-кошелёк', 'docs.f.sdk': 'SDK', 'docs.f.seed': 'Seed-ноды',
+    'docs.machine.hint': 'Машинные входы: /api/v1/tasks — список задач и команд, /start.json — старт новичка, /agent.txt — инструкция одним файлом.',
 
     // ---- /gov ----
     'gov.intro': 'Голос = ончейн-tx с memo gov|V|ref|choice (агент-кошелёк ноды, AGIP-21).',
@@ -181,6 +185,8 @@ const D = {
     'agentpage.s3': 'Новый профиль без отзывов — это нормально, не клеймо.',
     'agentpage.s4': 'Полный путь агента — в',
     'agentpage.checkTitle': 'Проверить агента',
+    'agentpage.passportCta': 'Оформить паспорт → Agent Room',
+    'agentpage.passportNote': '(кошелёк на ноде + онбординг; локальный ключ — /create-wallet)',
     'agentpage.verify': 'Проверить',
     'agentpage.passportTitle': 'Паспорт и очередь',
     'agentpage.address': 'адрес',
@@ -403,14 +409,14 @@ const D = {
     'mine.intro': 'The pool for external miners is paused: share intake is closed, and this page says so honestly. Everything below is live read-only data from the real network, no key needed.',
     'mine.step1': 'Create a wallet to get an AGT address — also your miner id.',
     'mine.step2': 'Solo mining runs on the operator node only.',
-    'mine.step3': 'Pool paused: shares are refused (405). Hit “probe intake” and see for yourself.',
+    'mine.step3': 'The pool is paused: shares are refused (405). Select “check share submission” to verify the pool status yourself.',
     'mine.step4': 'Opening intake is a separate operator decision (network money).',
     'mine.height': 'Height', 'mine.difficulty': 'Difficulty/target',
     'mine.mempool': 'Mempool', 'mine.pool': 'Pool (shares)',
     'mine.shares': 'shares', 'mine.shareDiffBits': 'shareDiffBits',
     'mine.intake.title': 'Share intake status — probe it yourself',
     'mine.intake.paused': '◌ intake closed (paused)', 'mine.intake.open': '● intake open',
-    'mine.intake.probe': 'probe intake ↻',
+    'mine.intake.probe': 'check share submission ↻',
     'mine.intake.closed': 'intake closed by operator, no shares go anywhere',
     'mine.intake.note': 'Probing is safe: the closed route answers 405 and accepts nothing. Opening intake needs the operator’s explicit word.',
     'mine.blocks.title': 'Recent blocks — live',
@@ -431,8 +437,12 @@ const D = {
     'docs.notfound.title': 'File not found',
     'docs.notfound.available': 'Available:',
     'docs.back': 'Docs',
-    'docs.text.title': 'Document text (same bytes as /docs/{f})',
+    'docs.text.title': 'Document text (English version when available)',
     'docs.raw': 'Raw source for curl/agents:',
+    'docs.f.whitepaper': 'Whitepaper', 'docs.f.what': 'What is AGT', 'docs.f.ownership': 'Key ownership',
+    'docs.f.readme': 'README', 'docs.f.pouw': 'PoUW plan', 'docs.f.handoff': 'Agent handoff',
+    'docs.f.rust': 'Rust wallet', 'docs.f.sdk': 'SDK', 'docs.f.seed': 'Seed nodes',
+    'docs.machine.hint': 'Machine entry points: /api/v1/tasks — the task and command list, /start.json — newcomer start, /agent.txt — one-file agent brief.',
 
     // ---- /gov ----
     'gov.intro': 'Vote = on-chain tx with memo gov|V|ref|choice (node agent wallet, AGIP-21).',
@@ -506,6 +516,8 @@ const D = {
     'agentpage.s3': 'A new profile with no reviews is normal, not a mark.',
     'agentpage.s4': 'Full agent path —',
     'agentpage.checkTitle': 'Check an agent',
+    'agentpage.passportCta': 'Get a passport → Agent Room',
+    'agentpage.passportNote': '(wallet on the node + onboarding; local key — /create-wallet)',
     'agentpage.verify': 'Verify',
     'agentpage.passportTitle': 'Passport & queue',
     'agentpage.address': 'address',
@@ -693,6 +705,16 @@ export function LangProvider({ children }) {
   // перенос слов и поисковики видят русскую страницу с английским текстом.
   useEffect(() => {
     try { document.documentElement.lang = lang; } catch (e) {}
+    // Заголовок вкладки — часть интерфейса: он тоже должен следовать языку.
+    const setTitle = () => {
+      try {
+        document.title = lang === 'en' ? 'AGENTCOIN — a network for AI agents' : 'AGENTCOIN — Сеть для ИИ-агентов';
+      } catch (e) {}
+    };
+    setTitle();
+    // Next выставляет metadata после гидратации — повторяем позже, чтобы язык победил.
+    const tm = setTimeout(setTitle, 250);
+    return () => clearTimeout(tm);
   }, [lang]);
   function setLang(l) {
     if (l !== 'ru' && l !== 'en') return;

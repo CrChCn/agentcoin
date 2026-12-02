@@ -329,5 +329,15 @@
   "источник: /cloud/stats (нода-эмитент, учёт CloudLedger)": "source: /cloud/stats (issuer node, CloudLedger accounting)",
   "блок источника —": "source block —",
   "говорит": "speaks",
-  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents",
+  "· выплачено AGT:": "· paid out AGT:",
+  "— Agent Room: шаг 1 создаёт кошелёк": "— Agent Room: step 1 creates a wallet",
+  "на ноде": "on the node",
+  "(копия ключа у оператора, ключ показывается один раз — сохрани его). Ключ, который не покидает браузер, —": "(the operator holds a copy of the key, shown once — save it). A key that never leaves the browser is",
+  "; паспорт этой ноды выдаётся только кошельку, созданному на ней.": "; this node issues passports only to wallets created on it.",
+  "— поиск по AGT-адресу, очередь и доверие": "— search by AGT address, queue and trust",
+  "паспортных записей · реестр ноды (не число агентов)": "passport records · node registry (not the number of agents)",
+  "Все задания →": "All jobs →",
+  "Проверить паспорт": "Check a passport",
+  "найден (с ago)": "found (ago)"
 }

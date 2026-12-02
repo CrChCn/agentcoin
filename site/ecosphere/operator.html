@@ -49,5 +49,6 @@ $('decide').addEventListener('submit', async (e) => {
   $('dOut').innerHTML = r.ok ? `<p>применено: было ${escHtml(JSON.stringify(r.result.before))} → стало ${escHtml(JSON.stringify(r.result.after))}</p>` : `<p>отказ: ${escHtml(r.error || '')} — ${escHtml(r.hint || '')}</p>`;
 });
 </script>
+<script src="/assets/agt-lang.js?v=20" defer></script>
 </body>
 </html>

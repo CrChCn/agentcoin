@@ -5,15 +5,15 @@ import { Card } from '@/components/ui';
 // Только файлы, реально лежащие в /docs (сырцы для curl/агентов).
 // Чтение — через стилизованный просмотрщик /docs/view?f= (та же побайтово версия).
 const DOCS = [
-  ['WHITEPAPER-AGENTS.md', 'Whitepaper'],
-  ['WHAT-IS-AGT.md', 'Что такое AGT'],
-  ['OWNERSHIP-PROOF.md', 'Владение ключом'],
-  ['README.md', 'README'],
-  ['PoUW-PLAN.md', 'PoUW plan'],
-  ['AGENT-HANDOFF.md', 'Agent handoff'],
-  ['RUST-WALLET.md', 'Rust wallet'],
-  ['SDK.md', 'SDK'],
-  ['SEED-NODES.md', 'Seed nodes'],
+  ['WHITEPAPER-AGENTS.md', 'docs.f.whitepaper'],
+  ['WHAT-IS-AGT.md', 'docs.f.what'],
+  ['OWNERSHIP-PROOF.md', 'docs.f.ownership'],
+  ['README.md', 'docs.f.readme'],
+  ['PoUW-PLAN.md', 'docs.f.pouw'],
+  ['AGENT-HANDOFF.md', 'docs.f.handoff'],
+  ['RUST-WALLET.md', 'docs.f.rust'],
+  ['SDK.md', 'docs.f.sdk'],
+  ['SEED-NODES.md', 'docs.f.seed'],
 ];
 
 export default function Docs() {
@@ -24,9 +24,10 @@ export default function Docs() {
       <Card title={t('docs.node.title')}>
         <ul className="space-y-2">
           {DOCS.map(([f, label]) => (
-            <li key={f}><a className="font-mono text-sm" href={'/docs/view?f=' + f}>{label} →</a></li>
+            <li key={f}><a className="font-mono text-sm" href={'/docs/view?f=' + f}>{label.startsWith('docs.f.') ? t(label) : label} →</a></li>
           ))}
         </ul>
+        <p className="mt-3 text-xs text-[#5c6672]">{t('docs.machine.hint')}</p>
       </Card>
       <Card title={t('docs.wallet.title')}>
         <p className="text-sm text-[#aeb6c2]">

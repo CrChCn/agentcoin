@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  @apply bg-ink text-slate-200 antialiased;
+  background-image:
+    radial-gradient(1200px 600px at 10% -10%, rgba(94, 234, 212, 0.08), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(217, 180, 106, 0.07), transparent 55%);
+}
+
+.card {
+  @apply rounded-2xl border border-line bg-panel/80 backdrop-blur;
+}
+
+.card-title {
+  @apply flex items-center gap-2 text-sm font-semibold tracking-wide text-slate-100;
+}
+
+.muted {
+  @apply text-xs text-slate-400;
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-cyan/60 hover:text-white;
+}
+
+.btn-primary {
+  @apply border-cyan/40 bg-cyan/10 text-cyan hover:bg-cyan/20;
+}
+
+.xterm {
+  padding: 10px 12px;
+}
+
+.xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+}
+.xterm-viewport::-webkit-scrollbar-thumb {
+  background: #1c2740;
+  border-radius: 8px;
+}

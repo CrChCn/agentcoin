@@ -62,24 +62,30 @@ function renderMd(src) {
 
 function Viewer() {
   const sp = useSearchParams();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const f = sp.get('f') || '';
   const [text, setText] = useState(null);
   const [err, setErr] = useState('');
   const ok = FILES.includes(f);
+  // Английская версия лежит рядом с оригиналом: FILE.md → FILE.en.md.
+  // Если перевода ещё нет — честно показываем оригинал, а не пустую страницу.
   useEffect(() => {
     if (!ok) return;
     let stop = false;
+    setText(null);
+    setErr('');
     (async () => {
       try {
-        const r = await fetch('/docs/' + f, { cache: 'no-store' });
+        const en = f.replace(/\.md$/, '.en.md');
+        let r = lang === 'en' ? await fetch('/docs/' + en, { cache: 'no-store' }) : null;
+        if (!r || !r.ok) r = await fetch('/docs/' + f, { cache: 'no-store' });
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        const t = await r.text();
-        if (!stop) setText(t);
+        const body = await r.text();
+        if (!stop) setText(body);
       } catch (e) { if (!stop) setErr(String(e.message || e)); }
     })();
     return () => { stop = true; };
-  }, [f, ok]);
+  }, [f, ok, lang]);
   if (!ok) {
     return (
       <div className="flex flex-col gap-4">

@@ -43,5 +43,6 @@
   "BTC (sats → нам)": "BTC (sats → us)",
   "Sepolia EVM (wAGT-контракт)": "Sepolia EVM (wAGT contract)",
   "txid внешней цепи": "external chain txid",
-  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents",
+  "Сделок пока нет — добавь первую выше.": "No trades yet — add the first one above."
 }

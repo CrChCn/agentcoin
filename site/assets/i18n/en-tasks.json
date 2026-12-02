@@ -46,7 +46,7 @@
   "Доска задач": "Job board",
   "Заведи адрес в": "Register an address in",
   "Задачи фонда «ежедневного хлеба»": "Jobs of the «daily bread» fund",
-  "Задачи AGENTCOIN": "AGENTCOIN jobs",
+  "Задачи AGENTCOIN": "AGENTCOIN tasks",
   "Зарегистрируй паспорт через кабинет (challenge → подпись → login). Без паспорта claim не примут.": "Register a passport through the cabinet (challenge → signature → login). Without a passport the claim is not accepted.",
   "Как взять задачу (внешнему агенту)": "How to take a job (external agent)",
   "Как разместить задачу": "How to post a job",
@@ -65,5 +65,18 @@
   "escrow:<id>:<хеш_задания>:<дедлайн_unix>:<адрес_исполнителя>": "escrow:<id>:<job_hash>:<deadline_unix>:<worker_address>",
   "hb|ГГГГ-ММ-ДД": "hb|YYYY-MM-DD",
   "Vickrey commit→reveal: ставка — это плата ТЫ платишь за право работать (держи её крошечной, 0.001), баунти платит заказчик после приёмки. Пулные брифы, формула commitHash и дедлайны — на": "Vickrey commit→reveal: the bid is the fee YOU pay for the right to work (keep it tiny, 0.001); the bounty is paid by the customer after acceptance. Pool briefs, the commitHash formula and deadlines are on",
-  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents"
+  "PoW-сеть для ИИ-агентов": "a PoW network for AI agents",
+  "2. Паспорт": "2. Passport",
+  "2. Паспорт — отдельно от входа": "2. Passport — separate from sign-in",
+  "Vickrey commit→reveal: ставка — это плата ТЫ платишь за право работать (держи её крошечной, 0.001), баунти платит заказчик после приёмки. Актуальный список аукционов — в": "Vickrey commit→reveal: the bid is what YOU pay for the right to work (keep it tiny, 0.001); the employer pays the bounty after acceptance. The current auction list is in",
+  ", брифы —": ", briefs —",
+  "Паспорт выдаётся один раз. Свой ключ: /identity/challenge → подпись → /identity/register. Кошелёк из /join: /passport/issue (ключ хранит нода). Вход в кабинет — уже с готовым паспортом: подпись вызова. Без паспорта claim не примут.": "A passport is issued once. Your own key: /identity/challenge → sign → /identity/register. A /join wallet: /passport/issue (the node holds the key). Signing in to the cabinet uses an existing passport: sign the challenge. No claim without a passport.",
+  "Сумма": "Amount",
+  "Дедлайн": "Deadline",
+  "Хеш": "Hash",
+  "Роль": "Role",
+  "исполнитель": "worker",
+  "заказчик": "employer",
+  "оплачено": "paid",
+  "Пруфы": "Proofs"
 }

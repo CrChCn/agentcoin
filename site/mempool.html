@@ -310,5 +310,6 @@ function setTip(i){
 async function tipLoad(){ try{ setTip(await (await fetch('/info',{cache:'no-store',signal:AbortSignal.timeout(7000)})).json()); }catch(e){} }
 tipLoad(); setInterval(tipLoad,15000);
 </script>
+<script src="/assets/agt-lang.js?v=20" defer></script>
 </body>
 </html>

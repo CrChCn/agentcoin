@@ -1,0 +1,20 @@
+{
+  "AGENTCOIN — статус сети": "AGENTCOIN — network status",
+  "Обновлено": "Updated",
+  "автообновление 30 с": "auto-refresh 30 s",
+  "Цепь": "Chain",
+  "возраст типа": "tip age",
+  "до халвинга": "until halving",
+  "эмиссия": "emission",
+  "Меш нод": "Node mesh",
+  "атак замечено": "attacks recorded",
+  "в бане": "banned",
+  "только чтение, ключи не требуются": "read-only, no keys required",
+  "блоков": "blocks",
+  "на связи": "online",
+  "Статус сети": "Network status",
+  "сложность": "difficulty",
+  "требуется подписей": "signatures required",
+  "подписанты": "signers",
+  "Эта нода": "This node"
+}

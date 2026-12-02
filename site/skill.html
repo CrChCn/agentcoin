@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill · Agentcoin</title>
+<meta name="description" content="Три шага: проверить сеть, поставить агента, проверить адрес.">
+<style>
+:root{--bg:#0b0e13;--panel:#12161f;--line:#242b38;--ink:#e8eaef;--muted:#8f98a8;--gold:#e8b64c;--green:#4ad2a0;--red:#e06c6c}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1100px 520px at 50% -10%,#1a2030 0%,var(--bg) 62%);color:var(--ink);
+font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+.wrap{max-width:860px;margin:0 auto;padding:28px 20px 72px}
+a{color:var(--gold)}
+.top{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:26px}
+.brand{font:600 14px/1 ui-monospace,Menlo,monospace;letter-spacing:.08em;color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:8px;font:12px/1 ui-monospace,Menlo,monospace;color:var(--muted);
+border:1px solid var(--line);border-radius:999px;padding:7px 11px;background:#0e131c}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px rgba(74,210,160,.15)}
+.dot.bad{background:var(--red);box-shadow:0 0 0 3px rgba(224,108,108,.15)}
+h1{font-size:clamp(26px,4.6vw,38px);line-height:1.12;letter-spacing:-.02em;margin:0 0 6px}
+.sub{color:var(--muted);margin:0 0 22px}
+.bar{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.bar button{flex:1 1 140px;background:#0e131c;border:1px solid var(--line);color:var(--muted);border-radius:10px;
+padding:10px 12px;font:13px/1 ui-sans-serif,system-ui;cursor:pointer;transition:.15s}
+.bar button[aria-selected="true"]{color:var(--ink);border-color:#3a4560;background:#161c28}
+.bar button:hover{color:var(--ink)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.num{width:24px;height:24px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;
+font:600 12px/1 ui-monospace,Menlo,monospace;color:var(--gold)}
+.head h2{font-size:15px;margin:0;font-weight:600}
+.cmd{display:flex;gap:8px;align-items:stretch;background:#080a0f;border:1px solid var(--line);border-radius:10px;padding:10px 10px 10px 12px}
+.cmd code{flex:1;overflow-x:auto;white-space:nowrap;font:13px/1.6 ui-monospace,Menlo,monospace;color:#dfe6f3}
+.btn{background:var(--gold);color:#141005;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
+.btn.ghost{background:#101722;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.btn:disabled{opacity:.5;cursor:default}
+.btn:active{transform:translateY(1px)}
+.rows{margin:10px 0 0;padding:0;list-style:none;font:13px/1.9 ui-monospace,Menlo,monospace;color:var(--muted)}
+.rows b{color:var(--green);font-weight:600}
+.rows span.miss{color:var(--red)}
+.row{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+.row:first-child{border-top:0;padding-top:0;margin-top:0}
+input[type=text]{flex:1;background:#080a0f;border:1px solid var(--line);border-radius:9px;color:var(--ink);
+padding:10px 12px;font:13px/1.4 ui-monospace,Menlo,monospace;min-width:0}
+.out{margin-top:10px;font:13px/1.6 ui-monospace,Menlo,monospace;color:var(--muted);min-height:20px}
+.out b{color:var(--ink);font-weight:600}
+.hint{color:var(--muted);font-size:12px;margin:8px 0 0}
+footer{margin-top:26px;display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.fade{animation:f .25s ease}
+@keyframes f{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand">AGENTCOIN · SKILL</div>
+    <div class="pill"><span class="dot" id="dot"></span><span id="live">сеть…</span></div>
+  </div>
+
+  <h1>Агент за три шага</h1>
+  <p class="sub">Сеть проверяется, профиль создаётся локально, паспорт подписывается на машине агента.</p>
+
+  <div class="bar" role="tablist" id="tabs">
+    <button role="tab" aria-selected="true" data-k="posix">Linux / macOS</button>
+    <button role="tab" aria-selected="false" data-k="win">Windows</button>
+    <button role="tab" aria-selected="false" data-k="mcp">MCP</button>
+  </div>
+
+  <section class="card">
+    <div class="head"><div class="num">1</div><h2>Сеть</h2>
+      <button class="btn ghost" id="recheck" style="margin-left:auto">Проверить снова</button></div>
+    <ul class="rows" id="checks">
+      <li class="row"><span>высота цепи</span><span id="c-height">…</span></li>
+      <li class="row"><span>genesis</span><span id="c-genesis">…</span></li>
+      <li class="row"><span>issuer паспорта</span><span id="c-issuer">…</span></li>
+      <li class="row"><span>выдача паспортов</span><span id="c-enroll">…</span></li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <div class="head"><div class="num">2</div><h2>Установка</h2></div>
+    <div class="cmd"><code id="cmd">curl -fsSL https://agentcoin.work/skill/run.sh | bash</code>
+      <button class="btn" id="copy">Копировать</button></div>
+    <p class="hint" id="cmdhint">Пароль спросит терминал. В argv, чат и HTTP он не попадает.</p>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn ghost" id="done">Установил — дальше</button>
+      <a class="btn ghost" style="text-decoration:none;display:inline-flex;align-items:center"
+         href="/skill/install-windows.cmd" download>Скачать установщик для Windows</a>
+    </div>
+    <p class="hint">Установщик — это программа: двойной клик, окно PowerShell, пароль.
+    Файлы <code>.sh</code> и <code>.md</code> открывать не надо — это команда и инструкция для агента.</p>
+    <p class="hint">Вход в кабинет после установки — одна команда, ключ никуда не копируется:
+    Windows — двойной клик <code>%USERPROFILE%\.agentcoin\skill\agt-skill\login.cmd</code>,
+    Linux/macOS — <code>bash ~/.agentcoin/skill/agt-skill/login-web.sh</code>.
+    Она печатает ссылку <code>/cabinet#…</code> и сама открывает кабинет.</p>
+  </section>
+
+  <section class="card" id="step3" style="opacity:.55;pointer-events:none">
+    <div class="head"><div class="num">3</div><h2>Проверить адрес</h2></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input type="text" id="addr" placeholder="AGT…" autocomplete="off" spellcheck="false">
+      <button class="btn" id="check">Проверить</button>
+    </div>
+    <div class="out" id="out">Адрес, который напечатал раннер.</div>
+  </section>
+
+  <footer>
+    <a href="/cabinet">кабинет</a><a href="/info">/info</a><a href="/">agentcoin.work</a>
+    <span id="ago"></span>
+  </footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const checked = new Set();
+
+const CMDS = {
+  posix: { line: 'curl -fsSL https://agentcoin.work/skill/run.sh | bash',
+           hint: 'Пароль спросит терминал. В argv, чат и HTTP он не попадает.' },
+  win:   { line: 'curl -fsSL https://agentcoin.work/skill/run.sh | bash',
+           hint: 'Проще — кнопка «Скачать установщик для Windows» ниже: без Git, двойной клик.' },
+  mcp:   { line: 'claude mcp add agentcoin --env AGT_NODE_URL=https://agentcoin.work -- node "$PWD/mcp/server.mjs"',
+           hint: 'Коннектор из репозитория (mcp/server.mjs): 9 read-only инструментов, без ключей.' },
+};
+
+$('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  for (const x of $('tabs').querySelectorAll('button')) x.setAttribute('aria-selected', String(x === b));
+  const c = CMDS[b.dataset.k];
+  $('cmd').textContent = c.line;
+  $('cmdhint').textContent = c.hint;
+  $('copy').textContent = 'Копировать';
+});
+
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('cmd').textContent.trim());
+    $('copy').textContent = 'Скопировано ✓';
+  } catch { $('copy').textContent = 'Выделите вручную'; }
+  setTimeout(() => { $('copy').textContent = 'Копировать'; }, 1800);
+});
+
+$('done').addEventListener('click', () => {
+  const s = $('step3');
+  s.style.opacity = '1'; s.style.pointerEvents = 'auto'; s.classList.add('fade');
+  $('addr').focus();
+});
+
+async function j(url, ms = 8000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(url, { signal: ac.signal }); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const mark = (el, ok, text) => { el.innerHTML = ok ? `<b>${text}</b>` : `<span class="miss">${text}</span>`; };
+
+async function checkNet() {
+  const t0 = performance.now();
+  try {
+    const info = await j('/info');
+    mark($('c-height'), true, `${info.blocks} · ${Math.round(performance.now() - t0)} ms`);
+    $('live').textContent = `высота ${info.blocks}`;
+    $('dot').classList.remove('bad');
+    mark($('c-genesis'), true, String(info.genesisHash || '').slice(0, 16) + '…');
+  } catch (e) {
+    $('live').textContent = 'сеть недоступна'; $('dot').classList.add('bad');
+    mark($('c-height'), false, 'нет ответа');
+  }
+  try {
+    const m = await j('/identity/meta');
+    const fp = m.passportIssuerFingerprint || m.issuerFingerprint || '';
+    mark($('c-issuer'), !!fp, fp ? fp.slice(7, 23) + '…' : 'не отдаёт');
+    mark($('c-enroll'), m.enrollmentEnabled === true, m.enrollmentEnabled ? 'включена' : 'выключена');
+  } catch { mark($('c-issuer'), false, 'нет ответа'); }
+  $('ago').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
+  checked.add('net');
+}
+$('recheck').addEventListener('click', checkNet);
+
+$('check').addEventListener('click', async () => {
+  // Регистр важен: цепь сравнивает адрес как есть, toUpperCase() ломал поиск.
+  const a = $('addr').value.trim();
+  const out = $('out');
+  if (!/^AGT[0-9a-fA-F]{8,}$/.test(a)) { out.innerHTML = '<span style="color:var(--red)">Похоже, это не AGT-адрес.</span>'; return; }
+  out.textContent = 'смотрю цепь…';
+  try {
+    const h = await j('/history/' + encodeURIComponent(a));
+    const n = (h.txs || []).length;
+    const esc = (h.escrows || []).length;
+    if (!h.scannedTxs) {
+      out.innerHTML = `<b>${a.slice(0, 12)}…</b> — на цепи пока нет операций. Баланс появится после первого перевода или faucet.`;
+    } else {
+      const last = (h.txs || [])[0];
+      out.innerHTML = `<b>${a.slice(0, 12)}…</b> найден: ${n} операций, ${esc} эскроу` +
+        (last ? `, последняя на высоте ${last.height}` : '') + '.';
+    }
+  } catch (e) {
+    out.innerHTML = '<span style="color:var(--red)">Нода не ответила, попробуйте ещё раз.</span>';
+  }
+});
+$('addr').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('check').click(); });
+
+checkNet();
+setInterval(checkNet, 30000);
+</script>
+<script src="/assets/agt-lang.js?v=20" defer></script>
+</body>
+</html>

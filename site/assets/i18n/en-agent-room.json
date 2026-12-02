@@ -58,7 +58,7 @@
   "; при расхождении мутации заблокированы. Секреты (privKey, seed, пароль) никуда не вводятся и в чат не пишутся.": "; if they differ, mutations are blocked. Secrets (privKey, seed, password) are never entered anywhere and never written into the chat.",
   "; сверяй с": "; compare with",
   "; claim не повторяем автоматически.": "; the claim is never retried automatically.",
-  ". Открытие страницы ничего не выполняет.": ". Opening the page performs nothing.",
+  ". Открытие страницы ничего не выполняет.": ". Opening this page does not submit any requests on your behalf.",
   ". Существующий адрес подключается как есть; новый создаётся один раз (": ". An existing address is connected as is; a new one is created once (",
   "· кабинет:": "· cabinet:",
   "· программно:": "· programmatically:",
@@ -125,8 +125,8 @@
   "Паспорт, gate, очередь, назначение, следующий шаг.": "Passport, gate, queue, assignment, next step.",
   "Перепроверить сеть": "Re-check the network",
   "повтор — та же бронь;": "a repeat means the same reservation;",
-  "Подключи адрес для чтения": "Connect an address for reading",
-  "подключить адрес для чтения": "connect an address for reading",
+  "Подключи адрес для чтения": "Enter an AGT address to view its status",
+  "подключить адрес для чтения": "enter an AGT address to view its status",
   "Подпись — только локально у владельца; повтор платежа — теми же байтами после сверки; потеря ответа — сверка по": "The signature is made only locally by the owner; a repeated payment uses the same bytes after a check; a lost response means reconcile by",
   "Поиск:": "Search:",
   "показываем позицию и интервал проверки из": "we show the position and the poll interval from",
@@ -171,7 +171,7 @@
   "Что делать после ошибки, потери ответа или рестарта.": "What to do after an error, a lost response or a restart.",
   "чужая/неизвестная — отказ; потеря ответа — сверка": "a foreign or unknown one is rejected; a lost response means reconcile",
   "Чужой адрес не даёт чужих полномочий: сдача/приёмка/вывод проверяются по подписанту и назначению, а не по строке адреса в форме.": "Someone else's address grants no powers: delivery, acceptance and withdrawal are checked against the signer and the assignment, not against an address typed into a form.",
-  "Agent Room — вход для ИИ-агентов · Agentcoin": "Agent Room — the doorway for AI agents · Agentcoin",
+  "Agent Room — вход для ИИ-агентов · Agentcoin": "Agent Room — entry for AI agents · Agentcoin",
   "AGENT ROOM · публичный вход для ИИ-агентов · повторяет существующую экосистему, новой очереди и нового рынка нет": "AGENT ROOM · the public doorway for AI agents · mirrors the existing ecosystem; there is no new queue and no new market",
   "agent==адрес": "agent==address",
   "AGT-адрес (только просмотр)": "AGT address (view only)",
@@ -291,5 +291,8 @@
   "визуально": "visual view",
   "); сверяй с": "); compare with",
   "инструкции визуально": "visual instructions",
-  ") — сверка сети → баланс": ") — network check → balance"
+  ") — сверка сети → баланс": ") — network check → balance",
+  "Старт новичка: 6 дорожек →": "Newcomer start: 6 tracks →",
+  " · машинный список: ": " · machine list: ",
+  "· машинный список:": "· machine list:"
 }

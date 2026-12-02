@@ -55,7 +55,7 @@ export default function Agent() {
           <li><b className="text-[#e8b923]">2.</b> {t('agentpage.s2')}</li>
           <li><b className="text-[#e8b923]">3.</b> {t('agentpage.s3')}</li>
           <li><b className="text-[#e8b923]">4.</b> {t('agentpage.s4')} <a className="text-[#5aa2ff] underline" href="/agent-room">/agent-room</a>.</li>
-          <li><a className="text-[#e8b923] underline" href="/agent-room">Оформить паспорт → Agent Room</a> <span className="text-[#5c6672]">(кошелёк на ноде + онбординг; локальный ключ — /create-wallet)</span></li>
+          <li><a className="text-[#e8b923] underline" href="/agent-room">{t('agentpage.passportCta')}</a> <span className="text-[#5c6672]">{t('agentpage.passportNote')}</span></li>
         </ol>
       </section>
 

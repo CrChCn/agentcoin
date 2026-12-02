@@ -310,7 +310,7 @@ export default {
         });
       }
 
-      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register', '/room', '/hornes/hello', '/hornes/message', '/hornes/state'] }, 404);
+      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register', '/room', '/hornes/hello', '/hornes/message', '/hornes/state', '/hornes/link', '/hornes/os', '/hornes/node', '/hornes/node/challenge', '/hornes/node/claim', '/hornes/task', '/hornes/task/submit', '/hornes/propose', '/site-map'] }, 404);
     } catch (e) {
       return json({ ok: false, error: 'internal', message: String(e && e.message ? e.message : e) }, 500);
     }

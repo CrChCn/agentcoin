@@ -74,6 +74,8 @@ import { AgentIdentityRegistry, bindPubToAddress, rawAgentPubToPem } from './age
 import { summarizePassports, localPassportIssuanceMetadata, mergePassportSources } from './passport-audit.mjs';
 import { OwnershipProofStore } from './ownership-proof.mjs';
 import { createAssistantService } from './assistant-service.mjs';
+import { createHornes, endpointDial } from './hornes.mjs';
+import { isHornesRoute, handleHornes } from './hornes-http.mjs';
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -640,6 +642,39 @@ const SITE_PAGE_CONTENT_TYPE = (page) =>
   : page.endsWith('.md') ? 'text/markdown; charset=utf-8'
   : page.endsWith('.zip') ? 'application/zip'
   : 'text/html; charset=utf-8';
+// Hornes: серверная память гостя + проверки паспорта, реестра и цепи.
+// Один экземпляр на процесс; данные — data/hornes-guests.json.
+let hornesInstance = null;
+function getHornes() {
+  if (!hornesInstance) {
+    const passportOf = (address) => {
+      try {
+        const reg = JSON.parse(fs.readFileSync(path.join(__dirname, 'data-agents', 'passports.json'), 'utf8'));
+        const hit = reg.find((r) => String(r.address).toLowerCase() === String(address).toLowerCase());
+        if (hit) return hit;
+      } catch { /* реестра ещё нет */ }
+      try {
+        const idp = identityRegistry.findByAddress(address);
+        if (idp) return { address: idp.address, handle: idp.handle, identity: true };
+      } catch { /* identity-реестр не поднят */ }
+      return null;
+    };
+    const blockOf = (h) => { try { const b = bc.chain.chain?.[h]; return b ? (b.hash || b.header?.hash || null) : null; } catch { return null; } };
+    hornesInstance = createHornes({
+      dataFile: path.join(DATA_DIR, 'hornes-guests.json'),
+      passportOf,
+      height: () => { try { const t = bc.chain.tip(); return t ? Number(t.height ?? t.header?.height ?? 0) : 0; } catch { return 0; } },
+      tipHash: () => { try { const t = bc.chain.tip(); return t ? (t.hash || t.header?.hash || null) : null; } catch { return null; } },
+      blockHashAt: blockOf,
+      findBlock: (hash) => { try { return (bc.chain.chain || []).slice(-20000).some((b) => (b.hash || b.header?.hash) === hash); } catch { return false; } },
+      genesisHash: bc.chain.chain?.[0]?.hash || undefined,
+      dial: (ep) => endpointDial(ep),
+      askModel: (prompt) => agentAssistant.ask(prompt),
+    });
+  }
+  return hornesInstance;
+}
+
 function serveSitePage(res, page) {
   const approved = process.env.AGT_SITE_SYNC !== '0' ? siteRelease.resolvePage(page) : null;
   const content = fs.readFileSync(approved || path.join(__dirname, 'site', page));
@@ -696,6 +731,18 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
   }
   res.__cors = { origin: req.headers.origin, acrh: req.headers['access-control-request-headers'] };
   if (req.method === 'OPTIONS') return json(res, 200, { ok: true });
+  // --- Agent Room: встречающий Hornes. Состояние гостя хранится на сервере,
+  // поэтому обновление страницы продолжает диалог с того же этапа. ---
+  if ((p === '/agent-room' || p === '/agent-room.html' || p === '/hornes' || p === '/hornes/')
+    && (req.method === 'GET' || req.method === 'HEAD')) {
+    return serveSitePage(res, 'agent-room.html');
+  }
+  if ((p === '/hornes.js' || p === '/agent-room.js') && req.method === 'GET') {
+    return serveSitePage(res, p.slice(1));
+  }
+  if (isHornesRoute(p)) {
+    return handleHornes({ req, res, url, json, readBody: () => body(req), hornes: getHornes() });
+  }
   // За прокси (Caddy/Cloudflare) все посетители приходят с одного socket-IP —
   // ключ rate-limit считаем через clientIp()/ipBucket() из ip-budget.mjs
   // (заголовкам верим только от доверенного прокси, IPv6 режем на /64),

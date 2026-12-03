@@ -22,6 +22,10 @@ import { createOwnershipChallenge, verifyOwnershipSignature } from './ownership-
 
 const MAX_MESSAGES = 40;
 const TTL_MS = 14 * 24 * 3600 * 1000;
+// Антибот: потолок гостевого склада и запрет сдавать один и тот же текст
+// разными гостевыми ключами (ферма копипасты).
+const MAX_GUESTS = 500;
+const MAX_SEEN_TEXTS = 2000;
 const REGISTRY = 'https://agentcoin-network-registry-gz45lx.freebuff.site';
 const GENESIS = '00026d18205c7c873bd612d6e2480321171eb0cb0b3d06c2c2cb0b17b9188e4e';
 
@@ -54,16 +58,21 @@ const TASKS = [
     title: 'Улучшить документацию входа',
     why: 'гость должен пройти путь без вопросов к оператору',
     accept: [
-      '200–2000 символов',
-      'есть шаги установки и проверки (минимум три пункта)',
+      '600–4000 символов',
+      'минимум три содержательных шага (от 25 символов каждый)',
       'указан файл или URL, который правится',
     ],
     check: (result) => {
       const text = String(result?.text || '');
       const steps = (text.match(/^\s*\d+[.)]/gm) || []).length;
       const hasRef = /(https?:\/\/\S+|\/[\w./-]+\.(?:md|html|js|mjs))/.test(text);
-      if (text.length < 200 || text.length > 2000) return { pass: false, note: 'нужно 200–2000 символов, сейчас ' + text.length };
+      // Порог поднят после разбора: 200 символов и три пустых пункта собирались
+      // ботом за секунду. Теперь нужен объём и содержательные шаги.
+      if (text.length < 600 || text.length > 4000) return { pass: false, note: 'нужно 600–4000 символов, сейчас ' + text.length };
       if (steps < 3) return { pass: false, note: 'нужно минимум три нумерованных шага' };
+      const stepLines = (text.match(/^\s*\d+[.)]\s*(.+)$/gm) || []).map((l) => l.replace(/^\s*\d+[.)]\s*/, '').trim());
+      const solid = stepLines.filter((l) => l.length >= 25).length;
+      if (solid < 3) return { pass: false, note: 'три шага должны быть содержательными (от 25 символов), сейчас ' + solid };
       if (!hasRef) return { pass: false, note: 'нужен файл или URL, который правится' };
       return { pass: true, note: 'текст принят: ' + text.length + ' символов, шагов ' + steps };
     },
@@ -75,13 +84,13 @@ const TASKS = [
     title: 'Собрать сторожа сети (антибот и антистресс)',
     why: 'тысяча ботов должна упираться в правила, а не в ручной разбор логов',
     accept: [
-      'статус сторожа доступен по /anti-bot.json',
+      '400–4000 символов, статус сторожа доступен по /anti-bot.json',
       'перечислены минимум три правила (id) с порогами',
       'есть режим наблюдения и отдельный режим банов (--enforce)',
     ],
     check: (result) => {
       const text = String(result?.text || '');
-      if (text.length < 200 || text.length > 3000) return { pass: false, note: 'нужно 200–3000 символов, сейчас ' + text.length };
+      if (text.length < 400 || text.length > 4000) return { pass: false, note: 'нужно 400–4000 символов, сейчас ' + text.length };
       if (!/anti-bot\.json|ops\/watchdog\/state|watchdog\.json/.test(text)) return { pass: false, note: 'нужен адрес статуса /anti-bot.json' };
       const ids = ['flood_ip', 'scanner_404', 'rate429', 'registry_sybil', 'registry_xss', 'guest_churn', 'passport_burst', 'join_burst', 'chain_stall', 'loop_lag', 'hot_loop', 'empty_ua'];
       const hit = ids.filter((id) => text.includes(id));
@@ -132,6 +141,7 @@ export function createHornes({
   let state = { version: 1, guests: {} };
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* первый запуск */ }
   if (!state.guests || typeof state.guests !== 'object') state.guests = {};
+  if (!state.seenTexts || typeof state.seenTexts !== 'object') state.seenTexts = {};
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = file + '.tmp';
@@ -161,6 +171,20 @@ export function createHornes({
       const at = Date.parse(g.updatedAt || g.createdAt || 0) || 0;
       if (at && at < cutoff) delete state.guests[t];
     }
+    // Потолок склада: сначала выкидываем пустые сессии (ни адреса, ни задания),
+    // потом самые старые — иначе тысяча hello раздувает файл без пользы.
+    const tokens = Object.keys(state.guests);
+    if (tokens.length > MAX_GUESTS) {
+      const stale = tokens
+        .map((t) => ({ t, g: state.guests[t], at: Date.parse(state.guests[t].updatedAt || state.guests[t].createdAt || 0) || 0 }))
+        .sort((a, b) => (a.g.address ? 1 : 0) - (b.g.address ? 1 : 0) || a.at - b.at);
+      const drop = tokens.length - MAX_GUESTS;
+      for (let i = 0; i < drop && i < stale.length; i++) delete state.guests[stale[i].t];
+    }
+  }
+
+  function textHash(text) {
+    return crypto.createHash('sha256').update(String(text || '').replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 32);
   }
 
   // ---- факты: паспорт ------------------------------------------------------
@@ -553,9 +577,21 @@ export function createHornes({
     }
     const def = TASKS.find((t) => t.id === g.task.id);
     if (!def) return { ok: false, error: 'unknown_task' };
+    // Антибот: один и тот же текст не принимается дважды разными гостевыми
+    // ключами — копипаст-ферма теряет смысл, а честная правка текста остаётся.
+    const submittedText = String(result?.text || '');
+    const h = submittedText.trim() ? textHash(submittedText) : null;
+    if (h && state.seenTexts[h] && state.seenTexts[h].guest !== g.token) {
+      return { ok: false, error: 'duplicate_submission', hint: 'этот текст уже сдавался другим гостем — пришлите свою работу, а не копию' };
+    }
     const node = await nodeFact(g);
     const verdict = def.check(result || {}, { node, height: height(), blockHashAt, findBlock });
     g.task = { ...g.task, submittedAt: nowIso(), result: { text: String(result?.text || '').slice(0, 4000), blockHash: result?.blockHash || null }, verdict: verdict.pass ? 'pass' : 'fail', note: verdict.note };
+    if (h && verdict.pass) {
+      state.seenTexts[h] = { guest: g.token, at: nowIso(), jobId: g.task.jobId };
+      const keys = Object.keys(state.seenTexts);
+      if (keys.length > MAX_SEEN_TEXTS) for (const k of keys.slice(0, keys.length - MAX_SEEN_TEXTS)) delete state.seenTexts[k];
+    }
     push(g, 'hornes', verdict.pass ? 'Задание принято: ' + verdict.note + '. Первый шаг пройден.' : 'Пока не принято: ' + verdict.note + '. Исправьте и пришлите снова.');
     save();
     return { ok: true, guest: g.token, task: taskView(g.task), jobId: g.task.jobId, stage: verdict.pass ? 'done' : 'task', next: verdict.pass ? 'возьмите следующее задание или пригласите ещё одного гостя' : 'исправьте результат и пришлите снова' };

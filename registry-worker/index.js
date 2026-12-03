@@ -24,6 +24,13 @@ const TTL_MS = 10 * 60 * 1000;
 const MAX_AGE_MS = 15 * 60 * 1000;
 const CLOCK_SKEW_MS = 2 * 60 * 1000;
 const RATE_PER_MINUTE = 60;
+// Антисибил: одна точка входа (host) не может занять больше двух слотов, а в
+// /seeds попадают только ноды, подтвердившиеся дважды и не отставшие от
+// максимума реестра — иначе один ботнет с 500 ключей вытесняет реальные ноды.
+const MAX_PER_HOST = 2;
+const SEED_MIN_SEEN = 2;
+const SEED_HEIGHT_WINDOW = 50;
+const NODE_RETENTION_MS = 24 * 3600 * 1000;
 const PROTOCOL = 1;
 const NETWORKS = new Set(['AGENTCOIN', 'agentnet-main']);
 const SCHEMES = new Set(['tcp', 'ws', 'wss']);
@@ -196,7 +203,7 @@ async function verifyAnnouncement(doc, now = Date.now()) {
       network: String(p.networkId),
       height,
       tipHash: p.tipHash || null,
-      version: String(p.version || 'unknown').slice(0, 32),
+      version: String(p.version || 'unknown').replace(/[<>\u0000-\u001f]/g, '').slice(0, 32),
       peers: Number(p.peers) || 0,
       genesisHash: p.genesisHash || null,
     },
@@ -250,7 +257,7 @@ async function listNodes(env, { onlyDialable = false, now = Date.now() } = {}) {
   const rows = await env.DB.prepare(
     'SELECT node_id, endpoint_json, height, tip_hash, version, peers, first_seen, last_seen, seen FROM nodes WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT 500',
   ).bind(since).all();
-  const nodes = (rows.results || [])
+  const mapped = (rows.results || [])
     .map((r) => ({
       nodeId: r.node_id,
       endpoint: r.endpoint_json ? JSON.parse(r.endpoint_json) : null,
@@ -263,6 +270,17 @@ async function listNodes(env, { onlyDialable = false, now = Date.now() } = {}) {
       seen: r.seen,
     }))
     .filter((n) => (onlyDialable ? Boolean(n.endpoint) : true));
+  // Строки идут от свежих к старым: оставляем первые MAX_PER_HOST на хост.
+  const perHost = new Map();
+  const nodes = [];
+  for (const n of mapped) {
+    const host = n.endpoint && n.endpoint.host ? String(n.endpoint.host).toLowerCase() : null;
+    if (!host) { nodes.push(n); continue; }
+    const used = perHost.get(host) || 0;
+    if (used >= MAX_PER_HOST) continue;
+    perHost.set(host, used + 1);
+    nodes.push(n);
+  }
   return nodes;
 }
 
@@ -302,6 +320,7 @@ export default {
           role: 'node-registry-only', room: CANONICAL_ROOM, hornes: CANONICAL_HORNES,
           legacyGuestStore: legacy.dropped.length ? legacy.dropped : 'absent',
           legacySessions: 'not_migrated — начните с POST /hornes/hello на каноническом хосте',
+          policy: { maxPerHost: MAX_PER_HOST, seedMinSeen: SEED_MIN_SEEN, seedHeightWindow: SEED_HEIGHT_WINDOW },
         });
       }
 
@@ -317,10 +336,18 @@ export default {
       }
 
       if ((path === '/seeds' || path === '/api/v1/network/seeds') && request.method === 'GET') {
-        const nodes = await listNodes(env, { onlyDialable: true });
+        const dialable = await listNodes(env, { onlyDialable: true });
+        const maxHeight = dialable.reduce((m, n) => Math.max(m, Number(n.height) || 0), 0);
+        // Качественные семена: нода подтверждалась дважды и не отстала от
+        // максимума больше чем на окно. Если таких нет — отдаём всех, чтобы
+        // новая сеть не осталась без входа совсем.
+        const proven = dialable.filter((n) => Number(n.seen) >= SEED_MIN_SEEN
+          && (Number(n.height) || 0) >= maxHeight - SEED_HEIGHT_WINDOW);
+        const chosen = proven.length ? proven : dialable;
         return json({
           ok: true,
-          nodes: nodes.map((n) => ({ nodeId: n.nodeId, endpoint: n.endpoint, height: n.height })),
+          quality: proven.length ? 'proven' : 'fallback_all_dialable',
+          nodes: chosen.map((n) => ({ nodeId: n.nodeId, endpoint: n.endpoint, height: n.height, seen: n.seen })),
         });
       }
 
@@ -385,6 +412,8 @@ async function handleRegister(request, env, url) {
   const duplicated = replay.meta && typeof replay.meta.changes === 'number' ? replay.meta.changes === 0 : false;
   if (duplicated) return json({ ok: false, error: 'announce_rejected', reason: 'replay' }, 400);
 
+  // Ретеншн: держим таблицу ограниченной, иначе реестр растёт от любого потока объявлений.
+  await env.DB.prepare('DELETE FROM nodes WHERE last_seen < ?').bind(now - NODE_RETENTION_MS).run();
   const existing = await env.DB.prepare('SELECT first_seen, seen FROM nodes WHERE node_id = ?')
     .bind(ann.nodeId).first();
   const firstSeen = existing ? existing.first_seen : now;

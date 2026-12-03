@@ -100,9 +100,13 @@ test('реестр: XSS в version критичен, сибил одного х�
 test('баны: только публичные адреса, по флуду или перебору', () => {
   assert.equal(selectBans({ top: [{ ip: '10.0.0.5', reqs: 999, paths404: 99 }] }).length, 0);
   assert.equal(selectBans({ top: [{ ip: '127.0.0.1', reqs: 999, paths404: 99 }] }).length, 0);
-  const ban = selectBans({ top: [{ ip: '198.51.100.9', reqs: 140, paths404: 0 }] });
+  // Порог тревоги (120) ниже порога бана (240): тревога без бана — норма.
+  assert.equal(selectBans({ top: [{ ip: '198.51.100.9', reqs: 140, paths404: 0 }] }).length, 0);
+  const ban = selectBans({ top: [{ ip: '198.51.100.9', reqs: 700, paths404: 0 }] });
   assert.equal(ban.length, 1);
   assert.equal(ban[0].reason, 'flood_ip');
+  // Белый список сильнее любого порога.
+  assert.equal(selectBans({ top: [{ ip: '198.51.100.9', reqs: 9000, paths404: 99 }] }, undefined, ['198.51.100.9']).length, 0);
   assert.equal(selectBans({ top: [{ ip: '198.51.100.10', reqs: 10, paths404: 40 }] })[0].reason, 'scanner_404');
   assert.equal(isPublicIp('198.51.100.9'), true);
   assert.equal(isPublicIp('192.168.1.1'), false);

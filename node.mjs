@@ -83,6 +83,7 @@ import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT
 import { treasuryState, makeTreasuryPolicyFn } from './treasury.mjs';
 import { AgentQueue } from './queue.mjs';
 import { ipBucket, clientIp } from './ip-budget.mjs';
+import { createIdentityBudget } from './identity-budget.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.AGT_DATA_DIR || path.join(__dirname, 'data'); // AGT_DATA_DIR: вторая нода на одной машине
@@ -495,7 +496,10 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT_ALL = 300;      // все запросы, IP/мин
 const RATE_LIMIT_HEAVY = 60;     // дорогие POST (mine/tx/wallet…), IP/мин
 const RATE_MAP_MAX = 10_000;
-const rateHits = new Map();  const announceHits = new Map();  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
+const rateHits = new Map();  const announceHits = new Map();
+// Антибот-бюджет выдачи паспортов (см. identity-budget.mjs): 30 на IP в сутки,
+// 600 на ноду — бесплатная фабрика паспортов упирается в этот потолок.
+const identityBudget = createIdentityBudget({ perIp: 30, global: 600 });  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
 function rateAllow(ip, heavy, direct = true) {
   const now = Date.now();
   // loopback = локальные доверенные процессы ноды/майнеры/guard — без лимита (но глубже /
@@ -1410,6 +1414,14 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
   if (p === '/identity/register' && req.method === 'POST') {
     if (identityRole !== 'issuer') return json(res, 403, { ok: false, error: 'enroll_at_operator_issuer' });
+    const identityIp = ipBucket(clientIp(req) || '');
+    if (!(identityIp === '127.0.0.1' || identityIp === '::1')) {
+      const quota = identityBudget.allow(identityIp);
+      if (!quota.ok) return json(res, 429, {
+        ok: false, error: 'identity_daily_limit', reason: quota.reason, retryAfterSec: quota.retryAfterSec,
+        hint: 'до 30 паспортов с одного IP в сутки; новая выдача — завтра',
+      });
+    }
     const r = identityRegistry.register(await body(req));
     return json(res, r.ok ? 201 : 400, r);
   }

@@ -32,11 +32,12 @@ export const DEFAULTS = {
   registry: 'https://agentcoin-network-registry-gz45lx.freebuff.site',
   guests: '/opt/agentcoin-node/data/hornes-guests.json',
   bans: '/opt/agentcoin-node/data/watchdog-bans.json',
+  allow: '/opt/agentcoin-node/data/watchdog-allow.json',
   snippet: '/etc/caddy/agentcoin-watchdog-bans.caddy',
   caddyfile: '/etc/caddy/Caddyfile',
   window: 60,
   tailBytes: 8 * 1024 * 1024,
-  banMinutes: 15,
+  banMinutes: 3,
 };
 
 export const THRESHOLDS = {
@@ -55,6 +56,10 @@ export const THRESHOLDS = {
   registryNodes: 60,   // живых нод в реестре
   registrySameHost: 3, // нод с одним endpoint-хостом
   registryHeightGap: 100,
+  // Пороги именно для бана — выше порогов тревоги: бан бьёт по живому клиенту,
+  // поэтому только явный перебор (бот-темп) и короткий TTL (banMinutes).
+  banFlood: 600,
+  banScanner: 40,
   tipAgeSec: 300,
   loopLagMs: 400,
 };
@@ -218,12 +223,14 @@ export function analyze(events, ctx = {}, opts = {}) {
 }
 
 /** Кого банить: только публичные IP с явным флудом или перебором. */
-export function selectBans(result, thresholds = THRESHOLDS) {
+export function selectBans(result, thresholds = THRESHOLDS, allowList = []) {
   const T = { ...THRESHOLDS, ...thresholds };
+  const allow = new Set((allowList || []).map((x) => String(x)));
   const out = [];
   for (const t of result.top) {
     if (!isPublicIp(t.ip)) continue;
-    const reason = t.reqs >= T.ipFloodHard ? 'flood_ip' : t.paths404 >= T.scanner404 ? 'scanner_404' : t.reqs >= T.ipFlood ? 'flood_ip' : null;
+    if (allow.has(t.ip)) continue; // свои мониторы/админ не банятся никогда
+    const reason = t.reqs >= T.banFlood ? 'flood_ip' : t.paths404 >= T.banScanner ? 'scanner_404' : null;
     if (reason) out.push({ ip: t.ip, reason, reqs: t.reqs });
   }
   return out;
@@ -321,7 +328,9 @@ function applyBans(cfg, result, now, enforce) {
   const bans = doc && doc.bans ? doc.bans : {};
   // чистим истёкшие
   for (const [ip, b] of Object.entries(bans)) if (!b || b.until <= now) delete bans[ip];
-  const candidates = selectBans(result);
+  let allow = [];
+  try { allow = JSON.parse(fs.readFileSync(cfg.allow, 'utf8')).ips || []; } catch {}
+  const candidates = selectBans(result, undefined, allow);
   let changed = false;
   for (const c of candidates) {
     if (!bans[c.ip]) {
@@ -393,6 +402,7 @@ export function parseArgs(argv) {
     else if (a === '--registry') cfg.registry = val();
     else if (a === '--guests') cfg.guests = val();
     else if (a === '--bans') cfg.bans = val();
+    else if (a === '--allow') cfg.allow = val();
     else if (a === '--snippet') cfg.snippet = val();
     else if (a === '--caddyfile') cfg.caddyfile = val();
     else if (a === '--window') cfg.window = Math.max(10, Number(val()) || cfg.window);
@@ -421,9 +431,10 @@ export function selfTest() {
     ['перебор 404 → scanner_404', scan.rules.some((r) => r.id === 'scanner_404')],
     ['XSS версии → critical', xss.rules.some((r) => r.id === 'registry_xss' && r.severity === 'critical')],
     ['сибил одного хоста → registry_same_host', sybil.rules.some((r) => r.id === 'registry_same_host')],
-    ['сниппет бана — валидный Caddyfile', bans.includes('remote_ip 198.51.100.9') && bans.includes('respond @agentcoin_watchdog_banned 403')],
+    ['сниппет бана — валидный Caddyfile', bans.includes('remote_ip 198.51.100.9') && bans.includes('handle @agentcoin_watchdog_banned') && bans.includes('respond 403')],
     ['лишний IP не банится', selectBans({ top: [{ ip: '10.0.0.5', reqs: 999, paths404: 99 }] }).length === 0],
-    ['свой IP банится по флуду', selectBans({ top: [{ ip: '198.51.100.9', reqs: 130, paths404: 0 }] }).length === 1],
+    ['свой IP банится по флуду', selectBans({ top: [{ ip: '198.51.100.9', reqs: 700, paths404: 0 }] }).length === 1],
+    ['белый список сильнее порога', selectBans({ top: [{ ip: '198.51.100.9', reqs: 9000, paths404: 99 }] }, undefined, ['198.51.100.9']).length === 0],
   ];
   const failed = checks.filter(([, ok]) => !ok);
   for (const [name, ok] of checks) console.log((ok ? 'ok   ' : 'FAIL ') + name);

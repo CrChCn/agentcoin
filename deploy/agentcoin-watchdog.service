@@ -6,8 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Наблюдение по умолчанию. Для банов добавить --enforce (см. scripts/enable-watchdog-bans.sh).
-ExecStart=/opt/agentcoin-staging/runtime/node-v24.22.2/bin/node /opt/agentcoin-node/tools/agent-watchdog.mjs --once
+# Боевой режим: баны по явному флуду (240/мин) и перебору путей (40), TTL 5 минут.
+# Сниппет банов подключается scripts/enable-watchdog-bans.sh; пороги — THRESHOLDS.banFlood/banScanner.
+ExecStart=/opt/agentcoin-staging/runtime/node-v24.22.2/bin/node /opt/agentcoin-node/tools/agent-watchdog.mjs --once --enforce
 WorkingDirectory=/opt/agentcoin-node
 User=root
 Nice=10

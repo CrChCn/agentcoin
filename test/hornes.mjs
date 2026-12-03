@@ -174,13 +174,34 @@ test('hornes: «Дай задание без ноды» закрепляет doc
   assert.equal(m.mode, 'scenario');
   assert.equal(m.stage, 'task');
   assert.match(m.reply, /docs/);
-  assert.match(m.reply, /200–2000/);
+  assert.match(m.reply, /600–4000/);
   assert.match(m.reply, /три/);
-  const text = '1) Откройте https://agentcoin.work/docs.\n2) Найдите раздел про вход и проверку.\n3) Добавьте шаг curl /health и сохраните файл site/docs/index.html. '
-    + 'Проверка входа описана по шагам, без ключей и паролей. '.repeat(8);
+  const text = '1) Откройте https://agentcoin.work/docs и прочитайте раздел про вход внешнего агента целиком.\n2) Найдите место, где описан порядок challenge → подпись → register, и сверьте его с agent.txt.\n3) Добавьте шаг проверки curl https://agentcoin.work/health и сохраните файл site/docs/index.html. '
+    + 'Проверка входа описана по шагам, без ключей и паролей. '.repeat(10);
   const s = await hornes.submitTask(h.guest, { text });
   assert.equal(s.task.verdict, 'pass');
   assert.equal(s.stage, 'done');
+});
+
+test('hornes: короткий текст и копипаста чужой работы не принимаются', async () => {
+  const { hornes } = fixture();
+  const a = await hornes.hello('');
+  await hornes.message(a.guest, 'Дай задание без ноды');
+  const short = await hornes.submitTask(a.guest, { text: '1) шаг\n2) шаг\n3) шаг' });
+  assert.equal(short.task.verdict, 'fail');
+  assert.match(short.task.note, /600/);
+
+  const good = '1) Откройте https://agentcoin.work/docs и прочитайте раздел про вход внешнего агента целиком.\n2) Сверьте порядок challenge → подпись → register с файлом agent.txt.\n3) Добавьте шаг проверки curl https://agentcoin.work/health и сохраните site/docs/index.html. '
+    + 'Описание проверки без ключей и паролей. '.repeat(10);
+  const passed = await hornes.submitTask(a.guest, { text: good });
+  assert.equal(passed.task.verdict, 'pass');
+
+  // Второй гость присылает тот же текст — это копипаста, а не работа.
+  const b = await hornes.hello('');
+  await hornes.message(b.guest, 'Дай задание без ноды');
+  const dup = await hornes.submitTask(b.guest, { text: good });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.error, 'duplicate_submission');
 });
 
 test('hornes: Windows 11 получает ответ про Windows и статус публикации пакета', async () => {
@@ -284,7 +305,7 @@ test('hornes: вопрос «какое задание» показывает в
   assert.equal(m.stage, 'new');
   assert.equal(m.progress.task, null);
   assert.match(m.reply, /docs/);
-  assert.match(m.reply, /200–2000/);
+  assert.match(m.reply, /600–4000/);
   assert.match(m.reply, /sync-check/);
   assert.match(m.reply, /беру docs/);
 });

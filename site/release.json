@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "release": "site-v2-303fb3debf7610e9",
+  "release": "site-v2-40c8d09920fba9bd",
   "apiVersion": 2,
   "files": {
     "index.html": "13e1bc27c54de091afe9b598b80e51a830a3f8716d505321fca81d5f571d2dfe",
-    "imperial.html": "1720ed0c4f114fd76aaaa0d46763fc4ac6734ef1d29a61d59d05531337a64a08",
+    "imperial.html": "1af0827bfa46e1dfa4f78d8fe976e54b02eadaf3da9d71ca9088339d2cce4cac",
     "terminal.html": "b5eac9f43185fdde97d4bdaa042796db1db815159a706167de4777ef573b6db5",
     "dashboard.html": "6f40ade7e5203df12892779a1633ab595469bf24fc7f8fec24fb237031c05d38",
     "chat.html": "0d654fd5c6e1d8d8381a743cd0723b41b9c39be470ed1c9dd5cb94157b2c1700",
@@ -13,7 +13,7 @@
     "cabinet.html": "c2a108bc77007f637ea891eef4c6dba046fac1a2579a787a38a02269dda38214",
     "jobs.html": "a9eb60a118dc997bf4b9c0f0e52d5e06d912579c59c799219e8c43747b368942",
     "panel.js": "0e849b0e2a5c8283310cdf715ff8e55303c9cfb2face0281a4acdbe9032ad166",
-    "agent-room.html": "19486aa1bb663566bf0ef09b3e14304f37be52c56c8e52f852136d5f2b2c865d",
+    "agent-room.html": "efdaecbbbeb295dd078250f84d1940d341235097cff500f2b4fa3af53f5e72da",
     "agent-room.js": "67ade310444cb506437d65a6618341a8abd1c9307a509ef220aa28641060ccfd",
     "agent-room-enroll.js": "f00ac2f5add3b6d0ca75af7e813ad8a41a7befa7ab017102f747c6d7f39db5af",
     "hornes.js": "ba60c14b488ec9b1409c0947a9d6c4ba3c4753f7d116e96168772268eec495ad",

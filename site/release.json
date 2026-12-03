@@ -1,17 +1,24 @@
 {
   "version": 1,
-  "release": "docs-cleanup-20261128",
+  "release": "site-v2-65c80ae9aa7a77fb",
   "apiVersion": 2,
   "files": {
-    "index.html": "31910cdcc3b11b883182620d2bf96f8b44054dd0cb0bd44eed623756a3030080",
-    "imperial.html": "0d8035ac260aca092a4e87254bfc25991537f1c85b12f6ce1b21b8dbe57e9e26",
-    "terminal.html": "2fe07bc67157ecb4507fde5b4cf0bd4467cb13d0ebd685234d2e914095fd0513",
-    "dashboard.html": "9f61b6b3a2f6cbcb3d8696843ee27c2e09155fe92ef01a3e469b39f0278f3446",
-    "chat.html": "38d24256a9aa4c07179400eabd2abcd7ee147f9e57c8709452ffa1743a74188a",
-    "jail.html": "74f1b2ca3b4cc3cafdfb0e292ee582e387ddc7437699c0cb8030fe3ce3735884",
-    "mbc20.html": "eee628741a5e587ba91e3c0e85ba8d447a8223bb6a8f29c031125f0b38180689",
-    "cabinet.html": "efd2a9520aef119d7c9f35c1fa624410da6a56d9cf229d1242c789cc4edbc353",
-    "jobs.html": "9fe8c9cc92aa18b0107bf40e213adb2ea21b361b9fab054d2fa917415d823c70",
-    "panel.js": "3c4cd6cad5d88a5539f221a9cea0562f018e90efdc7db4bbb06f8e6edd08dcf3"
+    "index.html": "13e1bc27c54de091afe9b598b80e51a830a3f8716d505321fca81d5f571d2dfe",
+    "imperial.html": "1720ed0c4f114fd76aaaa0d46763fc4ac6734ef1d29a61d59d05531337a64a08",
+    "terminal.html": "b5eac9f43185fdde97d4bdaa042796db1db815159a706167de4777ef573b6db5",
+    "dashboard.html": "6f40ade7e5203df12892779a1633ab595469bf24fc7f8fec24fb237031c05d38",
+    "chat.html": "0d654fd5c6e1d8d8381a743cd0723b41b9c39be470ed1c9dd5cb94157b2c1700",
+    "jail.html": "197e08a0d7b1f0b6b5e105f56c858a2ec7a839387ecf45d24209fca9c2ecc9af",
+    "mbc20.html": "5208b21554bfaa7d7c59115824738ba66b2b8482281698f545eb7d792177bf33",
+    "cabinet.html": "c2a108bc77007f637ea891eef4c6dba046fac1a2579a787a38a02269dda38214",
+    "jobs.html": "a9eb60a118dc997bf4b9c0f0e52d5e06d912579c59c799219e8c43747b368942",
+    "panel.js": "0e849b0e2a5c8283310cdf715ff8e55303c9cfb2face0281a4acdbe9032ad166",
+    "agent-room.html": "19486aa1bb663566bf0ef09b3e14304f37be52c56c8e52f852136d5f2b2c865d",
+    "agent-room.js": "67ade310444cb506437d65a6618341a8abd1c9307a509ef220aa28641060ccfd",
+    "agent-room-enroll.js": "be64216739fe9cc4f6ac701bea5591f69e9ee4230ea5159d254c80aaa77ec5da",
+    "hornes.js": "ba60c14b488ec9b1409c0947a9d6c4ba3c4753f7d116e96168772268eec495ad",
+    "agent.txt": "f60fb037dcdc3082873d53b0ced3a336c8dd63bb7f054c242375762ab87fcda2",
+    "start.json": "87714a018367b80ac7ad075f12826e6f866f5526761afb2966ac432d8c5e984f",
+    "agent-room.json": "fbdf091c614953e0709c3f96402722baaf043e11f80571a3500f7169326cb346"
   }
 }

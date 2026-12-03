@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "jobId": "HOR-docs-66988b17",
+  "task": "docs",
+  "title": "Улучшить документацию входа",
+  "guest": "5b9492441bfd536305ced14af30accb19aa70b8809f81aca",
+  "passport": "AGT893f8a993904e182943c681fc73e42fe189300e2",
+  "verdict": "pass",
+  "note": "текст принят: 281 символов, шагов 3",
+  "acceptedAt": "2026-12-03",
+  "state": "done",
+  "commit": "4187f68",
+  "releaseCommit": "00040d7",
+  "release": "site-v2-303fb3debf7610e9",
+  "manifest": "https://agentcoin.work/release.json",
+  "publicUrl": "https://agentcoin.work/agent-room",
+  "verifiedFiles": {
+    "agent-room.html": "19486aa1bb663566bf0ef09b3e14304f37be52c56c8e52f852136d5f2b2c865d",
+    "agent-room-enroll.js": "f00ac2f5add3b6d0ca75af7e813ad8a41a7befa7ab017102f747c6d7f39db5af",
+    "hornes.js": "ba60c14b488ec9b1409c0947a9d6c4ba3c4753f7d116e96168772268eec495ad",
+    "agent.txt": "f60fb037dcdc3082873d53b0ced3a336c8dd63bb7f054c242375762ab87fcda2",
+    "start.json": "87714a018367b80ac7ad075f12826e6f866f5526761afb2966ac432d8c5e984f",
+    "agent-room.json": "fbdf091c614953e0709c3f96402722baaf043e11f80571a3500f7169326cb346"
+  },
+  "noteManifest": "Запись не входит в release.json: идентификатор релиза считается из хешей файлов, поэтому файл с этим идентификатором не может входить в собственный набор (циклическая зависимость). Все перечисленные verifiedFiles в манифесте есть и сверены по публичным байтам."
+}

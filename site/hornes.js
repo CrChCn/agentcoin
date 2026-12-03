@@ -126,6 +126,19 @@
     });
   });
 
+  // Перерисовка по внешнему событию: после привязки паспорта из онбординга этап
+  // должен обновиться без перезагрузки. hello() повторно не зовём — он пишет реплику.
+  function refresh() {
+    return api('/hornes/state?guest=' + encodeURIComponent(guest())).then(function (s) {
+      log.innerHTML = '';
+      var msgs = (s.messages || []).slice(-20);
+      msgs.forEach(function (m) { add(m.role, m.text, m); });
+      renderProgress(s);
+      return s;
+    });
+  }
+  document.addEventListener('hornes:refresh', function () { refresh().catch(function () {}); });
+
   hello().then(function (j) {
     return api('/hornes/state?guest=' + encodeURIComponent(guest())).then(function (s) {
       log.innerHTML = '';

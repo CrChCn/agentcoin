@@ -498,7 +498,17 @@ export function createHornes({
       const node = await nodeFact(g);
       if (node.status !== 'synced') return { ok: false, error: 'node_not_synced', node, hint: 'сначала доведи ноду до «Синхронизирована»' };
     }
-    g.task = { id: task.id, accepted: true, acceptedAt: nowIso(), verdict: null, note: null };
+    // jobId — одна заявка на выбранное задание. Повторный выбор не создаёт новую,
+    // а сдача с чужим jobId отклоняется: по нему видно, что именно принято.
+    const same = g.task && g.task.id === task.id;
+    g.task = {
+      id: task.id,
+      jobId: (same && g.task.jobId) || 'HOR-' + task.id + '-' + crypto.randomBytes(4).toString('hex'),
+      accepted: true,
+      acceptedAt: (same && g.task.acceptedAt) || nowIso(),
+      verdict: null,
+      note: null,
+    };
     return { ok: true, task };
   }
 
@@ -507,15 +517,18 @@ export function createHornes({
     if (!g) return { ok: false, error: 'guest_unknown' };
     const r = await acceptTask(g, id);
     if (!r.ok) return r;
-    push(g, 'hornes', 'Задание «' + r.task.title + '» закреплено. Критерии: ' + r.task.accept.join('; ') + '.', { mode: 'scenario', modeLabel: 'сценарий' });
+    push(g, 'hornes', 'Задание «' + r.task.title + '» закреплено, заявка ' + g.task.jobId + '. Критерии: ' + r.task.accept.join('; ') + '.', { mode: 'scenario', modeLabel: 'сценарий' });
     save();
-    return { ok: true, guest: g.token, task: taskView(g.task), stage: 'task', mode: 'scenario', modeLabel: 'сценарий' };
+    return { ok: true, guest: g.token, task: taskView(g.task), jobId: g.task.jobId, stage: 'task', mode: 'scenario', modeLabel: 'сценарий' };
   }
 
   async function submitTask(rawToken, result) {
     const g = guestOf(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     if (!g.task?.accepted) return { ok: false, error: 'task_not_taken' };
+    if (result && result.jobId && g.task.jobId && String(result.jobId) !== String(g.task.jobId)) {
+      return { ok: false, error: 'job_mismatch', jobId: g.task.jobId, hint: 'сдавайте по той заявке, которая закреплена за сессией' };
+    }
     const def = TASKS.find((t) => t.id === g.task.id);
     if (!def) return { ok: false, error: 'unknown_task' };
     const node = await nodeFact(g);
@@ -523,13 +536,13 @@ export function createHornes({
     g.task = { ...g.task, submittedAt: nowIso(), result: { text: String(result?.text || '').slice(0, 4000), blockHash: result?.blockHash || null }, verdict: verdict.pass ? 'pass' : 'fail', note: verdict.note };
     push(g, 'hornes', verdict.pass ? 'Задание принято: ' + verdict.note + '. Первый шаг пройден.' : 'Пока не принято: ' + verdict.note + '. Исправьте и пришлите снова.');
     save();
-    return { ok: true, guest: g.token, task: taskView(g.task), stage: verdict.pass ? 'done' : 'task', next: verdict.pass ? 'возьмите следующее задание или пригласите ещё одного гостя' : 'исправьте результат и пришлите снова' };
+    return { ok: true, guest: g.token, task: taskView(g.task), jobId: g.task.jobId, stage: verdict.pass ? 'done' : 'task', next: verdict.pass ? 'возьмите следующее задание или пригласите ещё одного гостя' : 'исправьте результат и пришлите снова' };
   }
 
   function taskView(t) {
     if (!t) return null;
     const def = TASKS.find((x) => x.id === t.id);
-    return { id: t.id, title: def?.title || t.id, accept: def?.accept || [], noNode: Boolean(def?.noNode), verdict: t.verdict || null, note: t.note || null, result: t.result || null };
+    return { id: t.id, jobId: t.jobId || null, title: def?.title || t.id, accept: def?.accept || [], noNode: Boolean(def?.noNode), verdict: t.verdict || null, note: t.note || null, result: t.result || null };
   }
   function taskTitle(id) { return TASKS.find((t) => t.id === id)?.title || id; }
   function taskAccept(id) { return TASKS.find((t) => t.id === id)?.accept || []; }

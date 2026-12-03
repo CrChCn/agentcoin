@@ -117,6 +117,8 @@ const saveKey = (privKeyHex, { remember = true } = {}) => {
   return { address, pub, persisted: !!remember };
 };
 const loadKey = (address) => localStorage.getItem(KEY_PREFIX + address) || sessionStorage.getItem(KEY_PREFIX + address);
+// Подпись произвольного текста (identity-challenge) тем же ключом, что и tx.
+const signMessage = (privHex, message) => bytesToHex(sign(enc.encode(String(message)), hexToBytes(privHex)));
 const forgetKey = (address) => { localStorage.removeItem(KEY_PREFIX + address); sessionStorage.removeItem(KEY_PREFIX + address); };
 
-export { pubFromPriv, addressFromPubHex, pubToPem, addressFromPem, txidOf, buildTx, sendRawTx, saveKey, loadKey, forgetKey, KEY_PREFIX };
+export { pubFromPriv, addressFromPubHex, pubToPem, addressFromPem, txidOf, buildTx, sendRawTx, saveKey, loadKey, forgetKey, signMessage, KEY_PREFIX };

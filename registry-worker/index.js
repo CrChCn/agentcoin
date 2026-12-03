@@ -11,10 +11,13 @@
  * Ноды agentnet читают /registry автоматически (--bootstrap=<этот URL>) и сами
  * поднимают WS-мост для wss-адресов, поэтому реестр — единственное, что нужно
  * знать новой ноде.
+ *
+ * 2026-12-03: ОДИН владелец гостевого состояния. Встречающий Hornes и прогресс
+ * гостя живут только на H1 (agentcoin.work/api/v1/hornes/*); здесь остаётся
+ * реестр нод. Старый /room уводит на канонический Agent Room, таблицы гостевого
+ * прогресса D1 удаляются — старые сессии НЕ продолжаются, нужен новый ключ.
  */
 'use strict';
-
-import { hornesFetch, HORNES_ROUTES, roomHtml } from './hornes.js';
 
 const MAX_BODY = 32 * 1024;
 const TTL_MS = 10 * 60 * 1000;
@@ -26,6 +29,26 @@ const NETWORKS = new Set(['AGENTCOIN', 'agentnet-main']);
 const SCHEMES = new Set(['tcp', 'ws', 'wss']);
 const NODE_ID = /^agt1[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const CANONICAL_ROOM = 'https://agentcoin.work/agent-room';
+const CANONICAL_HORNES = 'https://agentcoin.work/api/v1/hornes/*';
+
+// LEGACY-D1: гостевой прогресс старого Hornes снят. Таблицы удаляются один раз
+// на изолят; повторный вызов видит их отсутствие и ничего не делает.
+let legacyDropped = null;
+function dropLegacyGuestStore(env) {
+  if (legacyDropped) return legacyDropped;
+  legacyDropped = (async () => {
+    const dropped = [];
+    for (const table of ['hornes_guests', 'hornes_requests', 'hornes_rate']) {
+      const row = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first();
+      if (!row) continue;
+      await env.DB.prepare('DROP TABLE ' + table).run();
+      dropped.push(table);
+    }
+    return { dropped, guestSessions: 'not_migrated' };
+  })().catch(() => ({ dropped: [], guestSessions: 'unknown' }));
+  return legacyDropped;
+}
 
 // ---------------------------------------------------------------- утилиты
 function canonicalJson(value) {
@@ -263,6 +286,7 @@ export default {
 
     try {
       await ensureSchema(env);
+      const legacy = await dropLegacyGuestStore(env);
 
       if (path === '/' && request.method === 'GET') {
         const nodes = await listNodes(env);
@@ -272,7 +296,14 @@ export default {
         });
       }
 
-      if (path === '/health') return json({ ok: true, service: 'agentcoin-registry', at: new Date().toISOString() });
+      if (path === '/health') {
+        return json({
+          ok: true, service: 'agentcoin-registry', at: new Date().toISOString(),
+          role: 'node-registry-only', room: CANONICAL_ROOM, hornes: CANONICAL_HORNES,
+          legacyGuestStore: legacy.dropped.length ? legacy.dropped : 'absent',
+          legacySessions: 'not_migrated — начните с POST /hornes/hello на каноническом хосте',
+        });
+      }
 
       if ((path === '/registry' || path === '/api/v1/network/registry') && request.method === 'GET') {
         const nodes = await listNodes(env);
@@ -297,20 +328,25 @@ export default {
         return await handleRegister(request, env, url);
       }
 
-      // --- Публичный Agent Room: встречающий Hornes (прогресс гостя в D1) ---
+      // --- Старый Agent Room: состояние переехало на H1, здесь только переход ---
       if ((path === '/room' || path === '/agent-room') && request.method === 'GET') {
-        return new Response(roomHtml(url.origin), {
-          status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        return new Response(null, {
+          status: 302,
+          headers: { location: CANONICAL_ROOM + (url.search || ''), 'cache-control': 'no-store' },
         });
       }
-      if (HORNES_ROUTES.has(path)) {
-        return await hornesFetch({
-          request, env, url, path,
-          readBody: async () => { const t = await request.text(); if (t.length > MAX_BODY) throw new Error('too_large'); return t ? JSON.parse(t) : {}; },
-        });
+      // Старый Hornes больше не пишет и не читает гостя: один владелец состояния.
+      if (path === '/hornes' || path.startsWith('/hornes/') || path === '/site-map') {
+        return json({
+          ok: false, error: 'moved', status: 410,
+          canonical: CANONICAL_HORNES,
+          room: CANONICAL_ROOM,
+          guestStore: 'H1 (data/hornes-guests.json)',
+          legacySessions: 'старые сессии этого воркера не переносятся — POST /hornes/hello на каноническом хосте выдаст новый ключ',
+        }, 410);
       }
 
-      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register', '/room', '/hornes/hello', '/hornes/message', '/hornes/state', '/hornes/link', '/hornes/os', '/hornes/node', '/hornes/node/challenge', '/hornes/node/claim', '/hornes/task', '/hornes/task/submit', '/hornes/propose', '/site-map'] }, 404);
+      return json({ ok: false, error: 'not_found', routes: ['/', '/health', '/registry', '/seeds', '/register', '/room → agentcoin.work/agent-room'] }, 404);
     } catch (e) {
       return json({ ok: false, error: 'internal', message: String(e && e.message ? e.message : e) }, 500);
     }
@@ -445,10 +481,19 @@ presence-only, а соединения пойдут исходящими (P2P-п
 <table><thead><tr><th>nodeId</th><th>endpoint</th><th>высота</th><th>версия</th><th>последнее</th></tr></thead>
 <tbody>${rows || '<tr><td colspan="5">пока никто не объявился</td></tr>'}</tbody></table>
 
+<h2>Agent Room и Hornes</h2>
+<p>Встречающий Hornes и гостевой прогресс теперь в одном месте — на основном домене:
+<a href="${CANONICAL_ROOM}">${CANONICAL_ROOM}</a>, API <code>${CANONICAL_HORNES}</code>.
+Этот воркер отвечает только за реестр нод.</p>
+<p><b>Старые сессии:</b> прогресс, который гость набирал в прежнем Hornes этого воркера (D1),
+не переносится — таблицы гостевого прогресса сняты. История не продолжится: начните заново
+через <code>POST /hornes/hello</code> на основном домене и получите новый гостевой ключ (48 hex).</p>
+
 <h2>API</h2>
 <pre>GET  /registry   — все живые ноды (TTL 10 минут)
 GET  /seeds      — только те, к кому можно подключиться
 POST /register   — подписанный NODE_ANNOUNCE
-GET  /health</pre>
+GET  /health     — роль воркера и судьба старых сессий
+GET  /room       — 302 на ${CANONICAL_ROOM}</pre>
 </main></body></html>`;
 }

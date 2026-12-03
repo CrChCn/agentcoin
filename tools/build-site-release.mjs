@@ -26,7 +26,9 @@ else fs.writeFileSync(panelPath,panel);
 // Манифест описывает только ЗАФИКСИРОВАННЫЕ страницы: некоммитнутая страница не может
 // попасть в релиз (её байтов нет в git). site/ops.html добавь в этот список тем же
 // коммитом, которым он появляется в HEAD, затем пересобери release.json.
-const pages=['index.html','imperial.html','terminal.html','dashboard.html','chat.html','jail.html','mbc20.html','cabinet.html','jobs.html','panel.js'];
+// agent-room.* и машинные входы — часть публичного онбординга: гость и агент
+// сверяют их байты с принятым коммитом, поэтому они в манифесте, а не «рядом».
+const pages=['index.html','imperial.html','terminal.html','dashboard.html','chat.html','jail.html','mbc20.html','cabinet.html','jobs.html','panel.js','agent-room.html','agent-room.js','agent-room-enroll.js','hornes.js','agent.txt','start.json','agent-room.json'];
 const files={};
 for(const page of pages){
   let bytes;

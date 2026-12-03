@@ -111,6 +111,26 @@ test('hornes: задание берётся после синхронизаци�
   assert.equal(s.stage, 'done');
 });
 
+test('hornes: заявка задания имеет jobId, чужая заявка не сдаётся', async () => {
+  const base = { host: 'node.example.com', port: 19444, scheme: 'tcp', path: null };
+  const { hornes } = fixture({ entries: [{ endpoint: base, height: HEIGHT, tipHash: TIP, lastSeen: new Date().toISOString() }] });
+  const h = await hornes.hello('');
+  await hornes.attachNode(h.guest, 'node.example.com:19444');
+  const t = await hornes.takeTask(h.guest, 'sync-check');
+  assert.match(t.jobId, /^HOR-sync-check-[0-9a-f]{8}$/);
+  assert.equal(t.task.jobId, t.jobId);
+  // Повторный выбор того же задания возвращает ту же заявку, а не новую.
+  const again = await hornes.takeTask(h.guest, 'sync-check');
+  assert.equal(again.jobId, t.jobId);
+  const wrong = await hornes.submitTask(h.guest, { jobId: 'HOR-sync-check-00000000', text: 'высота совпала' });
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.error, 'job_mismatch');
+  const ok = await hornes.submitTask(h.guest, { jobId: t.jobId, text: 'высота совпала' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.jobId, t.jobId);
+  assert.equal(ok.task.verdict, 'pass');
+});
+
 test('hornes: задание без синхронизации не выдаётся', async () => {
   const { hornes } = fixture();
   const h = await hornes.hello('');

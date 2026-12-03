@@ -439,13 +439,18 @@ async function handleRegister(request, env, url) {
   }, 202);
 }
 
+// Поля объявления приходят от чужой ноды: в HTML только экранированными.
+const escapeHtml = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
 function landingHtml(nodes, origin) {
   const dialable = nodes.filter((n) => n.endpoint).length;
   const rows = nodes.slice(0, 20).map((n) => {
     const ep = n.endpoint
       ? `${n.endpoint.scheme}://${n.endpoint.host}:${n.endpoint.port}`
       : 'presence-only (за NAT)';
-    return `<tr><td><code>${n.nodeId.slice(0, 16)}…</code></td><td>${ep}</td><td>${n.height}</td><td>${n.version}</td><td>${n.lastSeen.slice(11, 19)}Z</td></tr>`;
+    return `<tr><td><code>${escapeHtml(n.nodeId.slice(0, 16))}…</code></td><td>${escapeHtml(ep)}</td><td>${escapeHtml(n.height)}</td><td>${escapeHtml(n.version)}</td><td>${escapeHtml(n.lastSeen.slice(11, 19))}Z</td></tr>`;
   }).join('');
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <title>AgentCoin Network Registry</title>

@@ -1,0 +1,16 @@
+[Unit]
+Description=AgentCoin watchdog: anti-bot / anti-stress pass over Caddy log, chain and node registry
+Documentation=https://agentcoin.work/ops/watchdog/state
+After=network-online.target agentcoin-node.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Наблюдение по умолчанию. Для банов добавить --enforce (см. scripts/enable-watchdog-bans.sh).
+ExecStart=/opt/agentcoin-staging/runtime/node-v24.22.2/bin/node /opt/agentcoin-node/tools/agent-watchdog.mjs --once
+WorkingDirectory=/opt/agentcoin-node
+User=root
+Nice=10
+TimeoutStartSec=120
+# Код 2 = найден alert: это не сбой сервиса, а сигнал; журнал всё равно пишется.
+SuccessExitStatus=0 2

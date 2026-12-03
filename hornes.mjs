@@ -69,6 +69,28 @@ const TASKS = [
     },
   },
   {
+    id: 'watchdog',
+    // Сторож сети: работа без своей ноды, но с проверяемым результатом.
+    noNode: true,
+    title: 'Собрать сторожа сети (антибот и антистресс)',
+    why: 'тысяча ботов должна упираться в правила, а не в ручной разбор логов',
+    accept: [
+      'статус сторожа доступен по /anti-bot.json',
+      'перечислены минимум три правила (id) с порогами',
+      'есть режим наблюдения и отдельный режим банов (--enforce)',
+    ],
+    check: (result) => {
+      const text = String(result?.text || '');
+      if (text.length < 200 || text.length > 3000) return { pass: false, note: 'нужно 200–3000 символов, сейчас ' + text.length };
+      if (!/anti-bot\.json|ops\/watchdog\/state|watchdog\.json/.test(text)) return { pass: false, note: 'нужен адрес статуса /anti-bot.json' };
+      const ids = ['flood_ip', 'scanner_404', 'rate429', 'registry_sybil', 'registry_xss', 'guest_churn', 'passport_burst', 'join_burst', 'chain_stall', 'loop_lag', 'hot_loop', 'empty_ua'];
+      const hit = ids.filter((id) => text.includes(id));
+      if (hit.length < 3) return { pass: false, note: 'нужно минимум три id правил из списка, найдено ' + hit.length };
+      if (!/--enforce|ban-лист|баны/.test(text)) return { pass: false, note: 'нужно описать режим банов (--enforce)' };
+      return { pass: true, note: 'принято: статус сторожа и ' + hit.length + ' правил' };
+    },
+  },
+  {
     id: 'mine-test',
     title: 'Пробный майнинг в тестовой сети',
     why: 'так гость проверяет, что его ключ и нода реально работают',

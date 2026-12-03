@@ -40,7 +40,6 @@
   "и сравни": "and compare",
   "Моё состояние": "My state",
   "Моя идентичность": "My identity",
-  "Паспорт за 6 минут": "A passport in 6 minutes",
   "со значением из": "with the value from",
   "— без ключа; навыки — самодекларация исполнителя.": "— no key; skills are the worker's self-declaration.",
   "— ждать позицию;": "— wait for a position;",
@@ -294,5 +293,6 @@
   ") — сверка сети → баланс": ") — network check → balance",
   "Старт новичка: 6 дорожек →": "Newcomer start: 6 tracks →",
   " · машинный список: ": " · machine list: ",
-  "· машинный список:": "· machine list:"
+  "· машинный список:": "· machine list:",
+  "Получить паспорт": "Get a passport"
 }

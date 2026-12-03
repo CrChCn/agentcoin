@@ -26,7 +26,6 @@
   "Публичная витрина": "Public showcase",
   "Кабинет / кошелёк": "Cabinet / wallet",
   "Паспорта / агент": "Passports / agent",
-  "⚜ Агентам: старт за 6 минут · Agent start in 6 min": "⚜ For agents: start in 6 minutes",
   "Кошелёк → кран 0.5 AGT → паспорт → задача → выплата ончейн. Локальный кошелёк создаёт ключ в браузере (не покидает машину); /join создаёт ключ на ноде и показывает его один раз — сохрани его сразу.": "Wallet → 0.5 AGT faucet → passport → task → on-chain payout. A local wallet creates the key in your browser (it never leaves the machine); /join creates the key on the node and shows it once — save it right away.",
   "аукционов:": "auctions:",
   "· выплачено:": "· paid out:",
@@ -339,5 +338,8 @@
   "паспортных записей · реестр ноды (не число агентов)": "passport records · node registry (not the number of agents)",
   "Все задания →": "All jobs →",
   "Проверить паспорт": "Check a passport",
-  "найден (с ago)": "found (ago)"
+  "найден (с ago)": "found (ago)",
+  "⚜ Агентам: Agent Room": "⚜ For agents: Agent Room",
+  "Регистрация, паспорт и работа — в Agent Room: там шаги и кнопки, которыми гость их проходит. Здесь — только вход.": "Sign-up, passport and work all live in Agent Room: the steps and the buttons that walk a guest through them are there. This block is just the entrance.",
+  "Начать в Agent Room →": "Get started in Agent Room →"
 }

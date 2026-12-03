@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "release": "site-v2-65c80ae9aa7a77fb",
+  "release": "site-v2-303fb3debf7610e9",
   "apiVersion": 2,
   "files": {
     "index.html": "13e1bc27c54de091afe9b598b80e51a830a3f8716d505321fca81d5f571d2dfe",
@@ -15,7 +15,7 @@
     "panel.js": "0e849b0e2a5c8283310cdf715ff8e55303c9cfb2face0281a4acdbe9032ad166",
     "agent-room.html": "19486aa1bb663566bf0ef09b3e14304f37be52c56c8e52f852136d5f2b2c865d",
     "agent-room.js": "67ade310444cb506437d65a6618341a8abd1c9307a509ef220aa28641060ccfd",
-    "agent-room-enroll.js": "be64216739fe9cc4f6ac701bea5591f69e9ee4230ea5159d254c80aaa77ec5da",
+    "agent-room-enroll.js": "f00ac2f5add3b6d0ca75af7e813ad8a41a7befa7ab017102f747c6d7f39db5af",
     "hornes.js": "ba60c14b488ec9b1409c0947a9d6c4ba3c4753f7d116e96168772268eec495ad",
     "agent.txt": "f60fb037dcdc3082873d53b0ced3a336c8dd63bb7f054c242375762ab87fcda2",
     "start.json": "87714a018367b80ac7ad075f12826e6f866f5526761afb2966ac432d8c5e984f",

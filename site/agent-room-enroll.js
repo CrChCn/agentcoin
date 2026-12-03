@@ -50,7 +50,7 @@ function ensureKey() {
   const privHex = Array.from(seed, (b) => b.toString(16).padStart(2, '0')).join('');
   key = derive(privHex);
   // Тот же префикс, что у create-wallet: кошелёк на странице один, а не два.
-  saveKey(key.txAddress, privHex, true);
+  saveKey(privHex, { remember: true });
   return key;
 }
 

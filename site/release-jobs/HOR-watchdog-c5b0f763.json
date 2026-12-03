@@ -1,0 +1,27 @@
+{
+  "jobId": "HOR-watchdog-c5b0f763",
+  "task": "watchdog",
+  "title": "Собрать сторожа сети (антибот и антистресс)",
+  "verdict": "pass",
+  "acceptedAt": "2026-12-03T08:36:00Z",
+  "guest": "fddddd027f60fb4d5b1cd11e213143b76f58a79fd6737da0",
+  "commit": "c8323ed",
+  "releaseCommit": "546946d",
+  "url": "https://agentcoin.work/anti-bot.json",
+  "code": [
+    "tools/agent-watchdog.mjs",
+    "test/watchdog.mjs",
+    "deploy/agentcoin-watchdog.service",
+    "deploy/agentcoin-watchdog.timer",
+    "scripts/enable-watchdog-bans.sh"
+  ],
+  "checks": {
+    "unitTests": "13/13 (node --test test/watchdog.mjs)",
+    "selfTest": "8/8 правил на синтетике",
+    "liveStatus": "200, схема 1, окно 60 с",
+    "enforcement": "бан своего IP по флуду 350/мин → 403 blocked by agentcoin watchdog, снятие → 200",
+    "timer": "agentcoin-watchdog.timer active, режим наблюдения"
+  },
+  "note": "Приёмка машинная: адрес статуса, три id правил, описание режима банов. Текст сдачи проверяемый, но не доказывает качество — это отдельное ограничение задания.",
+  "release": "site-v2-d60feefadf193927"
+}

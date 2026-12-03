@@ -97,6 +97,20 @@ test('реестр: XSS в version критичен, сибил одного х�
   assert.ok(sybil.rules.some((x) => x.id === 'registry_sybil'));
 });
 
+test('свой IP из белого списка не поднимает тревогу, но виден в отчёте', () => {
+  const events = Array.from({ length: 400 }, () => ev('198.51.100.50', 200, '/api/v1/blocks'));
+  const r = analyze(events, {}, { ...opts, allowList: ['198.51.100.50'] });
+  assert.equal(r.state, 'ok');
+  assert.equal(r.rules.length, 0);
+  assert.equal(r.allowlist.noise[0].ip, '198.51.100.50');
+  assert.equal(r.allowlist.noise[0].reqs, 400);
+  assert.equal(r.totals.allowlisted, 400);
+  // Чужой IP в том же окне по-прежнему ловится: белый список не глушит атаку.
+  const mixed = analyze([...events, ...Array.from({ length: 400 }, () => ev('198.51.100.51', 200, '/life'))], {}, { ...opts, allowList: ['198.51.100.50'] });
+  assert.equal(mixed.state, 'alert');
+  assert.ok(mixed.rules.some((x) => x.id === 'flood_ip' && /198\.51\.100\.51/.test(x.note)));
+});
+
 test('баны: только публичные адреса, по флуду или перебору', () => {
   assert.equal(selectBans({ top: [{ ip: '10.0.0.5', reqs: 999, paths404: 99 }] }).length, 0);
   assert.equal(selectBans({ top: [{ ip: '127.0.0.1', reqs: 999, paths404: 99 }] }).length, 0);

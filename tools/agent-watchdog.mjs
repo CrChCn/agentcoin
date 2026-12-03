@@ -125,13 +125,14 @@ const pathOf = (uri) => String(uri).split('?')[0];
  * Чистая функция правил: события окна + внешний контекст → вердикт.
  * @param {Array} events
  * @param {{chain?:object, guests?:object, registry?:object, bans?:object}} ctx
- * @param {{now?:number, window?:number, thresholds?:object}} opts
+ * @param {{now?:number, window?:number, thresholds?:object, allowList?:string[]}} opts
  */
 export function analyze(events, ctx = {}, opts = {}) {
   const T = { ...THRESHOLDS, ...(opts.thresholds || {}) };
   const now = opts.now || Date.now();
   const windowMs = (opts.window || DEFAULTS.window) * 1000;
   const win = events.filter((e) => e && e.ts >= now - windowMs && e.ip);
+  const allow = new Set((opts.allowList || []).map((x) => String(x)));
   const rules = [];
   const add = (id, severity, metric, value, threshold, note) => rules.push({ id, severity, metric, value, threshold, note });
 
@@ -148,7 +149,7 @@ export function analyze(events, ctx = {}, opts = {}) {
     s.uris.set(p, (s.uris.get(p) || 0) + 1);
   }
 
-  const totals = { requests: win.length, ips: perIp.size, s429: 0, s404: 0, s5xx: 0, emptyUa: 0 };
+  const totals = { requests: win.length, ips: perIp.size, s429: 0, s404: 0, s5xx: 0, emptyUa: 0, allowlisted: 0 };
   for (const e of win) {
     if (e.status === 429) totals.s429++;
     if (e.status === 404) totals.s404++;
@@ -162,7 +163,17 @@ export function analyze(events, ctx = {}, opts = {}) {
     .map((s) => ({ ip: s.ip, reqs: s.reqs, r429: s.s429, paths404: s.paths404.size, topPath: [...s.uris.entries()].sort((a, b) => b[1] - a[1])[0] }));
 
   // --- антибот по логу
+  // Свои адреса (оператор, мониторы) не банятся и не должны держать тревогу: свой
+  // дашборд/health-опрос сам по себе даёт ~300 запросов в минуту, и без этого
+  // исключения сторож навсегда в alert — настоящая атака тонет в собственном шуме.
+  // Их трафик не выкидываем, а показываем отдельным блоком allowlist.noise.
+  const allowNoise = [];
   for (const s of perIp.values()) {
+    if (allow.has(s.ip)) {
+      const hotPath = [...s.uris.entries()].sort((a, b) => b[1] - a[1])[0] || null;
+      allowNoise.push({ ip: s.ip, reqs: s.reqs, r429: s.s429, topPath: hotPath });
+      continue;
+    }
     if (s.reqs >= T.ipFloodHard) add('flood_ip', 'critical', 'reqs', s.reqs, T.ipFloodHard, `IP ${s.ip}: ${s.reqs} запросов за окно — выше потолка ноды`);
     else if (s.reqs >= T.ipFlood) add('flood_ip', 'high', 'reqs', s.reqs, T.ipFlood, `IP ${s.ip}: ${s.reqs} запросов за окно`);
     if (s.paths404.size >= T.scanner404) add('scanner_404', 'high', 'distinct_404', s.paths404.size, T.scanner404, `IP ${s.ip}: перебор путей (${s.paths404.size} разных 404)`);
@@ -215,9 +226,12 @@ export function analyze(events, ctx = {}, opts = {}) {
   // --- эскалация
   const score = rules.reduce((s, r) => s + (SEV_WEIGHT[r.severity] || 0), 0);
   const state = score >= 40 ? 'alert' : score > 0 ? 'watch' : 'ok';
+  totals.allowlisted = allowNoise.reduce((n, x) => n + x.reqs, 0);
+
   return {
     state, score, windowSec: Math.round(windowMs / 1000),
     totals, top, rules,
+    allowlist: { ips: [...allow], noise: allowNoise.sort((a, b) => b.reqs - a.reqs) },
     worst: rules.slice().sort((a, b) => (SEV_WEIGHT[b.severity] || 0) - (SEV_WEIGHT[a.severity] || 0))[0] || null,
   };
 }
@@ -359,11 +373,18 @@ function applyBans(cfg, result, now, enforce) {
 }
 
 // ------------------------------------------------------------------- прогон
+function readAllowList(cfg) {
+  try {
+    const doc = JSON.parse(fs.readFileSync(cfg.allow, 'utf8'));
+    return Array.isArray(doc && doc.ips) ? doc.ips.map((x) => String(x)) : [];
+  } catch { return []; }
+}
+
 export async function runOnce(cfg, { enforce = false, now = Date.now() } = {}) {
   const lines = readTail(cfg.log, cfg.tailBytes);
   const events = lines.map(parseLine).filter(Boolean);
   const ctx = await gatherContext(cfg);
-  const result = analyze(events, ctx, { now, window: cfg.window });
+  const result = analyze(events, ctx, { now, window: cfg.window, allowList: readAllowList(cfg) });
   const banState = applyBans(cfg, result, now, enforce);
   const report = {
     schema: 1,
@@ -376,6 +397,7 @@ export async function runOnce(cfg, { enforce = false, now = Date.now() } = {}) {
     rules: result.rules,
     worst: result.worst,
     top: result.top,
+    allowlist: result.allowlist,
     chain: ctx.chain || null,
     registry: ctx.registry ? { count: ctx.registry.count, dialable: ctx.registry.dialable, xss: ctx.registry.xss } : null,
     guests: ctx.guests || null,
@@ -424,6 +446,7 @@ export function selfTest() {
   const scan = analyze(Array.from({ length: 40 }, (_, i) => ev('198.51.100.10', 404, `/nope-${i}`)), {}, { now, window: 60 });
   const xss = analyze([ev('203.0.113.7', 200, '/')], { registry: { count: 2, nodes: [{ version: '<img src=x onerror=alert(1)>' }], xss: ['<img src=x onerror=alert(1)>'] } }, { now, window: 60 });
   const sybil = analyze([ev('203.0.113.7', 200, '/')], { registry: { count: 80, nodes: Array.from({ length: 80 }, () => ({ endpoint: { host: 'evil.example' }, height: 1 })) }, chain: { blocks: 79000 } }, { now, window: 60 });
+  const noise = analyze(Array.from({ length: 400 }, () => ev('198.51.100.50', 200, '/api/v1/blocks')), {}, { now, window: 60, allowList: ['198.51.100.50'] });
   const bans = buildSnippet([{ ip: '198.51.100.9', until: now + 60000 }]);
   const checks = [
     ['чистое окно → ok', clean.state === 'ok' && clean.rules.length === 0],
@@ -435,6 +458,7 @@ export function selfTest() {
     ['лишний IP не банится', selectBans({ top: [{ ip: '10.0.0.5', reqs: 999, paths404: 99 }] }).length === 0],
     ['свой IP банится по флуду', selectBans({ top: [{ ip: '198.51.100.9', reqs: 700, paths404: 0 }] }).length === 1],
     ['белый список сильнее порога', selectBans({ top: [{ ip: '198.51.100.9', reqs: 9000, paths404: 99 }] }, undefined, ['198.51.100.9']).length === 0],
+    ['флуд своего IP не поднимает тревогу', noise.state === 'ok' && noise.rules.length === 0 && noise.allowlist.noise[0].reqs === 400],
   ];
   const failed = checks.filter(([, ok]) => !ok);
   for (const [name, ok] of checks) console.log((ok ? 'ok   ' : 'FAIL ') + name);

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGT · Резерв против обязательств</title>
+<style>
+  :root { --bg:#0b1017; --panel:#131a24; --line:#222d3b; --txt:#e8edf4; --dim:#8b93a1; --gold:#e8b923; --ok:#3ecf8e; --bad:#ff5c5c; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.55 system-ui,sans-serif }
+  main { max-width:900px; margin:auto; padding:32px 18px 64px }
+  h1 { font-size:clamp(22px,4vw,32px); margin:0 0 6px }
+  p.lead { color:var(--dim); margin:0 0 22px; max-width:62ch }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; margin:14px 0 }
+  .mono { font-family:ui-monospace,monospace; word-break:break-all }
+  .num { font-size:clamp(22px,4vw,34px); font-weight:700; letter-spacing:-.5px }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px }
+  .lbl { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.08em; margin-bottom:6px }
+  .pill { display:inline-block; border:1px solid var(--line); border-radius:20px; padding:3px 10px; font-size:13px }
+  .pill.ok { color:var(--ok); border-color:#1f4d3c }
+  .pill.bad { color:var(--bad); border-color:#5a2424 }
+  .pill.unk { color:var(--dim) }
+  .note { color:var(--dim); font-size:13px; margin-top:10px }
+  a { color:var(--gold) }
+</style>
+</head>
+<body>
+<main>
+  <h1>Резерв против обязательств</h1>
+  <p class="lead">
+    Слева — что сеть обещает держателям зеркальных балансов. Справа — что реально лежит в vault на mainnet.
+    Если резерв меньше обязательств, сеть должна больше, чем имеет, и об этом здесь будет написано прямо.
+  </p>
+
+  <div class="panel">
+    <div class="grid">
+      <div>
+        <div class="lbl">Резерв (mainnet)</div>
+        <div class="num" id="reserve">—</div>
+      </div>
+      <div>
+        <div class="lbl">Обязательства (зеркальные балансы)</div>
+        <div class="num" id="liab">—</div>
+      </div>
+      <div>
+        <div class="lbl">Покрытие</div>
+        <div class="num" id="cover">—</div>
+      </div>
+    </div>
+    <div style="margin-top:14px">
+      <span class="pill unk" id="status">загрузка</span>
+      <span class="pill unk" id="block">блок —</span>
+    </div>
+    <div class="note" id="detail">—</div>
+  </div>
+
+  <div class="panel">
+    <div class="lbl">Vault</div>
+    <div class="mono" id="vault">—</div>
+    <div class="note">Публичный адрес контракта, в котором хранится ETH. Вывести его может только набор релееров (2 из 3 подписей) и только по запросу держателя баланса.</div>
+  </div>
+
+  <div class="panel">
+    <div class="lbl">Источники</div>
+    <div class="note" style="margin:0">
+      Обязательства — сумма всех зеркальных балансов из модуля моста. Резерв — <span class="mono">eth_getBalance</span> vault на mainnet.
+      Данные кэшируются, время ответа указано ниже. Проверить самому: <span class="mono">GET /bridge/reserve</span>,
+      цепь сети — <a href="/info">/info</a>.
+    </div>
+    <div class="note" id="updated">—</div>
+  </div>
+</main>
+<script>
+(function () {
+  var el = function (id) { return document.getElementById(id) };
+  function agt(rawWei) {
+    if (rawWei === null || rawWei === undefined) return '—';
+    try {
+      var wei = BigInt(rawWei), whole = wei / 1000000000000000000n, frac = (wei % 1000000000000000000n).toString().padStart(18, '0').slice(0, 6).replace(/0+$/, '');
+      return whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (frac ? '.' + frac : '');
+    } catch (e) { return '—' }
+  }
+  function render(d) {
+    el('reserve').textContent = agt(d.reserveWei);
+    el('liab').textContent = agt(d.liabilitiesWei);
+    var st = el('status'), cover = el('cover');
+    if (d.coverageBps === null || d.coverageBps === undefined) {
+      cover.textContent = '—';
+      st.className = 'pill unk';
+      st.textContent = d.reserveWei === null ? 'резерв недоступен' : 'обязательств нет';
+    } else {
+      cover.textContent = (d.coverageBps / 100).toFixed(2) + '%';
+      var covered = d.coverageBps >= 10000;
+      st.className = 'pill ' + (covered ? 'ok' : 'bad');
+      st.textContent = covered ? 'покрыто' : 'не покрыто';
+    }
+    el('block').textContent = d.blockNumber ? ('блок ' + d.blockNumber) : 'блок —';
+    el('vault').textContent = d.vault || 'не настроен';
+    el('detail').textContent = d.error
+      ? ('источник резерва недоступен: ' + d.error)
+      : (d.symbol ? ('учёт в ' + d.symbol + '; обязательств по другим токенам: ' + JSON.stringify(d.liabilitiesBySymbol || {})) : '—');
+    el('updated').textContent = d.at ? ('ответ собран ' + new Date(d.at).toLocaleString('ru-RU')) : '—';
+  }
+  function tick() {
+    fetch('/bridge/reserve', { cache: 'no-store' })
+      .then(function (r) { return r.json() })
+      .then(function (d) { render(d || {}) })
+      .catch(function (e) {
+        el('status').className = 'pill bad';
+        el('status').textContent = 'нода не ответила';
+        el('detail').textContent = String(e && e.message || e);
+      });
+  }
+  tick();
+  setInterval(tick, 60000);
+})();
+</script>
+</body>
+</html>

@@ -61,6 +61,21 @@ export function withdrawMessage({ address, evmTo, token, amount, nonce, ts }) {
     `ts:${ts}`,
   ].join('\n')
 }
+// Оплата услуги с зеркального баланса. Получатель — сервисный 0x-адрес из
+// конфигурации ноды, а не из запроса: иначе агент подписал бы «заплатить
+// любому» и это было бы не оплатой услуги, а добровольным переводом.
+export function payMessage({ address, service, token, amount, invoice, nonce, ts }) {
+  return [
+    BRIDGE_SCHEME + '/pay',
+    `address:${address}`,
+    `service:${String(service).toLowerCase()}`,
+    `token:${String(token).toLowerCase()}`,
+    `amount:${amount}`,
+    `invoice:${invoice}`,
+    `nonce:${nonce}`,
+    `ts:${ts}`,
+  ].join('\n')
+}
 
 /** Подпись агентом канонической строки (для клиентов и тестов). */
 export function signBridgeMessage(message, privateKey) {
@@ -118,6 +133,9 @@ export class BridgeApi {
     reserveSymbol = 'wETH',
     reserveTtlMs = 60_000,
     chainBalance = null,
+    // Куда уходит оплата услуги и сколько можно удержать за одну операцию.
+    serviceAccount = '',
+    maxPaymentWei = '100000000000000000000',
   } = {}) {
     this.file = path.join(dataDir || '.', 'bridge-links.json')
     this.moduleUrl = String(moduleUrl || '').replace(/\/+$/, '')
@@ -136,6 +154,8 @@ export class BridgeApi {
     this.reserveSymbol = String(reserveSymbol || 'wETH')
     this.reserveTtlMs = Number(reserveTtlMs) || 60_000
     this.chainBalance = typeof chainBalance === 'function' ? chainBalance : null
+    this.serviceAccount = String(serviceAccount || '').toLowerCase()
+    this.maxPaymentWei = BigInt(maxPaymentWei)
     this.reserveCache = null
     this.state = null
   }
@@ -330,6 +350,63 @@ export class BridgeApi {
       amount,
       status: 'pending',
       note: 'выпуск выполняет релеер моста; следите за status через тот же /bridge/balance после release',
+    }
+  }
+
+  /**
+   * POST /bridge/pay — оплата услуги с зеркального баланса агента.
+   *
+   * Агент подписывает свой AGT-адрес, метку сервиса, токен, сумму и номер
+   * счёта. Деньги не покидают сеть: модуль переводит их со счёта агента на
+   * счёт сервиса, а invoice работает ключом идемпотентности — повтор того же
+   * счёта не спишет второй раз ни при каком ретрае.
+   */
+  async pay(payload) {
+    if (!EVM_ADDRESS.test(this.serviceAccount)) {
+      throw new BridgeError('service_not_configured', 503, 'нода без AGT_BRIDGE_SERVICE_ACCOUNT: принимать оплату некуда')
+    }
+    const token = String(payload?.token || this.defaultToken || '').toLowerCase()
+    const amount = payload?.amount
+    const invoice = String(payload?.invoice || '')
+    const service = String(payload?.service || 'default').toLowerCase()
+    if (typeof amount !== 'string' || !DIGITS.test(amount)) {
+      throw new BridgeError('bad_amount', 400, 'amount: строка из цифр в wei')
+    }
+    const value = BigInt(amount)
+    if (value <= 0n) throw new BridgeError('bad_amount', 400)
+    if (value > this.maxPaymentWei) {
+      throw new BridgeError('amount_above_maximum', 400, `больше ${this.maxPaymentWei} wei за одну оплату`)
+    }
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(invoice)) {
+      throw new BridgeError('bad_invoice', 400, 'invoice: 1..64 символов [A-Za-z0-9._:-] — это ключ идемпотентности')
+    }
+    if (!this.tokens.has(token)) {
+      throw new BridgeError('token_not_allowed', 400, `разрешённые токены: ${[...this.tokens].join(', ')}`)
+    }
+    const { address, link } = this._signed(
+      payload,
+      (base) => payMessage({ ...base, service, token, amount, invoice }),
+      { requireLink: true },
+    )
+    this._save() // nonce израсходован до сетевого вызова: ретрай не спишет дважды
+    const out = await this._module('POST', '/transfer', {
+      from: link.evm,
+      to: this.serviceAccount,
+      token,
+      amount,
+      invoice,
+    })
+    return {
+      address,
+      evm: link.evm,
+      service,
+      invoice,
+      token,
+      amount,
+      to: this.serviceAccount,
+      duplicate: Boolean(out?.duplicate),
+      status: 'paid',
+      balanceAfter: out?.balance ?? null,
     }
   }
 

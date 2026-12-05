@@ -17,6 +17,7 @@ import {
   withdrawMessage,
   signBridgeMessage,
   rpcVaultBalance,
+  payMessage,
 } from '../bridge-api.mjs'
 import { addressOfPub } from '../core.mjs'
 
@@ -53,6 +54,11 @@ const moduleServer = http.createServer((req, res) => {
     if (route === '/withdraw') {
       if (payload.amount === '999') return send(409, { error: 'insufficient_balance' })
       return send(200, { ok: true, id: '0x' + 'cd'.repeat(32), expiry: Math.floor(Date.now() / 1000) + 86400 })
+    }
+    if (route === '/transfer') {
+      if (payload.invoice === 'conflict') return send(409, { error: 'invoice_conflict' })
+      const duplicate = payload.invoice === 'already-paid'
+      return send(200, { ok: true, duplicate, balance: '900000000000000000', to: payload.to })
     }
     send(404, { error: 'not_found' })
   })
@@ -188,6 +194,67 @@ try {
     'amount_below_minimum',
   )
   check('мелкий вывод отбит до модуля (минимум)', insufficient.ok, insufficient.detail)
+
+  // --- оплата услуги: подпись агента + списание с зеркального баланса ---
+  const SERVICE = '0x' + 'e5'.repeat(20)
+  const payDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-bridge-pay-'))
+  const payApi = new BridgeApi({
+    dataDir: payDir,
+    moduleUrl: `http://127.0.0.1:${PORT}`,
+    moduleSecret: SECRET,
+    defaultToken: WETH,
+    serviceAccount: SERVICE,
+    maxPaymentWei: '10000000000000000000',
+  })
+  const noService = new BridgeApi({ dataDir: payDir, moduleUrl: `http://127.0.0.1:${PORT}`, moduleSecret: SECRET, defaultToken: WETH })
+  const payPayload = (over = {}, opts = {}) => {
+    const values = {
+      service: over.service || 'llm',
+      token: over.token || WETH,
+      amount: over.amount || '2000000000000000000',
+      invoice: over.invoice || 'inv-001',
+    }
+    return signed((b) => payMessage({ ...b, ...values }), values, opts)
+  }
+
+  const noServiceResult = await expectError(() => noService.pay(payPayload()), 'service_not_configured')
+  check('pay без сервисного адреса → service_not_configured', noServiceResult.ok, noServiceResult.detail)
+
+  const unpaidLink = await expectError(() => payApi.pay(payPayload()), 'not_linked')
+  check('pay без связки → not_linked', unpaidLink.ok, unpaidLink.detail)
+  payApi.link(signed((b) => linkMessage({ ...b, evm: EVM }), { evm: EVM }))
+
+  const badInvoice = await expectError(() => payApi.pay(payPayload({ invoice: 'no spaces allowed' })), 'bad_invoice')
+  check('pay: кривой invoice → bad_invoice', badInvoice.ok, badInvoice.detail)
+
+  const tooBig = await expectError(() => payApi.pay(payPayload({ amount: '99900000000000000000' })), 'amount_above_maximum')
+  check('pay: сумма выше лимита → amount_above_maximum', tooBig.ok, tooBig.detail)
+
+  const payTamperedInvoice = (() => {
+    const base = { address, nonce: ++nonceCounter, ts: nowSec() }
+    const original = { service: 'llm', token: WETH, amount: '2000000000000000000', invoice: 'inv-001' }
+    const signature = signBridgeMessage(payMessage({ ...base, ...original }), privateKey)
+    return { ...base, ...original, invoice: 'inv-002', fromPub, signature }
+  })()
+  const payTamper = await expectError(() => payApi.pay(payTamperedInvoice), 'bad_signature')
+  check('pay: подмена invoice после подписи → bad_signature', payTamper.ok, payTamper.detail)
+
+  const paid = await payApi.pay(payPayload())
+  check(
+    'pay списал деньги в пользу сервиса',
+    paid.status === 'paid' && paid.to === SERVICE && paid.invoice === 'inv-001' && paid.duplicate === false,
+    JSON.stringify(paid),
+  )
+  const transferCall = seen.filter((s) => s.route === '/transfer').at(-1)
+  check(
+    'модуль получил from агента, to сервиса и invoice',
+    transferCall?.payload?.from === EVM.toLowerCase() && transferCall?.payload?.to === SERVICE && transferCall?.payload?.invoice === 'inv-001',
+    JSON.stringify(transferCall?.payload),
+  )
+
+  const dupPay = await payApi.pay(payPayload({ invoice: 'already-paid' }))
+  check('pay: повтор счёта помечен duplicate', dupPay.duplicate === true && dupPay.status === 'paid', JSON.stringify(dupPay))
+  fs.rmSync(payDir, { recursive: true, force: true })
 
   // --- покрытие резерва (публичный срез) ---
   const reserveCalls = { n: 0 }

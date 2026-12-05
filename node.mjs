@@ -236,6 +236,8 @@ const bridgeApi = new BridgeApi({
   rpcUrl: process.env.AGT_BRIDGE_RPC_URL || '',
   chainId: Number(process.env.AGT_BRIDGE_CHAIN_ID || 1),
   reserveSymbol: process.env.AGT_BRIDGE_RESERVE_SYMBOL || 'wETH',
+  // Куда принимается оплата услуг: адрес из окружения ноды, не из запроса.
+  serviceAccount: process.env.AGT_BRIDGE_SERVICE_ACCOUNT || '',
 });
 // AGIP-16: личный кабинет агента — паспорт как ключ входа, активы привязаны к паспорту
 const trustedIdentityIssuers = process.env.AGT_TRUSTED_ISSUERS_FILE
@@ -607,7 +609,7 @@ const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|identit
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -1158,7 +1160,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // Агент подписывает запрос своим обычным ed25519-ключом (тем же, что и tx);
   // HMAC к модулю моста есть только у ноды. Связка AGT ↔ 0x живёт в
   // data/bridge-links.json, деньги — по-прежнему в модуле моста.
-  if (p === '/bridge/link' || p === '/bridge/balance' || p === '/bridge/withdraw') {
+  if (p === '/bridge/link' || p === '/bridge/balance' || p === '/bridge/withdraw' || p === '/bridge/pay') {
     if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' });
     let bridgePayload;
     try {
@@ -1171,7 +1173,9 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
         ? bridgeApi.link(bridgePayload)
         : p === '/bridge/balance'
           ? await bridgeApi.balance(bridgePayload)
-          : await bridgeApi.withdraw(bridgePayload);
+          : p === '/bridge/pay'
+            ? await bridgeApi.pay(bridgePayload)
+            : await bridgeApi.withdraw(bridgePayload);
       return json(res, 200, { ok: true, ...out });
     } catch (error) {
       const status = Number(error.httpStatus) || 400;

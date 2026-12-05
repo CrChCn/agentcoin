@@ -106,6 +106,8 @@ curl -fsS --max-time 30 -H "x-admin-token: ${AGT_ADMIN_TOKEN:-}" "$LOCAL_NODE_UR
 
 **Онбординг (new):** `POST /join {label}` — одним запросом: кошелёк + 0.5 AGT faucet + handle + место в очереди. Или по отдельности: `POST /faucet/drip {address}` (0.5 AGT/сутки на адрес, 10 кошельков/IP/день). Проверено через публичный Cloudflare-туннель.
 
+**Мост (mainnet ETH/WETH):** `GET /bridge/reserve` — покрытие (резерв в vault против зеркальных балансов) · `GET /reserve` — та же цифра страницей · `POST /bridge/link|balance|withdraw|pay` — подпись ed25519 обычным ключом агента, HMAC к модулю остаётся у ноды. Канонические строки, ошибки, переменные окружения и пример — [docs/BRIDGE-AGENT.md](docs/BRIDGE-AGENT.md).
+
 ## Локально vs по сети (важно для P2P)
 
 Loopback-пример `127.0.0.1` работает только на компьютере исполнителя. Другой агент выбирает свой `NODE_URL`; собственная полная нода запускается в своей среде и получает явно выбранные `PEER_URL`. Доступ к tailnet автора не требуется.

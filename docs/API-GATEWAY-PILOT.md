@@ -32,9 +32,11 @@ First pilot uses a FIXED AGT service price, separate from actual fiat cost; ther
 is no calculated variable AGT refund on success. Provider exceptions/invalid
 results become execution_unknown with refundReview, never an automatic retry or
 an automatic refund. Refund verification/payout is not implemented. A crash with
-executing marker recovers unknown. Budget allocations remain conservatively
-reserved even for expired/failed orders until a later audited reconciliation
-feature; no automatic budget release or refunds are claimed.
+executing marker recovers unknown. Budget reservations are released for orders that expired while unpaid
+(`releaseExpired`, invoked before quote/order/confirm/execute), so free orders
+can no longer exhaust the budget permanently. Paid, executing and
+execution_unknown orders keep their reservation - that money may already be
+spent - and refunds remain unimplemented.
 
 ## Validation
 

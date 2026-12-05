@@ -42,6 +42,34 @@ test('provider timeout stays unknown across restart and never blindly calls agai
 test('single journal owner, persisted budget and config pin survive restart',()=>{
  const f=fixture();try{assert.throws(()=>new ApiGatewayPilot(f.config),/EEXIST/);for(let i=0;i<20;i++)f.g.order(f.quote().quoteId);f.restart();assert.throws(()=>f.g.order(f.quote().quoteId),/budget_exhausted/);}finally{f.close();}
 });
+test('expired unpaid orders release their budget reservation',()=>{ // budget DoS: free orders must not block the service forever
+ const f=fixture();try{
+  const first=f.g.order(f.quote().quoteId);
+  assert.equal(JSON.parse(fs.readFileSync(f.config.file,'utf8')).allocatedMinor,5);
+  f.advance(); // quote expires, nobody paid
+  const second=f.g.order(f.quote().quoteId);
+  assert.equal(f.g.inspect(first.orderId).status,'expired');
+  assert.equal(JSON.parse(fs.readFileSync(f.config.file,'utf8')).allocatedMinor,5); // first released, second reserved
+  assert.ok(f.g.inspect(second.orderId).orderId===second.orderId);
+ }finally{f.close();}
+});
+test('paid and hung orders keep their reservation after expiry',async()=>{ // spent money is not returned by a sweep
+ const f=fixture();try{
+  const paid=f.g.order(f.quote().quoteId);await f.g.confirm(paid.orderId,tx);
+  f.advance();f.g.releaseExpired();
+  assert.equal(f.g.inspect(paid.orderId).status,'paid');
+  assert.equal(JSON.parse(fs.readFileSync(f.config.file,'utf8')).allocatedMinor,5);
+ }finally{f.close();}
+});
+test('twenty unpaid orders cannot lock the budget permanently',()=>{ // the reported DoS, end to end
+ const f=fixture();try{
+  for(let i=0;i<20;i++)f.g.order(f.quote().quoteId); // 20*5 = 100 = budgetMinor
+  assert.throws(()=>f.g.order(f.quote().quoteId),/budget_exhausted/);
+  f.advance();
+  assert.doesNotThrow(()=>f.g.order(f.quote().quoteId));
+  assert.equal(JSON.parse(fs.readFileSync(f.config.file,'utf8')).allocatedMinor,5);
+ }finally{f.close();}
+});
 test('crash marker executing recovers unknown without invoking provider',async()=>{
  const f=fixture();try{const o=f.g.order(f.quote().quoteId);await f.g.confirm(o.orderId,tx);f.g.close();const data=JSON.parse(fs.readFileSync(f.config.file));data.orders[o.orderId].status='executing';fs.writeFileSync(f.config.file,JSON.stringify(data));f.restart();assert.equal(f.g.inspect(o.orderId).status,'execution_unknown');await assert.rejects(f.g.execute(o.orderId,request),/not_executable/);assert.equal(f.calls(),0);}finally{f.close();}
 });

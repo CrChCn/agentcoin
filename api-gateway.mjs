@@ -70,6 +70,26 @@ export class ApiGatewayPilot {
     this.closed = true;
     if (this.fd !== undefined) { fs.closeSync(this.fd); fs.unlinkSync(this.lock); }
   }
+  // Освобождение бюджета просроченных НЕОПЛАЧЕННЫХ заявок. Без этого любой
+  // без авторизации набирает awaiting_payment на весь budgetMinor и сервис
+  // навсегда отвечает budget_exhausted: резерв растёт, а снимать его некому.
+  // Оплаченные/исполняемые/зависшие заявки НЕ освобождаются — деньги уже
+  // потрачены или могут быть потрачены, это резерв, а не возврат.
+  releaseExpired() {
+    if (this.closed) throw Error('gateway_closed');
+    let released = 0;
+    for (const order of Object.values(this.state.orders)) {
+      if (order.status !== 'awaiting_payment') continue;
+      if (this.now() < order.quote.expiresAt) continue;
+      order.status = 'expired';
+      order.expiredAt = this.now();
+      this.state.allocatedMinor -= order.quote.maxCostMinor;
+      released += 1;
+    }
+    if (this.state.allocatedMinor < 0) this.state.allocatedMinor = 0;
+    if (released > 0) this.save();
+    return released;
+  }
   quote({ model, prompt, maxTokens, maxCostMinor, currency, ttlMs = 60000 }) {
     text(model, 80); text(prompt, 2000);
     if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 4096 || !Number.isSafeInteger(maxCostMinor) || maxCostMinor < 1 || !/^[A-Z]{3}$/.test(currency) || currency !== this.config.currency || !Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 300000) throw Error('invalid_limits');
@@ -85,6 +105,7 @@ export class ApiGatewayPilot {
     this.save(); return structuredClone(q);
   }
   order(quoteId) {
+    this.releaseExpired();
     const q = this.state.quotes[quoteId];
     if (!q) throw Error('quote_not_found');
     const existing = Object.values(this.state.orders).find(o => o.quoteId === quoteId);
@@ -97,6 +118,7 @@ export class ApiGatewayPilot {
     this.save(); return structuredClone(order);
   }
   async confirm(orderId, txid) {
+    this.releaseExpired();
     const order = this.state.orders[orderId];
     if (!order || !/^[a-f0-9]{64}$/.test(txid)) throw Error('invalid_payment_reference');
     if (order.txid === txid) return structuredClone(order);
@@ -113,6 +135,7 @@ export class ApiGatewayPilot {
     return structuredClone(order);
   }
   async execute(orderId, request) {
+    this.releaseExpired();
     const order = this.state.orders[orderId];
     if (!order) throw Error('order_not_found');
     if (!request || Object.keys(request).sort().join(',') !== 'maxTokens,model,prompt' || hash({ model: request.model, prompt: request.prompt, maxTokens: request.maxTokens }) !== order.quote.requestHash) throw Error('request_mismatch');

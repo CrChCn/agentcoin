@@ -8,12 +8,24 @@
 | Что | Где | Кто главный |
 |---|---|---|
 | код ноды, git | `C:\Users\Mark\Desktop\agentcoin` (remote CrChCn/agentcoin, `main`) | **он и есть источник** |
-| копия кода ноды, без git | `C:\Users\Mark\Desktop\agentcoin-node\app` | зеркало репозитория, правки только там |
+| копия кода ноды, без git | `C:\Users\Mark\Desktop\agentcoin-node\app` | зеркало, обновляется только скриптом |
 | модуль моста + релеер, без git | `C:\Users\Mark\Desktop\agentcoin-bridge` | единственная копия: правки живут только здесь |
 | что реально запущено | `/opt/agentcoin-node/src` (юнит `agentcoin-node`), `/opt/agentcoin-bridge/node-module/bridge-module.mjs` (юнит `agentcoin-bridge`) | то, что ты положил руками |
 
 Вывод: правки — в репозитории, потом копированием на хосты. Автодеплой тянет
 только `site/` (`AUTODEPLOY-TZ.md`), код ноды и модуль моста он не трогает.
+
+### Зеркало: только через скрипт, не руками
+
+```bash
+node scripts/sync-mirror.mjs --check --target ../agentcoin-node/app   # код 1 = отстало	node scripts/sync-mirror.mjs --apply --target ../agentcoin-node/app
+```
+
+Скрипт ничего не удаляет. «Лишнее в зеркале» печатается отдельным списком — это
+данные или файлы, которых нет в репозитории: их переносят в git осознанно, а не
+стирают синхронизацией. `.git`, `data*`, `keys-local`, `node_modules`,
+`backup-*`, `*.tgz` в сравнении не участвуют. `--check` годится как гейт перед
+раскаткой: ненулевой код = зеркало не то, что в репозитории.
 
 ## 0. Бэкап (2 минуты, без него не начинать)
 

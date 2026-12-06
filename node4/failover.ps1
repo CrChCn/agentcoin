@@ -99,20 +99,22 @@ while ($true) {
     $shown = [Math]::Min($failStreak, 2)
     Log ("current name UNHEALTHY (" + $shown + "/2): " + $current)
     if ($failStreak -ge 2) {
-      if ($wasDown) {
-        # Уже знаем, что легло всё (оба имени были мертвы). Пока связь не вернулась,
-        # «мёртво именно это имя» — не повод уходить на резерв: оба адреса ведут в одну
-        # ноду, и на восстановлении достаточно ОДНОГО перезапуска (ветка $curOk выше).
-        # Без этой ветки возврат связи давал лишние перезапуски: FAILOVER -> «restored» -> FAILBACK.
-      } elseif ($otherOk) {
+      if ($otherOk) {
+        # Второе имя живо — переключаемся на него. Эта проверка идёт ПЕРВОЙ и не зависит от
+        # $wasDown: после полной потери связи бывает, что вернулся только резерв, а primary
+        # так и лежит. Гейт по $wasDown в этом случае запирал ноду на мёртвом имени навсегда.
         Log ("FAILOVER -> switching name to " + $other)
         Set-Current $other
         $current = $other
         $failStreak = 0
         $wasDown = $false
+        $bothDownLogged = $false
         Restart-Node
         Start-Sleep -Seconds 25
       } else {
+        # Оба имени мертвы (нет интернета или упали оба сервера): переключаться некуда,
+        # оба адреса ведут в одну ноду — просто ждём. При возврате связи будет ровно один
+        # перезапуск, а не цепочка FAILOVER -> restart -> FAILBACK.
         if (-not $bothDownLogged) { Log 'both bridges down (no internet or both servers dead) - waiting'; $bothDownLogged = $true }
         $wasDown = $true
       }

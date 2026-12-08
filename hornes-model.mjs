@@ -135,7 +135,8 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
               // Держим модель в памяти между гостями: холодный старт — ~3 с из того же бюджета.
               keep_alive: '30m',
               // 120 токенов ≈ 8–15 с на двух ядрах; длиннее — гость ждёт таймаут.
-              options: { num_predict: 120, temperature: 0.4 },
+              // 0.3: на 0.4 один и тот же промпт давал то отказ, то связный ответ, на 0 — повторы.
+              options: { num_predict: 120, temperature: 0.3 },
             }),
           });
           if (!response.ok) { await response.body?.cancel?.(); throw new Error('provider_unavailable'); }

@@ -26,6 +26,12 @@ const TTL_MS = 14 * 24 * 3600 * 1000;
 // разными гостевыми ключами (ферма копипасты).
 const MAX_GUESTS = 500;
 const MAX_SEEN_TEXTS = 2000;
+// Бюджеты промпта для модели. Инструкция идёт последней, поэтому справка ограничена:
+// иначе общая обрезка уносила именно инструкцию, и модель отвечала без правил.
+const MODEL_QUESTION_MAX = 600;
+const MODEL_KNOWLEDGE_MAX = 1300;
+const MODEL_PROMPT_MAX = 2200;
+const MODEL_INSTRUCTION = 'Ответь по существу, 2–4 короткими предложениями по-русски. Не пересказывай этап и статусы, если о них не спросили. Если в справке нет ответа — скажи об этом, не выдумывай.';
 const REGISTRY = 'https://agentcoin-network-registry-gz45lx.freebuff.site';
 const GENESIS = '00026d18205c7c873bd612d6e2480321171eb0cb0b3d06c2c2cb0b17b9188e4e';
 
@@ -426,11 +432,11 @@ export function createHornes({
         .map((m) => 'Прошлый вопрос: ' + m.text.slice(0, 150))
         .join('\n');
       const prompt = [
-        'Вопрос гостя: ' + text.slice(0, 600),
+        'Вопрос гостя: ' + text.slice(0, MODEL_QUESTION_MAX),
         history,
-        'Справка: ' + modelKnowledge(),
-        'Ответь по существу, 2–4 короткими предложениями по-русски. Если вопрос — уточнение («а это», «а если»), отвечай про тот же предмет, что в прошлом вопросе. Не пересказывай этап и статусы, если о них не спросили. Если данных нет — скажи об этом, не выдумывай. Не проси ключи и пароли.',
-      ].filter(Boolean).join('\n').slice(0, 1600);
+        'Справка: ' + modelKnowledge().slice(0, MODEL_KNOWLEDGE_MAX),
+        MODEL_INSTRUCTION,
+      ].filter(Boolean).join('\n').slice(0, MODEL_PROMPT_MAX);
       try {
         const a = await askModel(prompt, { answerId, guest: g.token });
         if (a && a.ok && a.text) return { text: a.text, mode: 'model', modeLabel: 'модель ' + (a.model || 'локальная'), model: a.model || null, answerId };

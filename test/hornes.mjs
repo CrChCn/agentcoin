@@ -266,6 +266,10 @@ test('hornes: свободный вопрос идёт в модель с ист
   await hornes.message(h.guest, 'А если совсем медленный?');
   assert.match(prompts[1].p, /слабый интернет/);
   assert.match(prompts[1].p, /SHA-256d/);
+  // Порядок шагов должен доходить до модели, а инструкция — не теряться в обрезке.
+  assert.match(prompts[1].p, /Порядок шагов/);
+  assert.match(prompts[1].p, /Если в справке нет ответа/);
+  assert.ok(prompts[1].p.length <= 2200);
 });
 
 test('hornes: вопрос про проверку блоков и майнинг не уходит в сценарий установки', async () => {

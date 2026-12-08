@@ -80,6 +80,19 @@ test('hornes-model: без модели честно сообщает, что н
   assert.equal((await model.ask('привет')).error, 'assistant_unavailable');
 });
 
+test('hornes-model: модель держится в памяти и получает вопрос без потерь', async () => {
+  let body = null;
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b',
+    fetchFn: async (_url, opts) => { body = JSON.parse(opts.body); return okBody('Короткий ответ.'); },
+  });
+  const out = await model.ask('зачем нужна нода?');
+  assert.equal(out.ok, true);
+  assert.equal(body.messages[1].content, 'зачем нужна нода?');
+  assert.equal(body.keep_alive, '30m');
+  assert.equal(body.options.num_predict, 120);
+});
+
 test('hornes-model: битый ответ провайдера не превращается в текст', async () => {
   const model = createHornesModel({ model: 'qwen2.5:1.5b', fetchFn: async () => new Response('{"message":{"role":"assistant","content":""}}', { status: 200 }) });
   const out = await model.ask('привет');

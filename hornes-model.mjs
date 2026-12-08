@@ -51,11 +51,12 @@ function guestRef(guest) {
   return crypto.createHash('sha256').update(guest).digest('hex').slice(0, 12);
 }
 
-// 50 с: первый запрос после простоя поднимает модель в память, а хост бывает загружен.
-export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 50000, endpoint = ENDPOINT, logFile = null } = {}) {
+// 60 с: первый запрос после простоя поднимает модель в память, а хост бывает загружен;
+// на 50 с уже были assistant_timeout (06.12.2026 — 50 056 мс).
+export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 60000, endpoint = ENDPOINT, logFile = null } = {}) {
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
-  const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 50000;
+  const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 60000;
   // Одна модель на процесс: параллельные гости иначе сразу получали запасной ответ.
   // Второй запрос встаёт в короткую очередь (не больше 2, ожидание до 20 с).
   const waitMs = 20000;
@@ -131,6 +132,8 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
               model,
               stream: false,
               messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
+              // Держим модель в памяти между гостями: холодный старт — ~3 с из того же бюджета.
+              keep_alive: '30m',
               // 120 токенов ≈ 8–15 с на двух ядрах; длиннее — гость ждёт таймаут.
               options: { num_predict: 120, temperature: 0.4 },
             }),

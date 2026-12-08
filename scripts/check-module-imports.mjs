@@ -4,11 +4,13 @@
 // а новый seeds.mjs забыл»: раньше такой деплой падал уже в юните.
 //
 // Вторая проверка — именованные экспорты: import { x } from './m.mjs', где в m.mjs
-// такого экспорта нет. Такое не ловится наличием файла (на node2/node3 расходились
-// ws.mjs и assistant-service.mjs) и падает уже после рестарта, в юните.
-// Проверяются только статические import { … }; import * as ns и default-импорт
-// сверять не с чем. Файл с export * из неизвестного источника считается «открытым»
-// и по именам не проверяется — иначе были бы ложные отказы.
+// такого экспорта нет. Наличие файла этого не ловит (на node2/node3 расходились
+// ws.mjs и assistant-service.mjs), а юнит падает уже после рестарта.
+//
+// Разбор намеренно минимальный и «непонятно — не проверяем»: если в модуле есть
+// export *, деструктуризация в export const/let/var или список деклараторов через
+// запятую, состав его экспортов считается неизвестным и по именам он не сверяется.
+// Ошибаться в сторону «пропустил» дешевле, чем отказать раскатке на пустом месте.
 //
 // Использование:
 //   node check-module-imports.mjs <stagingDir> <srcDir>
@@ -59,6 +61,41 @@ function resolveSpec(importerAbs, spec) {
   return null;
 }
 
+// Комментарии вырезаются до разбора, иначе закомментированный import даёт ложный
+// отказ «нет файла». Строки и шаблоны остаются как есть, переводы строк — тоже,
+// чтобы номера строк в отчёте совпадали с файлом.
+function stripComments(source) {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\') { i += 1; if (i < source.length) out += source[i]; }
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ch; continue; }
+    if (ch === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') { out += ' '; i += 1; }
+      if (i < source.length) out += source[i];
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      out += '  ';
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < source.length) { out += '  '; i += 1; }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 // Именованные импорты: import [default,] { a, b as c } from './m.mjs'. В скобках
 // слева — то, что должно быть экспортировано; псевдоним (as) нас не интересует.
 const IMPORT_RE = /\bimport\s+([^;]*?)\bfrom\s*['"]([^'"]+)['"]/g;
@@ -69,10 +106,9 @@ const lineOf = (source, index) => source.slice(0, index).split('\n').length;
 function namedImports(source) {
   const out = [];
   for (const m of source.matchAll(IMPORT_RE)) {
-    const clause = m[1];
     const spec = m[2];
     if (!spec.startsWith('.')) continue;          // node:/пакеты — не наш уровень
-    const braces = clause.match(BRACES_RE);
+    const braces = m[1].match(BRACES_RE);
     if (!braces) continue;                        // import './x', import * as ns, только default
     const names = braces[1].split(',')
       .map(part => part.trim().split(/\s+as\s+/)[0].trim())
@@ -82,129 +118,66 @@ function namedImports(source) {
   return out;
 }
 
-// Экспорты модуля: объявления, export { … } (берётся имя справа от as — именно оно
-// и экспортируется), export * from './x' (раскрывается, если источник относительный).
-// open = состав экспортов неизвестен (export * из внешнего модуля, цикл, битый файл).
-const DECL_RES = [
-  /\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g,
-  /\bexport\s+class\s+([A-Za-z_$][\w$]*)/g,
-];
-const BRACE_EXPORT_RE = /\bexport\s*\{([^{}]*)\}/g;
-const STAR_EXPORT_RE = /\bexport\s*\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"]/g;
-// export { x, y as z } from './m.mjs' — имя слева от as должно быть в источнике.
-const REEXPORT_RE = /\bexport\s*\{([^{}]*)\}\s*from\s*['"]([^'"]+)['"]/g;
-const exportCache = new Map();
-
-// Строка до закрывающей скобки/точки с запятой на нулевой глубине: скобки, строки
-// и шаблоны внутри инициализаторов не обрывают список деклараторов.
-function declaratorText(source, after) {
+// Есть ли в списке деклараторов ещё одно имя (запятая на нулевой глубине).
+function moreDeclarators(source, start) {
   let depth = 0;
   let quote = '';
-  let i = after;
-  const limit = Math.min(source.length, after + 4000);
-  for (; i < limit; i++) {
+  const limit = Math.min(source.length, start + 4000);
+  for (let i = start; i < limit; i++) {
     const ch = source[i];
-    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue; }
+    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; continue; }
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
-    if (ch === '(' || ch === '[' || ch === '{') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) break; depth--; }
-    else if (ch === ';' && depth === 0) break;
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) return false; depth -= 1; }
+    else if (ch === ';' && depth === 0) return false;
+    else if (ch === ',' && depth === 0) return true;
   }
-  return source.slice(after, i);
+  return false;
 }
 
-function splitTop(text) {
-  const out = [];
-  let depth = 0;
-  let quote = '';
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue; }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
-    if (ch === '(' || ch === '[' || ch === '{') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}') depth--;
-    else if (ch === ',' && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
-  }
-  out.push(text.slice(start));
-  return out;
-}
-
-function closingBracket(text, start) {
-  const pair = { '{': '}', '[': ']' }[text[start]];
-  let depth = 0;
-  for (let i = start; i < text.length; i++) {
-    if (text[i] === text[start]) depth++;
-    else if (text[i] === pair && --depth === 0) return i;
-  }
-  return -1;
-}
-
-// export const a = 1, b = 2 и export const { a, b } = obj: имена всех деклараторов,
-// а не только первого (иначе b «пропадал» и импорт b давал ложный отказ).
-function declaredNames(source) {
-  const names = [];
-  for (const m of source.matchAll(/\bexport\s+(?:const|let|var)\s+/g)) {
-    const after = (m.index ?? 0) + m[0].length;
-    for (const raw of splitTop(declaratorText(source, after))) {
-      const part = raw.trim();
-      if (!part) continue;
-      if (part.startsWith('{') || part.startsWith('[')) {
-        const close = closingBracket(part, 0);
-        for (const piece of splitTop(part.slice(1, close < 0 ? part.length : close))) {
-          const name = piece.trim().replace(/^\.\.\./, '').split(/[:=]/)[0].trim();
-          if (IDENT_RE.test(name)) names.push(name);
-        }
-        continue;
-      }
-      const name = (part.match(/^[A-Za-z_$][\w$]*/) || [])[0];
-      if (name) names.push(name);
-    }
-  }
-  return names;
-}
-
-function reexportsOf(source) {
-  const out = [];
-  for (const m of source.matchAll(REEXPORT_RE)) {
-    const names = m[1].split(',')
-      .map(part => part.trim().split(/\s+as\s+/)[0].trim())
-      .filter(name => IDENT_RE.test(name));
-    if (names.length) out.push({ spec: m[2], names, line: lineOf(source, m.index ?? 0) });
-  }
-  return out;
-}
-
-function exportsOf(absPath, seen = new Set()) {
+const exportCache = new Map();
+// Экспорты модуля: объявления, export { … } (имя справа от as) и export default.
+// open = состав неизвестен: export *, деструктуризация, список через запятую,
+// нечитаемый файл — по именам такой модуль не сверяется.
+function exportsOf(absPath) {
   const cached = exportCache.get(absPath);
   if (cached) return cached;
   const result = { names: new Set(), open: false };
-  if (seen.has(absPath)) { result.open = true; return result; } // цикл: полный состав не вывести
-  seen.add(absPath);
+  exportCache.set(absPath, result);
   let source;
-  try { source = fs.readFileSync(absPath, 'utf8'); } catch { result.open = true; return result; }
-  for (const re of DECL_RES) for (const m of source.matchAll(re)) result.names.add(m[1]);
-  for (const name of declaredNames(source)) result.names.add(name);
-  for (const m of source.matchAll(BRACE_EXPORT_RE)) {
+  try { source = stripComments(fs.readFileSync(absPath, 'utf8')); } catch { result.open = true; return result; }
+
+  for (const m of source.matchAll(/\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g)) result.names.add(m[1]);
+  for (const m of source.matchAll(/\bexport\s+class\s+([A-Za-z_$][\w$]*)/g)) result.names.add(m[1]);
+  for (const m of source.matchAll(/\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g)) {
+    const name = m[1];
+    result.names.add(name);
+    const at = (m.index ?? 0) + m[0].length - name.length;
+    if (moreDeclarators(source, at)) { result.open = true; return result; }
+  }
+  if (/\bexport\s+(?:const|let|var)\s*[[{]/.test(source)) { result.open = true; return result; }
+  if (/\bexport\s*\*/.test(source)) { result.open = true; return result; }
+  for (const m of source.matchAll(/\bexport\s*\{([^{}]*)\}/g)) {
     for (const part of m[1].split(',')) {
       const bits = part.trim().split(/\s+as\s+/);
       const name = bits[bits.length - 1].trim();
       if (IDENT_RE.test(name)) result.names.add(name);
     }
   }
-  for (const m of source.matchAll(STAR_EXPORT_RE)) {
-    const alias = m[1];
-    const spec = m[2];
-    if (alias) { result.names.add(alias); continue; }
-    const target = spec.startsWith('.') ? resolveSpec(absPath, spec) : null;
-    if (!target) { result.open = true; continue; }
-    const inner = exportsOf(target, seen);
-    for (const name of inner.names) result.names.add(name);
-    if (inner.open) result.open = true;
-  }
   if (/\bexport\s+default\b/.test(source)) result.names.add('default');
-  exportCache.set(absPath, result);
   return result;
+}
+
+// export { x, y as z } from './m.mjs' — имя слева от as должно быть в источнике.
+function reexportsOf(source) {
+  const out = [];
+  for (const m of source.matchAll(/\bexport\s*\{([^{}]*)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+    const names = m[1].split(',')
+      .map(part => part.trim().split(/\s+as\s+/)[0].trim())
+      .filter(name => IDENT_RE.test(name));
+    if (names.length) out.push({ spec: m[2], names, line: lineOf(source, m.index ?? 0) });
+  }
+  return out;
 }
 
 const queue = listMjs(stagingDir).map(n => path.join(stagingDir, n));
@@ -224,7 +197,7 @@ while (queue.length) {
   if (visited.has(real)) continue;
   visited.add(real);
   let source;
-  try { source = fs.readFileSync(real, 'utf8'); } catch (e) { missing.add(`${real}: не читается (${e.message})`); continue; }
+  try { source = stripComments(fs.readFileSync(real, 'utf8')); } catch (e) { missing.add(`${real}: не читается (${e.message})`); continue; }
   for (const entry of namedImports(source)) wanted.push({ importer: real, ...entry });
   for (const entry of reexportsOf(source)) reexports.push({ importer: real, ...entry });
   for (const m of source.matchAll(SPEC_RE)) {

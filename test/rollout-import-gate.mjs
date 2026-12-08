@@ -109,7 +109,7 @@ test('export { x as y } и импорт с псевдонимом — совпа
   assert.match(result.stdout, /именованных импортов/);
 });
 
-test('export * раскрывается, а неизвестный export * не даёт ложного отказа', () => {
+test('export * — состав неизвестен, поэтому модуль не проверяется (нет ложного отказа)', () => {
   const src = {
     'inner.mjs': 'export const deep = 1;\n',
     'mid.mjs': "export * from './inner.mjs';\n",
@@ -141,19 +141,35 @@ test('приоритет staging для экспортов: новая копи�
   assert.equal(run(staged, staleSrc).status, 0);
 });
 
-test('export const a = 1, b = 2: виден каждый декларатор списка', () => {
+test('список деклараторов через запятую: модуль не сверяется, отказа нет', () => {
+  // Разбор списка деклараторов убран намеренно: формы export const a = 1, b = 2
+  // в модулях нет, а ошибка в собственном парсере стоила бы ложного отказа.
   const src = workspace({
     'a.mjs': "export const a = 1, b = 2;\nexport const cfg = { x: 1, y: 2 }, fn = () => 1;\n",
   });
-  const ok = run(workspace({ 'node.mjs': "import { a, b, cfg, fn } from './a.mjs';\n" }), src);
-  assert.equal(ok.status, 0, ok.stderr);
+  for (const names of ['a, b, cfg, fn', 'a, c']) {
+    const result = run(workspace({ 'node.mjs': `import { ${names} } from './a.mjs';\n` }), src);
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
 
-  // второй декларатор и вложенные запятые — не повод для ложного отказа, а вот
-  // действительно отсутствующее имя ловится
-  const bad = run(workspace({ 'node.mjs': "import { a, c } from './a.mjs';\n" }), src);
-  assert.equal(bad.status, 1);
-  assert.ok(bad.stderr.split('\n').includes('  node.mjs:1 -> ./a.mjs: c'), bad.stderr);
-  assert.doesNotMatch(bad.stderr, /: a$/m);
+test('закомментированные import/export не участвуют в проверке', () => {
+  const src = workspace({ 'a.mjs': 'export const a = 1;\n' });
+  const staging = workspace({
+    'node.mjs': [
+      "// import { gone } from './gone.mjs';",
+      "// import './also-gone.mjs';",
+      '/* import { nothing } from \'./nowhere.mjs\';',
+      "   export { lost } from './nowhere2.mjs'; */",
+      "import { a } from './a.mjs';",
+      '// export const fake = 1;',
+      'export const real = 1;',
+      '',
+    ].join('\n'),
+  });
+  const result = run(staging, src);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.includes('✓'), true);
 });
 
 test('export { x } from: имя сверяется с источником', () => {

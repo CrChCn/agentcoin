@@ -77,6 +77,7 @@ const pruned = [];
 let replaced = 0, savedBytes = 0;
 for (const b of blocks) {
   if (b.height > cut) continue;
+  if (b.height === 0) continue; // генезис — якорь цепи: memo/seed не пруним никогда
   for (const tx of (b.txs || [])) {
     const m = tx && typeof tx.memo === 'string' ? tx.memo : '';
     if (m.length >= memoMin) {

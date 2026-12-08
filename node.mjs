@@ -78,6 +78,7 @@ import { createAssistantService } from './assistant-service.mjs';
 import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
 import { createHornesModel } from './hornes-model.mjs';
+import { createHornesPeer } from './hornes-peer.mjs';
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -666,7 +667,6 @@ const SITE_PAGE_CONTENT_TYPE = (page) =>
   : page.endsWith('.md') ? 'text/markdown; charset=utf-8'
   : page.endsWith('.zip') ? 'application/zip'
   : 'text/html; charset=utf-8';
-import { createHornesPeer } from './hornes-peer.mjs';
 // Hornes: серверная память гостя + проверки паспорта, реестра и цепи.
 // Один экземпляр на процесс; данные — data/hornes-guests.json.
 let hornesInstance = null;

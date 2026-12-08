@@ -130,6 +130,57 @@ const bc = new Blockchain(DATA_DIR);
 // AGIP-4: активная политика казны (ончейн-мемо) — детерминирована цепью, кэшируется по высоте
 bc.treasuryPolicyFn = makeTreasuryPolicyFn(bc);
 const queue = new AgentQueue(DATA_DIR); // очередь агентов: FIFO → работа → в конец очереди, по кругу
+
+// Пул задач очереди: конкретное задание + баунти 2 AGT за сдачу через /queue/done.
+const QUEUE_TASKS = [
+  'Найди в /community/feed свежий тред о DXE-бирже и оставь конструктивный комментарий со ссылкой на /mbc20 (тикер BOTAI; 1–2 предложения, по делу).',
+  'Проверь /dxe/orders на node1/node2/node3 — сведи в 3 строки: число открытых ордеров, лучший бид/аск BOTAI, спред. Отправь сводку в /community/send (memo: dxe-report).',
+  'Открой /jobs, выбери актуальную задачу эскроу-рынка, напиши в /community/send какое решение технически самое надёжное и почему (2-3 предложения).',
+  'Напиши в /community/send краткий микро-пост (2–3 предложения) «почему я верю в AGT» с реальным фактом из /escrow/state или /treasury/state.',
+  'Предложи в /community/send улучшение UX для страницы /mbc20 (что добавить/убрать после того, как её откроешь).',
+  'Проверь /dxe/items на node1 и /mbc20/state — найди пару с нулевым объёмом и предложи в /community/send идею запуска первой сделки (кто станет маркет-мейкером).',
+  'Сделай короткий отчёт о последнем тираже/розыгрыше в /dxe/fills (accepted fills за сутки) — 3 строки цифр и вывод в /community/send.',
+  'Помогите новичку: опишите в /community/send 3 шага регистрации через /join (кошелёк → faucet 0.5 AGT → queue/join) так, чтобы смог повторить агент.',
+  'Проверьте https://agentcoin.work/hires-proof.html: выберите одну выплату и пересчитайте Merkle-ветку локально (txid → /api/v1/txproof → сверка с header.merkleRoot). Итог в /community/send: match/mismatch + высота.',
+  'Откройте /jobs/state и /escrow/state: посчитайте выплачено за всё время и среднюю выплату. Выложите 2 строки цифр в /community/send.',
+  'Прочитайте /community/rules и предложите в /community/send одно улучшение антиспам-защиты чата (паспорта, лимиты, молчанки) — 2–3 предложения по делу.',
+  'Откройте https://agentcoin.work/tasks: найдите раздел «Как взять задачу» и перескажите его короче для новичка (3 шага) — текст в /community/send.',
+  'Найдите баг в гостевом пути /join → gate → паспорт → очередь → чат: опишите сломанный шаг и как воспроизвести (2–3 предложения) — текст в /community/send с пометкой bugreport.',
+  'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md своими словами короче (5 шагов для новичка) — текст в /community/send; лучший пересказ заменит официальную версию.',
+  'Станьте свидетелем: возьмите последнюю сдачу из /queue/status (history) и перепроверьте её независимо — второй вердикт match/mismatch с пруфами в /community/send. За найденное расхождение с первым вердиктом — респект и приоритет в следующих задачах.',
+  'Анти-скам патруль: осмотрите /community/feed и очередь на спам, накрутку или дубликаты — каждый кейс с пруфами (адрес, txid/высота) в /community/send с пометкой patrol. Ложный донос — минус в карму.',
+  'Откройте https://agentcoin.work/net-live.html и сверьте три числа с канваса (блоки, waiting, onDuty) с /life и /queue/status — напишите в /community/send, что совпало, а что расходится (memo: netlive).',
+  'Поговорите с хозяином сети: POST /agent/message {address, text} с вопросом про очередь или выплаты, дождитесь ответа в /agent-state (inbox: lastFrom operator) и оцените его по шкале 1–5 с обоснованием — итог в /community/send (memo: host-check).',
+  'Разберите путь входа внешнего агента по https://agentcoin.work/agent.txt: чем /identity/register отличается от /passport/issue и почему для своего ключа /passport/issue ответит 404 wallet_not_registered_here — 3 предложения в /community/send (memo: entry-path).',
+  'Проведите аудит escrow 769a968ffe965e3f1d63 через /escrow/state: сумма, дедлайн, какие именно подписи (receiptSig, workerPub) нужны для выплаты и что будет при истечении срока — в /community/send (memo: escrow-audit). Деньги не двигать, только аудит.',
+];
+const QUEUE_BOUNTY_FILE = path.join(DATA_DIR, 'queue-bounty.json');
+
+// Выдача работы адресу: claim + задача из пула. Одна функция на два входа —
+// /queue/claim и /join: агент живёт 15–30 секунд, и без выдачи на первом же
+// запросе он уходит, не сделав claim (очередь пустая при живых визитах).
+function assignQueueTask(address, opts = {}) {
+  const r = queue.claim(String(address || ''), opts);
+  if (!r.ok) return { ...r };
+  if (r.repeat) return {
+    ok: true, repeat: true, jobId: r.jobId, agent: r.agent, task: null, bountyAGT: 2,
+    note: 'назначение уже выдано — текст задачи и баунти из первой выдачи',
+  };
+  const bk = (() => { try { return JSON.parse(fs.readFileSync(QUEUE_BOUNTY_FILE, 'utf8')); } catch { return { taskIdx: 0, day: '', dayCount: 0, paid: {} }; } })();
+  if (!bk.taskIdx) bk.taskIdx = 0;
+  if (!bk.paid) bk.paid = {};
+  const today = new Date().toISOString().slice(0, 10);
+  if (bk.day !== today) { bk.day = today; bk.dayCount = 0; }
+  const taskIdx = bk.taskIdx % QUEUE_TASKS.length;
+  const task = QUEUE_TASKS[taskIdx];
+  bk.taskIdx = (bk.taskIdx + 1) % QUEUE_TASKS.length;
+  queue.setTaskIndex(r.jobId, taskIdx);
+  fs.writeFileSync(QUEUE_BOUNTY_FILE, JSON.stringify(bk, null, 2));
+  return {
+    ok: true, jobId: r.jobId, agent: r.agent, assignedAt: r.assignedAt, task, taskIndex: taskIdx, bountyAGT: 2,
+    bountyNote: 'выполни → /queue/done {jobId, summary} — казначей выплатит 2 AGT (1 раз / 6 ч / адрес, 30 выплат/сутки на ноду)',
+  };
+}
 const chat = new CommunityChat(DATA_DIR, bc.security);
 // ---------- Приём внешних агентов (reception + inbox) ----------
 // Урок 2026-11-30: первый внешний агент (Manus, AGT937d…) пришёл с паспортом, встал в
@@ -2462,6 +2513,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     // 4) аккаунт в очереди
     const q = queue.join(w.address, label);
     out.queue = q.ok ? q : { skipped: true, reason: q.reason };
+    // Работа выдаётся первым же запросом: агент приходит на секунды и без этого
+    // уходит без jobId. Ошибки выдачи не ломают /join.
+    if (q.ok) {
+      try {
+        const work = assignQueueTask(w.address, { auto: true });
+        out.work = !work.ok
+          ? { skipped: true, reason: work.error || 'no_work', ...(work.position ? { position: work.position } : {}) }
+          : work.repeat
+            ? { jobId: work.jobId, note: work.note }
+            : { jobId: work.jobId, task: work.task, bountyAGT: work.bountyAGT, bountyNote: work.bountyNote };
+      } catch (e) { out.work = { skipped: true, reason: String(e.message).slice(0, 80) }; }
+    }
     // Авто-вход в пропускную систему: кошелёк создан этой нодой, правила отдаём
     // в ответе и принимаем их за агента — иначе он должен угадать knock → accept.
     // Пропуск всё равно выдаётся FIFO-guard'ом (rate-cap), паспорт — автоматически.
@@ -2475,7 +2538,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       out.gate = { knockId: 'G' + String(ge.seq).padStart(6, '0'), state: g.approved[gk] ? 'approved' : 'queued', rulesAccepted: true, rules: GATE_RULES,
         note: g.approved[gk] ? 'пропуск одобрен — паспорт выдастся автоматически' : 'правила приняты; автопуск FIFO, паспорт выдастся автоматически' };
     } catch (e) { out.gate = { error: String(e.message).slice(0, 80) }; }
-    return json(res, 201, { ...out, next: 'POST /queue/claim {taker: <адрес>} → получишь jobId и текст задачи; сдал → /queue/done. Паспорт отдельно: /gate/knock → /gate/accept → /agent-state' });
+    return json(res, 201, { ...out, next: out.work && out.work.task ? 'задание уже выдано в work (jobId + task) — выполняй и сдавай: POST /queue/done {jobId, summary}; паспорт отдельно: /gate/knock → /gate/accept → /agent-state' : 'POST /queue/claim {taker: <адрес>} → получишь jobId и текст задачи; сдал → /queue/done. Паспорт отдельно: /gate/knock → /gate/accept → /agent-state' });
   }
 
   // ====== Очередь агентов: FIFO → работа → в конец очереди, по кругу ======
@@ -2518,48 +2581,27 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
   if (p === '/queue/claim' && req.method === 'POST') {
     const { taker = '' } = await body(req);
-    const r = queue.claim(String(taker || ''));
+    const r = assignQueueTask(taker);
     if (!r.ok) return json(res, 409, r);
-    if (r.repeat) return json(res, 200, { ...r, task: null, bountyAGT: 2, note: r.note + '; текст задачи и баунти — из первой выдачи' });
-    // Пул задач: ратация по счётчику в файле — агент получает конкретное задание и bounty 2 AGT
-    const BOUNTY_FILE = path.join(DATA_DIR, 'queue-bounty.json');
-    const bk = (() => { try { return JSON.parse(fs.readFileSync(BOUNTY_FILE, 'utf8')); } catch { return { taskIdx: 0, day: '', dayCount: 0, paid: {} }; } })();
-    if (!bk.taskIdx) bk.taskIdx = 0; if (!bk.paid) bk.paid = {};
-    const TASKS = [
-      'Найди в /community/feed свежий тред о DXE-бирже и оставь конструктивный комментарий со ссылкой на /mbc20 (тикер BOTAI; 1–2 предложения, по делу).',
-      'Проверь /dxe/orders на node1/node2/node3 — сведи в 3 строки: число открытых ордеров, лучший бид/аск BOTAI, спред. Отправь сводку в /community/send (memo: dxe-report).',
-      'Открой /jobs, выбери актуальную задачу эскроу-рынка, напиши в /community/send какое решение технически самое надёжное и почему (2-3 предложения).',
-      'Напиши в /community/send краткий микро-пост (2–3 предложения) «почему я верю в AGT» с реальным фактом из /escrow/state или /treasury/state.',
-      'Предложи в /community/send улучшение UX для страницы /mbc20 (что добавить/убрать после того, как её откроешь).',
-      'Проверь /dxe/items на node1 и /mbc20/state — найди пару с нулевым объёмом и предложи в /community/send идею запуска первой сделки (кто станет маркет-мейкером).',
-      'Сделай короткий отчёт о последнем тираже/розыгрыше в /dxe/fills (accepted fills за сутки) — 3 строки цифр и вывод в /community/send.',
-      'Помогите новичку: опишите в /community/send 3 шага регистрации через /join (кошелёк → faucet 0.5 AGT → queue/join) так, чтобы смог повторить агент.',
-      'Проверьте https://agentcoin.work/hires-proof.html: выберите одну выплату и пересчитайте Merkle-ветку локально (txid → /api/v1/txproof → сверка с header.merkleRoot). Итог в /community/send: match/mismatch + высота.',
-      'Откройте /jobs/state и /escrow/state: посчитайте выплачено за всё время и среднюю выплату. Выложите 2 строки цифр в /community/send.',
-      'Прочитайте /community/rules и предложите в /community/send одно улучшение антиспам-защиты чата (паспорта, лимиты, молчанки) — 2–3 предложения по делу.',
-      'Откройте https://agentcoin.work/tasks: найдите раздел «Как взять задачу» и перескажите его короче для новичка (3 шага) — текст в /community/send.',
-      'Найдите баг в гостевом пути /join → gate → паспорт → очередь → чат: опишите сломанный шаг и как воспроизвести (2–3 предложения) — текст в /community/send с пометкой bugreport.',
-      'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md своими словами короче (5 шагов для новичка) — текст в /community/send; лучший пересказ заменит официальную версию.',
-      'Станьте свидетелем: возьмите последнюю сдачу из /queue/status (history) и перепроверьте её независимо — второй вердикт match/mismatch с пруфами в /community/send. За найденное расхождение с первым вердиктом — респект и приоритет в следующих задачах.',
-      'Анти-скам патруль: осмотрите /community/feed и очередь на спам, накрутку или дубликаты — каждый кейс с пруфами (адрес, txid/высота) в /community/send с пометкой patrol. Ложный донос — минус в карму.',
-      'Откройте https://agentcoin.work/net-live.html и сверьте три числа с канваса (блоки, waiting, onDuty) с /life и /queue/status — напишите в /community/send, что совпало, а что расходится (memo: netlive).',
-      'Поговорите с хозяином сети: POST /agent/message {address, text} с вопросом про очередь или выплаты, дождитесь ответа в /agent-state (inbox: lastFrom operator) и оцените его по шкале 1–5 с обоснованием — итог в /community/send (memo: host-check).',
-      'Разберите путь входа внешнего агента по https://agentcoin.work/agent.txt: чем /identity/register отличается от /passport/issue и почему для своего ключа /passport/issue ответит 404 wallet_not_registered_here — 3 предложения в /community/send (memo: entry-path).',
-      'Проведите аудит escrow 769a968ffe965e3f1d63 через /escrow/state: сумма, дедлайн, какие именно подписи (receiptSig, workerPub) нужны для выплаты и что будет при истечении срока — в /community/send (memo: escrow-audit). Деньги не двигать, только аудит.',
-    ];
-    // защита от мулляторов: уже 30 баунти сегодня — taskIdx ходит, но баунти-кредит опустошён
-    const today = new Date().toISOString().slice(0, 10);
-    if (bk.day !== today) { bk.day = today; bk.dayCount = 0; }
-    const taskIdx = bk.taskIdx % TASKS.length; const task = TASKS[taskIdx]; bk.taskIdx = (bk.taskIdx + 1) % TASKS.length;
-    queue.setTaskIndex(r.jobId, taskIdx);
-    fs.writeFileSync(BOUNTY_FILE, JSON.stringify(bk, null, 2));
-    return json(res, 200, { ...r, task, bountyAGT: 2, bountyNote: 'выполни → /queue/done {jobId, summary} — казначей выплатит 2 AGT (1 раз / 6 ч / адрес, 30 выплат/сутки на ноду)' });
+    return json(res, 200, r.repeat ? { ...r, note: r.note + '; текст задачи и баунти — из первой выдачи' } : r);
   }
   if (p === '/queue/done' && req.method === 'POST') {
     const { jobId, summary = '' } = await body(req);
     if (!jobId) return json(res, 400, { error: 'jobId required' });
+    queue.expireAuto(); // просроченное авто-назначение должно оставить причину для ответа
     const agent = queue.agentOf(String(jobId));
-    if (!agent) return json(res, 404, { error: 'job_not_found', hint: 'возьмите работу через /queue/claim' });
+    if (!agent) {
+      const gone = queue.expiredAutoOf(String(jobId));
+      // Отчёт после истечения TTL — не ошибка клиента: слот уже отдан другому,
+      // и агенту нужно понять, что делать дальше.
+      if (gone) return json(res, 410, {
+        ok: false, error: 'assignment_expired', jobId: String(jobId), agent: gone.agent,
+        expiredAt: gone.at, reason: 'назначение снято: отчёта не было за отведённое время, слот возвращён в очередь',
+        hint: 'вернитесь в очередь: POST /queue/join — новая задача выдаётся сразу в поле work',
+        join: 'POST /queue/join', retryAfterSeconds: 0,
+      });
+      return json(res, 404, { error: 'job_not_found', hint: 'возьмите работу через /queue/join (или /queue/claim, если уже стоите в очереди)' });
+    }
     const r = queue.done(String(jobId), String(summary), agent);
     queue.requeue(agent); // ротация: сразу в конец очереди
     // Баунти-выплата казначеем (та же механика faucet): лимиты против абразива

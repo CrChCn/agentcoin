@@ -30,9 +30,11 @@ import crypto from 'node:crypto';
 const QUEUE_CAP = 5000;       // максимум адресов в очереди
 const MAX_ON_DUTY = 25;       // сколько может быть «в работе» одновременно
 const HISTORY_MAX = 2000;     // хвост истории принято/сделано
+const EXPIRED_AUTO_MAX = 500; // память о снятых авто-назначениях: по ней /queue/done отвечает причиной
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;        // назначение: 24 ч (ТЗ 6)
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;            // голова без claim: 30 мин
 const DEFAULT_WAITING_TTL_MS = 7 * 24 * 3600_000;  // ожидание в очереди: 7 дней
+const DEFAULT_AUTO_TTL_MS = 5 * 60 * 1000;         // авто-выдача из /join: 5 минут без отчёта
 const SCHEMA_VERSION = 2;
 
 function envMs(name, fallback) {
@@ -48,6 +50,7 @@ export class AgentQueue {
     this.ttlMs = envMs('AGT_QUEUE_ASSIGNMENT_TTL_MS', DEFAULT_TTL_MS);
     this.idleMs = envMs('AGT_QUEUE_HEAD_IDLE_MS', DEFAULT_IDLE_MS);
     this.waitingTtlMs = envMs('AGT_QUEUE_WAITING_TTL_MS', DEFAULT_WAITING_TTL_MS);
+    this.autoTtlMs = envMs('AGT_QUEUE_AUTO_TTL_MS', DEFAULT_AUTO_TTL_MS);
     this.load();
   }
   // ---------- загрузка/нормализация ----------
@@ -68,6 +71,7 @@ export class AgentQueue {
       headSince: {},
       onDuty: {},
       history: Array.isArray(s.history) ? s.history : [],
+      expiredAuto: {},
     };
     // дедуп waiting — толпа не должна дублировать адрес
     st.waiting = [...new Set(st.waiting)];
@@ -83,6 +87,7 @@ export class AgentQueue {
           assignedAt: Number.isFinite(v.assignedAt) ? v.assignedAt : null,
           lastActivityAt: Number.isFinite(v.lastActivityAt) ? v.lastActivityAt : (Number.isFinite(v.assignedAt) ? v.assignedAt : null),
           taskIndex: Number.isFinite(v.taskIndex) ? v.taskIndex : null,
+          ...(v.auto ? { auto: true } : {}), // флаг обязан переживать рестарт, иначе TTL не сработает
           ...(v.legacy ? { legacy: true } : {}),
         };
       }
@@ -99,6 +104,11 @@ export class AgentQueue {
     const head = st.waiting[0];
     st.headSince = {};
     if (head) st.headSince[head] = Number.isFinite(hs[head]) ? hs[head] : (Number.isFinite(st.waitSince[head]) ? st.waitSince[head] : null);
+    // память о снятых авто-назначениях: по jobId /queue/done объясняет, почему отчёт уже некуда деть
+    const xa = s.expiredAuto && typeof s.expiredAuto === 'object' ? s.expiredAuto : {};
+    for (const [jobId, v] of Object.entries(xa)) {
+      if (v && typeof v === 'object' && typeof v.agent === 'string') st.expiredAuto[jobId] = { agent: v.agent, at: Number.isFinite(v.at) ? v.at : null };
+    }
     return st;
   }
   // ---------- атомарное сохранение ----------
@@ -126,6 +136,7 @@ export class AgentQueue {
   isQueued(addr) { return this.state.waiting.includes(addr); }
   isOnDuty(addr) { return Object.values(this.state.onDuty).some(e => e.agent === addr); }
   entryOf(jobId) { return this.state.onDuty[String(jobId || '')] || null; }
+  expiredAutoOf(jobId) { return this.state.expiredAuto[String(jobId || '')] || null; }
   agentOf(jobId) { const e = this.entryOf(jobId); return e ? e.agent : null; }
   setTaskIndex(jobId, taskIndex) {
     const e = this.entryOf(jobId);
@@ -137,6 +148,25 @@ export class AgentQueue {
   pushHistory(rec) {
     this.state.history.push(rec);
     if (this.state.history.length > HISTORY_MAX) this.state.history = this.state.history.slice(-HISTORY_MAX);
+  }
+  // ---------- авто-выдача без отчёта: слот возвращается, агент не возвращается ----------
+  expireAuto(now = Date.now()) {
+    const dropped = [];
+    for (const [jobId, e] of Object.entries(this.state.onDuty)) {
+      if (!e || !e.auto) continue; // ручной claim живёт по общему ttlMs (24 ч)
+      const at = Number.isFinite(e.assignedAt) ? e.assignedAt : null;
+      if (at === null || now - at <= this.autoTtlMs) continue;
+      delete this.state.onDuty[jobId];
+      this.state.expiredAuto[jobId] = { agent: e.agent, at: now }; // чтобы /queue/done сказал причину автора отчёта
+      this.pushHistory({ at: now, jobId, agent: e.agent, summary: `auto-expired: нет отчёта за ${Math.round((now - at) / 60000)}m` });
+      dropped.push({ jobId, agent: e.agent });
+    }
+    if (dropped.length) {
+      const keys = Object.keys(this.state.expiredAuto);
+      if (keys.length > EXPIRED_AUTO_MAX) for (const k of keys.slice(0, keys.length - EXPIRED_AUTO_MAX)) delete this.state.expiredAuto[k];
+      this.save();
+    }
+    return dropped;
   }
   // ---------- живость waiting: призраки уходят сами ----------
   touch(address, now = Date.now()) {
@@ -231,13 +261,16 @@ export class AgentQueue {
     this.save();
     return { ok: true, position: this.state.waiting.length, rotation: 'по кругу: сделав работу, вернёшься в конец' };
   }
-  claim(taker) {
+  claim(taker, opts = {}) {
     // Семантика «только вызывающий»: чужой клик голову FIFO не сдвигает.
+    // opts.auto — назначение выдано сразу в /join: без отчёта оно снимается
+    // через autoTtlMs, иначе брошенные агенты навсегда держат все 25 слотов.
     const t = String(taker || '');
     if (!t) return { ok: false, error: 'TAKER_REQUIRED', expected: 'retry-with-address', retryAfterSeconds: 0 };
+    const now = Date.now();
+    this.expireAuto(now); // до проверки «уже выдано»: иначе брошенное авто-назначение блокирует агента навсегда
     const held = Object.entries(this.state.onDuty).find(([, e]) => e.agent === t);
     if (held) return { ok: true, jobId: held[0], agent: t, repeat: true, positionLeft: this.state.waiting.length, note: 'назначение уже выдано — повторная выдача не нужна' };
-    const now = Date.now();
     this.touch(t, now); // попытка claim — это признак жизни (до чистки, чтобы живого не выкинуло)
     const swept = this.sweepWaiting(now); // мёртвые адреса не должны держать очередь
     if (!this.state.waiting.length) return { ok: false, error: 'QUEUE_EMPTY', expected: 'join', retryAfterSeconds: 60, ...(swept.length ? { expired: swept } : {}) };
@@ -259,7 +292,7 @@ export class AgentQueue {
     delete this.state.lastSeen[addr];
     this.markHead(now);
     const jobId = this.hashId(`${addr}|${taker || ''}|${now}`);
-    this.state.onDuty[jobId] = { agent: addr, assignedAt: now, lastActivityAt: now, taskIndex: null };
+    this.state.onDuty[jobId] = { agent: addr, assignedAt: now, lastActivityAt: now, taskIndex: null, ...(opts.auto ? { auto: true } : {}) };
     this.save();
     return { ok: true, jobId, agent: addr, assignedAt: now, positionLeft: this.state.waiting.length, ...(rotated.length ? { rotated } : {}), ...(swept.length ? { expired: swept } : {}) };
   }
@@ -384,6 +417,7 @@ export class AgentQueue {
   }
   status() {
     const now = Date.now();
+    this.expireAuto(now); // цифры onDuty не должны включать брошенные авто-назначения
     const head = this.state.waiting[0] || null;
     return {
       schemaVersion: this.state.schemaVersion,
@@ -394,6 +428,7 @@ export class AgentQueue {
       ttlMs: this.ttlMs,
       idleMs: this.idleMs,
       waitingTtlMs: this.waitingTtlMs,
+      autoTtlMs: this.autoTtlMs,
       oldestOnDutyMs: this.oldestAssignmentMs(now),
       unknownAgeOnDuty: Object.values(this.state.onDuty).filter(e => !Number.isFinite(e.assignedAt)).length,
       waitingLive: this.state.waiting.filter(a => {

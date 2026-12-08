@@ -274,7 +274,8 @@ export function createHornes({
     // Сценарий установки — только про действие. Вопрос «чем нода отличается от
     // кошелька» или «что будет, если пропадёт свет» уходит модели, а не в пакеты.
     if (/(устан|постав|скачат|подключ|разверн|объяв|запуст|настро[йи])/.test(t)) return 'node';
-    if (/^(?:нода|ноду|node)\b|^хочу\s+нод|^нод[ау]\s*\?/.test(t)) return 'node';
+    // \b не знает кириллицы: после «нода» границы слова нет, ветка не срабатывала.
+    if (/^(?:нода|ноду|node)(?![а-яёa-z])|^хочу\s+нод|^нод[ау]\s*\?/.test(t)) return 'node';
     // «во время работы ноды» — не просьба о задании: ловим только слова о задаче.
     if (/(задани|задач|task|job|очеред\S*\s+задач|взять\s+работ)/.test(t)) return 'task';
     if (/(статус|прогресс|где я|что дальше|проверь)/.test(t)) return 'status';
@@ -442,12 +443,13 @@ export function createHornes({
         .slice(-1)
         .map((m) => 'Прошлый вопрос: ' + m.text.slice(0, 150))
         .join('\n');
-      const prompt = [
-        'Вопрос гостя: ' + text.slice(0, MODEL_QUESTION_MAX),
-        history,
-        'Справка: ' + modelKnowledge().slice(0, MODEL_KNOWLEDGE_MAX),
-        MODEL_INSTRUCTION,
-      ].filter(Boolean).join('\n').slice(0, MODEL_PROMPT_MAX);
+      // Инструкция последняя, поэтому режем именно справку — по остатку бюджета.
+      // Общая обрезка с конца съедала инструкцию, как только добавлялась история.
+      const head = ['Вопрос гостя: ' + text.slice(0, MODEL_QUESTION_MAX), history].filter(Boolean).join('\n');
+      const room = MODEL_PROMPT_MAX - head.length - MODEL_INSTRUCTION.length - 2;
+      const knowledge = ('Справка: ' + modelKnowledge())
+        .slice(0, Math.min(MODEL_KNOWLEDGE_MAX, Math.max(0, room)));
+      const prompt = [head, knowledge, MODEL_INSTRUCTION].filter(Boolean).join('\n');
       try {
         const a = await askModel(prompt, { answerId, guest: g.token });
         if (a && a.ok && a.text) return { text: a.text, mode: 'model', modeLabel: 'модель ' + (a.model || 'локальная'), model: a.model || null, answerId };

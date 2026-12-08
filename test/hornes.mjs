@@ -252,6 +252,31 @@ test('hornes: история сети честно говорит, что авт
   assert.match(w.reply, /не подтверждена/);
 });
 
+test('hornes: одно слово «нода» ведёт в сценарий установки', async () => {
+  const { hornes } = fixture({ askModel: async () => ({ ok: true, text: 'ответ модели' }) });
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'нода');
+  assert.equal(m.intent, 'node');
+  assert.equal(m.mode, 'scenario');
+  const m2 = await hornes.message(h.guest, 'Ноду');
+  assert.equal(m2.intent, 'node');
+});
+
+test('hornes: история диалога не вытесняет инструкцию из промпта модели', async () => {
+  const prompts = [];
+  const { hornes } = fixture({
+    askModel: async (p) => { prompts.push(p); return { ok: true, text: 'Ответ модели.' }; },
+  });
+  const h = await hornes.hello('');
+  await hornes.message(h.guest, 'а'.repeat(900));
+  await hornes.message(h.guest, 'б'.repeat(600));
+  assert.equal(prompts.length, 2);
+  // Хвост инструкции — та часть, которую срезала общая обрезка с конца.
+  assert.match(prompts[1], /не выдумывай\.$/);
+  assert.match(prompts[1], /Порядок шагов/);
+  assert.ok(prompts[1].length <= 2200, 'промпт не длиннее бюджета');
+});
+
 test('hornes: вопрос о числе блоков отвечает живой высотой, а не моделью', async () => {
   const { hornes } = fixture({ askModel: async () => ({ ok: true, text: 'Сейчас в сети 10000 блоков.' }) });
   const h = await hornes.hello('');

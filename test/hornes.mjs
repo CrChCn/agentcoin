@@ -265,6 +265,23 @@ test('hornes: вопрос о числе блоков отвечает живо�
   assert.match(h2.reply, new RegExp(String(HEIGHT + 1)));
 });
 
+test('hornes: вопрос о процессе подтверждения паспорта получает шаги регистрации', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'Как проходит подтверждение паспорта?');
+  assert.equal(m.mode, 'scenario');
+  assert.match(m.reply, /identity\/challenge/);
+  assert.doesNotMatch(m.reply, /пока не подтверждён/);
+});
+
+test('hornes: «как ноды проверяют блоки» — факт из справки, а не модель', async () => {
+  const { hornes } = fixture({ askModel: async () => ({ ok: true, text: 'ответ модели' }) });
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'Как ноды проверяют блоки?');
+  assert.equal(m.mode, 'scenario');
+  assert.match(m.reply, /prevHash/);
+});
+
 test('hornes: «паспорт уже подтверждён» без записи в реестре — честный ответ и шаг к ноде', async () => {
   const { hornes } = fixture();
   const h = await hornes.hello('');

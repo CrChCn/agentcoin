@@ -7,7 +7,12 @@
 # Использование (выполнять НА хосте):
 #   1. локально: node --check по каждому изменённому модулю
 #   2. scp node.mjs seeds.mjs ... root@<host>:/root/node-update/
-#      scp scripts/rollout-node-update.sh scripts/check-module-imports.mjs root@<host>:/root/
+#      scp -r site/ ...  root@<host>:/root/node-update/site/   (новые страницы)
+#      scp scripts/rollout-node-update.sh scripts/check-module-imports.mjs \
+#          scripts/check-site-pages.mjs root@<host>:/root/
+#   Пачка: *.mjs сверху и каталог site/ с страницами (в том числе во вложенных
+#   подкаталогах: site/docs/*.md, site/js/*.mjs). Базы задаются путём от корня
+#   пачки: node.mjs=<md5> site/reserve.html=absent
 #   3. на хосте:
 #      bash /root/rollout-node-update.sh /root/node-update \
 #           node.mjs=<md5-текущего> seeds.mjs=absent
@@ -21,9 +26,10 @@
 #     AGT_SRC (код), AGT_INSTALL_DIR, AGT_UNIT (юнит), AGT_PORT, AGT_BACKUP_DIR.
 #   Скрипт управляет только указанными модулями и своим юнитом.
 #
-# До копирования проверяется, что относительные импорты разрешаются
-# (check-module-imports.mjs): «привёз node.mjs, забыл seeds.mjs» ловится здесь,
-# а не падением юнита после рестарта.
+# До копирования проверяются две вещи: относительные импорты разрешаются
+# (check-module-imports.mjs — «привёз node.mjs, забыл seeds.mjs») и каждая
+# страница, на которую ссылается node.mjs, есть в site/ — своя в пачке или
+# уже на хосте (check-site-pages.mjs). Ловится здесь, а не 500 после рестарта.
 # Скрипт ничего не скачивает и не меняет кроме перечисленных модулей.
 # Секретов не печатает: в local-режиме админ — только loopback.
 set -euo pipefail
@@ -35,6 +41,7 @@ PORT="${AGT_PORT:-9335}"
 BACKUP_DIR="${AGT_BACKUP_DIR:-/root}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CHECKER="${HERE}/check-module-imports.mjs"
+PAGES_CHECKER="${HERE}/check-site-pages.mjs"
 
 die() { echo "✗ ОШИБКА: $*" >&2; exit 1; }
 
@@ -137,6 +144,7 @@ TARGET="${1:-}"
 shift
 [ "$#" -gt 0 ] || die "нужна база: <file>=<md5-текущего|absent> (для каждого файла пачки)"
 [ -f "$CHECKER" ] || die "рядом нет check-module-imports.mjs — scp scripts/check-module-imports.mjs в ${HERE}"
+[ -f "$PAGES_CHECKER" ] || die "рядом нет check-site-pages.mjs — scp scripts/check-site-pages.mjs в ${HERE}"
 
 STAGE=""
 if [ -d "$TARGET" ]; then
@@ -163,10 +171,21 @@ else
     EXPECT[$name]="$base"; FILES+=("$name")
   done
 fi
+# Пачка: модули (*.mjs) в корне и страницы в site/ (рекурсивно). Каждому файлу
+# пачки нужна база — пути в базах те же, что в пачке: site/reserve.html=absent.
 for f in "${STAGE}"/*; do
   n="$(basename "$f")"
-  [ -f "$f" ] && [[ "$n" == *.mjs ]] || die "в ${STAGE} лишнее: ${n} — пачка состоит только из *.mjs"
-  [ -n "${EXPECT[$n]:-}" ] || die "не задана база для ${n} — добавь ${n}=<md5|absent>"
+  if [ -d "$f" ]; then
+    [ "$n" = "site" ] || die "в ${STAGE} лишний каталог: ${n} — раскатка возит только site/"
+    while IFS= read -r page; do
+      rel="${page#"${STAGE}"/}"
+      [ -n "${EXPECT[$rel]:-}" ] || die "не задана база для ${rel} — добавь ${rel}=<md5|absent>"
+    done < <(find "$f" -type f | sort)
+  else
+    [ -f "$f" ] || die "в ${STAGE} не файл и не каталог: ${n}"
+    [[ "$n" == *.mjs ]] || die "в ${STAGE} лишнее: ${n} — допустимы *.mjs и site/"
+    [ -n "${EXPECT[$n]:-}" ] || die "не задана база для ${n} — добавь ${n}=<md5|absent>"
+  fi
 done
 [ "${#FILES[@]}" -gt 0 ] || die "пачка пуста"
 if [ -n "${EXPECT[node.mjs]:-}" ]; then
@@ -201,8 +220,15 @@ if [ "$already" -eq "${#FILES[@]}" ]; then
   exit 0
 fi
 
-echo "[2/6] импорты (до копирования: что получится после установки)"
-"$NODE_BIN" "$CHECKER" "$STAGE" "$SRC"
+# Пачка может быть только из страниц: тогда импорты проверять нечего.
+batch_has_mjs() {
+  for n in "${FILES[@]}"; do [[ "$n" == *.mjs ]] && return 0; done
+  return 1
+}
+
+echo "[2/6] импорты и страницы (до копирования: что получится после установки)"
+if batch_has_mjs; then "$NODE_BIN" "$CHECKER" "$STAGE" "$SRC"; else echo "  модулей в пачке нет — импорты не проверяются"; fi
+"$NODE_BIN" "$PAGES_CHECKER" "$STAGE" "$SRC"
 
 echo "[3/6] бэкап (код + данные; tar rc=1 допустим — цепь живая, файлы меняются)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -225,14 +251,21 @@ chmod 600 "${BACKUP_DIR}/agentcoin-update-data-${STAMP}.tgz"
 echo "[4/6] установка + node --check (гейт)"
 # синтаксис проверяем ДО копирования: битый файл не должен попасть в src
 for n in "${FILES[@]}"; do
-  "$NODE_BIN" --check "${STAGE}/${n}" || die "node --check провален до установки: ${n} — пачка не тронута"
+  case "$n" in
+    *.mjs) "$NODE_BIN" --check "${STAGE}/${n}" || die "node --check провален до установки: ${n} — пачка не тронута" ;;
+  esac
 done
 for n in "${FILES[@]}"; do
+  mkdir -p "$(dirname "${SRC}/${n}")"
   install -m 644 "${STAGE}/${n}" "${SRC}/${n}"
   got="$(md5sum "${SRC}/${n}" | cut -d' ' -f1)"; want="$(md5sum "${STAGE}/${n}" | cut -d' ' -f1)"
   [ "$got" = "$want" ] || die "${n}: после установки md5 ${got} != ${want} — откат: ROLLBACK=1 bash $0"
-  "$NODE_BIN" --check "${SRC}/${n}" || die "node --check провален: ${n} (откат: ROLLBACK=1 bash $0)"
-  echo "  ${n}: JS_OK"
+  case "$n" in
+    *.mjs)
+      "$NODE_BIN" --check "${SRC}/${n}" || die "node --check провален: ${n} (откат: ROLLBACK=1 bash $0)"
+      echo "  ${n}: JS_OK" ;;
+    *) echo "  ${n}: OK" ;;
+  esac
 done
 
 echo "[5/6] рестарт + ожидание живости (до 90с)"
@@ -241,8 +274,21 @@ wait_alive || die "нода не отвечает 90с — откат: ROLLBACK=
 
 echo "[6/6] сверки"
 report_life || die "нода не отвечает на /life после рестарта"
-"$NODE_BIN" "$CHECKER" "$STAGE" "$SRC" >/dev/null || die "после установки импорты не разрешаются — откат: ROLLBACK=1 bash $0"
+if batch_has_mjs; then
+  "$NODE_BIN" "$CHECKER" "$STAGE" "$SRC" >/dev/null || die "после установки импорты не разрешаются — откат: ROLLBACK=1 bash $0"
+fi
+"$NODE_BIN" "$PAGES_CHECKER" "$STAGE" "$SRC" >/dev/null || die "после установки нет страниц, на которые ссылается node.mjs — откат: ROLLBACK=1 bash $0"
 ERRS="$(journalctl -u "$UNIT" --since '10 min ago' --no-pager -p err 2>/dev/null | grep -v -- '-- No entries --' | tail -5 || true)"
+# Опциональный smoke-гейт: живая нода ≠ работающая. Включается SMOKE_URL=...(или
+# SMOKE_URL=loopback). Без переменной поведение прежнее.
+if [ -n "${SMOKE_URL:-}" ] && [ -f "${HERE}/smoke-prod.sh" ]; then
+  echo "[smoke] ${SMOKE_URL}"
+  if [ "$SMOKE_URL" = "loopback" ]; then
+    SMOKE_LOOPBACK=1 bash "${HERE}/smoke-prod.sh" || die "smoke провален (loopback) — откат: ROLLBACK=1 bash $0"
+  else
+    bash "${HERE}/smoke-prod.sh" "$SMOKE_URL" || die "smoke провален — откат: ROLLBACK=1 bash $0"
+  fi
+fi
 if [ -z "$ERRS" ]; then echo "  журнал: ошибок нет"; else echo "$ERRS"; die "есть ошибки в журнале — разбирай"; fi
 echo "=== ГОТОВО (пачка: ${FILES[*]}) ==="
 echo "=== Tip сверь с H1 (https://agentcoin.work/life): лаг в 1-2 блока — норма gossip-синхронизации ==="

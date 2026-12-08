@@ -64,8 +64,15 @@ echo '{"blocks":1,"tipHash":"0000abcd","tipAgeSec":5,"fresh":true,"chainValid":t
 `);
   stub(bin, 'journalctl', '#!/usr/bin/env bash\nexit 0\n');
 
-  for (const [name, body] of Object.entries(src)) fs.writeFileSync(path.join(srcDir, name), body);
-  for (const [name, body] of Object.entries(stage)) fs.writeFileSync(path.join(stageDir, name), body);
+  // Имена могут быть вложенными (site/reserve.html) — создаём каталоги.
+  for (const [name, body] of Object.entries(src)) {
+    fs.mkdirSync(path.dirname(path.join(srcDir, name)), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, name), body);
+  }
+  for (const [name, body] of Object.entries(stage)) {
+    fs.mkdirSync(path.dirname(path.join(stageDir, name)), { recursive: true });
+    fs.writeFileSync(path.join(stageDir, name), body);
+  }
 
   const env = {
     ...process.env,
@@ -138,6 +145,73 @@ test('откат: возвращает прежний код и убирает �
   assert.equal(fs.readFileSync(path.join(box.srcDir, 'node.mjs'), 'utf8'), NODE_SRC);
   assert.ok(!fs.existsSync(path.join(box.srcDir, 'extra.mjs')));
   assert.match(result.stdout, /ОТКАТ ГОТОВ/);
+});
+
+test('страница едет в пачке и удаляется откатом', () => {
+  const page = '<!doctype html><title>reserve</title>\n';
+  const nodeWithPage = NODE_NEW.replace("import './extra.mjs';", "import './extra.mjs';\nif (p === '/reserve') serveSitePage(res, 'reserve.html');");
+  const box = sandbox({
+    src: { 'node.mjs': NODE_SRC, 'site/index.html': '<html>старая</html>\n' },
+    stage: { 'node.mjs': nodeWithPage, 'extra.mjs': EXTRA, 'site/reserve.html': page },
+  });
+  const result = box.run([`node.mjs=${md5(NODE_SRC)}`, 'extra.mjs=absent', 'site/reserve.html=absent']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'site', 'reserve.html'), 'utf8'), page);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'site', 'index.html'), 'utf8'), '<html>старая</html>\n', 'чужие страницы не тронуты');
+
+  const manifestName = fs.readdirSync(box.srcDir).find(n => n.startsWith('.rollout-') && n.endsWith('.manifest'));
+  const lines = fs.readFileSync(path.join(box.srcDir, manifestName), 'utf8').trim().split('\n');
+  assert.ok(lines.includes('new site/reserve.html'), lines.join('|'));
+
+  const back = box.rollback();
+  assert.equal(back.status, 0, back.stderr);
+  assert.match(back.stdout, /убрал новый site\/reserve\.html/);
+  assert.ok(!fs.existsSync(path.join(box.srcDir, 'site', 'reserve.html')));
+});
+
+test('ссылка на страницу без файла: отказ до копирования', () => {
+  const nodeWithPage = NODE_NEW.replace("import './extra.mjs';", "import './extra.mjs';\nif (p === '/reserve') serveSitePage(res, 'reserve.html');");
+  const box = sandbox({ src: { 'node.mjs': NODE_SRC }, stage: { 'node.mjs': nodeWithPage, 'extra.mjs': EXTRA } });
+  const result = box.run([`node.mjs=${md5(NODE_SRC)}`, 'extra.mjs=absent']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /нет страниц, на которые ссылается node\.mjs/);
+  assert.match(result.stderr, /site\/reserve\.html/);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'node.mjs'), 'utf8'), NODE_SRC, 'нода не тронута');
+  assert.ok(!fs.existsSync(path.join(box.srcDir, 'site')), 'каталог страниц не создан');
+});
+
+test('страница уже на хосте: пачка только из модулей проходит', () => {
+  const nodeWithPage = NODE_NEW.replace("import './extra.mjs';", "import './extra.mjs';\nif (p === '/') serveSitePage(res, 'index.html');");
+  const box = sandbox({
+    src: { 'node.mjs': NODE_SRC, 'site/index.html': '<html>ok</html>\n' },
+    stage: { 'node.mjs': nodeWithPage, 'extra.mjs': EXTRA },
+  });
+  const result = box.run([`node.mjs=${md5(NODE_SRC)}`, 'extra.mjs=absent']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /страницы на месте: 1 \(новых в пачке: 0, уже на хосте: 1\)/);
+});
+
+test('пачка только из страниц: импорт-гейт не мешает, страница ставится', () => {
+  const page = '<!doctype html><title>get-agt</title>\n';
+  const srcNode = NODE_SRC + "if (p === '/get-agt') serveSitePage(res, 'get-agt.html');\n";
+  const box = sandbox({ src: { 'node.mjs': srcNode }, stage: { 'site/get-agt.html': page } });
+  const result = box.run(['site/get-agt.html=absent']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /модулей в пачке нет — импорты не проверяются/);
+  assert.match(result.stdout, /страницы на месте: 1/);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'site', 'get-agt.html'), 'utf8'), page);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'node.mjs'), 'utf8'), srcNode, 'модули не тронуты');
+});
+
+test('лишний каталог в пачке: отказ', () => {
+  const box = sandbox({
+    src: { 'node.mjs': NODE_SRC },
+    stage: { 'node.mjs': NODE_NEW, 'docs/readme.md': 'не страница\n' },
+  });
+  const result = box.run([`node.mjs=${md5(NODE_SRC)}`, 'docs/readme.md=absent']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /лишний каталог: docs/);
+  assert.equal(fs.readFileSync(path.join(box.srcDir, 'node.mjs'), 'utf8'), NODE_SRC);
 });
 
 test('откат на повреждённом бэкапе: отказ, файлы не меняются', () => {

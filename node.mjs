@@ -57,6 +57,7 @@ import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
 import { CloudLedger } from './cloud-hooks.mjs';
 import { buildRegistryExport, syncRegistries } from './registry-sync.mjs';
+import { moduleRevs } from './module-revs.mjs';
 import { dxeState, dxeBook, dxeItems, newRef as dxeRef, fmtNum } from './dxe.mjs';
 // AC-казино/лотерея удалены из продукта: casino.mjs/lottery.mjs больше не импортируются,
 // все маршруты /casino/*, /lot/*, /lottery* отвечают 404 gone (см. guard в хендлере).
@@ -706,6 +707,14 @@ function nodeCodeIdentity() {
   } catch {}
   nodeCodeIdCache = { release: NODE_RELEASE_VERSION, files };
   return nodeCodeIdCache;
+}
+// Ревизии всех .mjs рядом с node.mjs: /life отдаёт их, чтобы монитор дрейфа
+// (scripts/node-drift.mjs) сравнил ноды, не читая файлы по ssh. Считается
+// один раз при первом /life — файлов ~120, дальше ответ из кеша.
+let nodeRevsCache = null;
+function nodeRevs() {
+  if (!nodeRevsCache) nodeRevsCache = moduleRevs(path.dirname(process.argv[1] || '') || __dirname);
+  return nodeRevsCache;
 }
 const MINI_APP_URL = process.env.AGT_MINI_APP_URL || 'https://agentcoin.work/miner/mini/app';
 const SITE_PAGE_CONTENT_TYPE = (page) =>
@@ -1998,7 +2007,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
 
   // --- life-guard ---
-  if (p === '/life') return json(res, 200, { ...lifeStatus(), peers: hub.stats(), shield: { loopLagMs, overloaded: Date.now() < shedUntil, rateMapSize: rateHits.size, maxConnections: server.maxConnections } });
+  if (p === '/life') return json(res, 200, { ...lifeStatus(), code: nodeRevs(), peers: hub.stats(), shield: { loopLagMs, overloaded: Date.now() < shedUntil, rateMapSize: rateHits.size, maxConnections: server.maxConnections } });
   // A-6 (Codex-ревизия): дешёвый liveness для watchdog/мониторов — БЕЗ bc.validate()
   // (иначе его 9-МБ проход вешал монитор). Публичный контракт: 200 = порт жив + поле
   // overloaded для различения «порушено» от «мёртв»; /life остаётся глубоким.

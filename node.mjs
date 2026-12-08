@@ -666,6 +666,7 @@ const SITE_PAGE_CONTENT_TYPE = (page) =>
   : page.endsWith('.md') ? 'text/markdown; charset=utf-8'
   : page.endsWith('.zip') ? 'application/zip'
   : 'text/html; charset=utf-8';
+import { createHornesPeer } from './hornes-peer.mjs';
 // Hornes: серверная память гостя + проверки паспорта, реестра и цепи.
 // Один экземпляр на процесс; данные — data/hornes-guests.json.
 let hornesInstance = null;
@@ -684,8 +685,15 @@ function getHornes() {
       return null;
     };
     const blockOf = (h) => { try { const b = bc.chain?.[h]; return b ? (b.hash || b.header?.hash || null) : null; } catch { return null; } };
+    // Сессии зеркалятся в резерв: иначе после переключения гость получал guest_unknown.
+    const peer = createHornesPeer({
+      url: process.env.HORNES_PEER_URL || '',
+      key: process.env.HORNES_PEER_KEY || '',
+      name: process.env.HORNES_PEER_NAME || 'primary',
+    });
     hornesInstance = createHornes({
       dataFile: path.join(DATA_DIR, 'hornes-guests.json'),
+      peer,
       passportOf,
       // bc — сам Blockchain, а bc.chain — массив блоков (раньше здесь было bc.chain.tip(),
       // поэтому высота всегда была 0 и сверка блока не работала).
@@ -768,7 +776,11 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
     return serveSitePage(res, p.slice(1));
   }
   if (isHornesRoute(p)) {
-    return handleHornes({ req, res, url, json, readBody: () => body(req), hornes: getHornes(), ip: clientIp(req) || req.socket?.remoteAddress || '' });
+    return handleHornes({
+      req, res, url, json, readBody: () => body(req), hornes: getHornes(),
+      ip: clientIp(req) || req.socket?.remoteAddress || '',
+      peerKey: process.env.HORNES_PEER_KEY || '',
+    });
   }
   // За прокси (Caddy/Cloudflare) все посетители приходят с одного socket-IP —
   // ключ rate-limit считаем через clientIp()/ipBucket() из ip-budget.mjs

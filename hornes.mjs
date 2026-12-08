@@ -141,6 +141,7 @@ export function createHornes({
   dial = null,
   fetchRegistry = null,
   askModel = null,
+  peer = null,
   now = () => Date.now(),
 } = {}) {
   const file = dataFile || path.join(process.cwd(), 'data-agents', 'hornes-guests.json');
@@ -154,6 +155,50 @@ export function createHornes({
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, file);
   };
+
+  // ---- общая сессия с резервом -------------------------------------------
+  // Сессия живёт файлом на каждой ноде, поэтому после переключения гость
+  // получал guest_unknown. Запись уходит соседу в фон, а неизвестный ключ
+  // подтягивается по требованию — разговор переживает переключение.
+  const recordOf = (g) => JSON.parse(JSON.stringify(g));
+  const share = (g) => {
+    if (!peer || typeof peer.push !== 'function') return;
+    try { peer.push(recordOf(g)); } catch { /* недоступный сосед не ломает запись */ }
+  };
+  const saveGuest = (g) => { save(); share(g); };
+
+  const importGuest = (rec) => {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+    const t = String(rec.token || '');
+    if (!/^[0-9a-f]{48}$/.test(t)) return false;
+    const at = Date.parse(rec.updatedAt || rec.createdAt || '') || 0;
+    if (!at) return false;
+    const prev = state.guests[t];
+    const prevAt = prev ? (Date.parse(prev.updatedAt || prev.createdAt || '') || 0) : 0;
+    if (prev && prevAt >= at) return false; // у нас не старее — чужое не затирает
+    const copy = { ...rec, token: t };
+    copy.messages = (Array.isArray(copy.messages) ? copy.messages : [])
+      .filter((m) => m && typeof m === 'object' && typeof m.text === 'string')
+      .slice(-MAX_MESSAGES);
+    state.guests[t] = copy;
+    save();
+    return true;
+  };
+
+  function peerRecord(t) {
+    const g = guestOf(t);
+    return g ? recordOf(g) : null;
+  }
+
+  async function adopt(rawToken) {
+    const t = String(rawToken || '');
+    if (!peer || typeof peer.pull !== 'function' || !/^[0-9a-f]{48}$/.test(t)) return null;
+    let rec = null;
+    try { rec = await peer.pull(t); } catch { return null; }
+    if (!rec) return null;
+    importGuest(rec);
+    return state.guests[t] || null;
+  }
 
   const guestOf = (t) => (typeof t === 'string' ? state.guests[t] || null : null);
   const ensureGuest = (t) => {
@@ -285,7 +330,9 @@ export function createHornes({
 
   async function hello(rawToken, ua = '') {
     sweep();
-    const t = rawToken && guestOf(rawToken) ? rawToken : token();
+    // Сессия могла начаться на другой ноде: подтягиваем её до выдачи нового ключа.
+    const known = rawToken ? (guestOf(rawToken) || await adopt(rawToken)) : null;
+    const t = known ? rawToken : token();
     const g = ensureGuest(t);
     if (ua) g.ua = String(ua).slice(0, 200);
     const passport = passportFact(g);
@@ -300,7 +347,7 @@ export function createHornes({
       g.messages.length ? 'Продолжаем с того места, где остановились.' : '',
     ].filter(Boolean).join(' ');
     push(g, 'hornes', reply, { mode: 'scenario', modeLabel: 'сценарий', answerId });
-    save();
+    saveGuest(g);
     return { ok: true, guest: t, stage, reply, mode: 'scenario', modeLabel: 'сценарий', answerId, choices: CHOICES, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
   }
 
@@ -334,7 +381,7 @@ export function createHornes({
   }
 
   async function message(rawToken, text) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown', hint: 'начните с POST /hornes/hello' };
     const clean = String(text || '').trim().slice(0, 2000);
     if (!clean) return { ok: false, error: 'empty_text' };
@@ -365,7 +412,7 @@ export function createHornes({
     const stage = stageOf(g, passport, node, g.task || null);
     out.answerId = out.answerId || answerId;
     push(g, 'hornes', out.text, out);
-    save();
+    saveGuest(g);
     return {
       ok: true, guest: g.token, stage, intent, reply: out.text,
       mode: out.mode, modeLabel: out.modeLabel, answerId: out.answerId, model: out.model || null,
@@ -463,26 +510,26 @@ export function createHornes({
   }
 
   async function linkAddress(rawToken, address) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const addr = String(address || '').trim();
     if (!/^AGT[A-Za-z0-9]{20,}$/.test(addr)) return { ok: false, error: 'bad_address' };
     g.address = addr;
     const p = passportFact(g);
     push(g, 'hornes', p.status === 'issued' ? 'Паспорт подтверждён реестром: ' + addr : 'Адрес записан, но в реестре паспорта пока нет: закончите регистрацию.');
-    save();
+    saveGuest(g);
     return { ok: true, guest: g.token, passport: p, stage: p.status === 'issued' ? 'node' : 'passport' };
   }
 
   async function attachNode(rawToken, endpoint) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const ep = normalizeEndpoint(endpoint);
     if (!ep.ok) return { ok: false, error: ep.reason };
     g.node = { endpoint: ep.endpoint, at: nowIso() };
     const node = await nodeFact(g);
     push(g, 'hornes', 'Адрес объявлен: ' + ep.endpoint.host + ':' + ep.endpoint.port + '. Статус: ' + node.status + ' — ' + node.detail);
-    save();
+    saveGuest(g);
     return { ok: true, guest: g.token, node, stage: node.status === 'synced' ? 'task' : 'sync', next: nextStep(node.status === 'synced' ? 'task' : 'sync', passportFact(g), node, g.task || null) };
   }
 
@@ -492,7 +539,7 @@ export function createHornes({
   const nodeKeyOf = (ep) => String(ep.host).toLowerCase() + ':' + Number(ep.port);
 
   async function nodeChallenge(rawToken, input = {}) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const ep = normalizeEndpoint(input.endpoint);
     if (!ep.ok) return { ok: false, error: ep.reason };
@@ -522,7 +569,7 @@ export function createHornes({
   }
 
   async function nodeProve(rawToken, input = {}) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const id = String(input.challengeId || '');
     const entry = nodeChallenges.get(id);
@@ -548,7 +595,7 @@ export function createHornes({
     const node = await nodeFact(g);
     state.nodes[key].lastCheck = nowIso();
     push(g, 'hornes', 'Владение нодой подтверждено подписью адреса ' + addr + '. Адрес ноды ' + key + '. Статус: ' + node.status + ' — ' + node.detail);
-    save();
+    saveGuest(g);
     return {
       ok: true, guest: g.token, node, stage: node.status === 'synced' ? 'task' : 'sync',
       next: nextStep(node.status === 'synced' ? 'task' : 'sync', passportFact(g), node, g.task || null),
@@ -578,17 +625,17 @@ export function createHornes({
   }
 
   async function takeTask(rawToken, id) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const r = await acceptTask(g, id);
     if (!r.ok) return r;
     push(g, 'hornes', 'Задание «' + r.task.title + '» закреплено, заявка ' + g.task.jobId + '. Критерии: ' + r.task.accept.join('; ') + '.', { mode: 'scenario', modeLabel: 'сценарий' });
-    save();
+    saveGuest(g);
     return { ok: true, guest: g.token, task: taskView(g.task), jobId: g.task.jobId, stage: 'task', mode: 'scenario', modeLabel: 'сценарий' };
   }
 
   async function submitTask(rawToken, result) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     if (!g.task?.accepted) return { ok: false, error: 'task_not_taken' };
     if (result && result.jobId && g.task.jobId && String(result.jobId) !== String(g.task.jobId)) {
@@ -612,7 +659,7 @@ export function createHornes({
       if (keys.length > MAX_SEEN_TEXTS) for (const k of keys.slice(0, keys.length - MAX_SEEN_TEXTS)) delete state.seenTexts[k];
     }
     push(g, 'hornes', verdict.pass ? 'Задание принято: ' + verdict.note + '. Первый шаг пройден.' : 'Пока не принято: ' + verdict.note + '. Исправьте и пришлите снова.');
-    save();
+    saveGuest(g);
     return { ok: true, guest: g.token, task: taskView(g.task), jobId: g.task.jobId, stage: verdict.pass ? 'done' : 'task', next: verdict.pass ? 'возьмите следующее задание или пригласите ещё одного гостя' : 'исправьте результат и пришлите снова' };
   }
 
@@ -625,7 +672,7 @@ export function createHornes({
   function taskAccept(id) { return TASKS.find((t) => t.id === id)?.accept || []; }
 
   async function stateFor(rawToken) {
-    const g = guestOf(rawToken);
+    const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
     const passport = passportFact(g);
     const node = await nodeFact(g);
@@ -641,7 +688,10 @@ export function createHornes({
     };
   }
 
-  return { hello, message, stateFor, linkAddress, attachNode, nodeChallenge, nodeProve, takeTask, submitTask, TASKS, CHOICES, _file: file };
+  return {
+    hello, message, stateFor, linkAddress, attachNode, nodeChallenge, nodeProve, takeTask, submitTask,
+    importGuest, peerRecord, TASKS, CHOICES, _file: file,
+  };
 }
 
 // ---- утилиты ---------------------------------------------------------------

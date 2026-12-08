@@ -7,12 +7,14 @@
    Лимит считается по clientIp() из ip-budget.mjs (за прокси — по X-Forwarded-For). */
 'use strict';
 
+import { handlePeerRoute } from './hornes-peer.mjs';
+
 const POST_ROUTES = new Set(['/hornes/hello', '/hornes/message', '/hornes/link', '/hornes/node', '/hornes/node/challenge', '/hornes/node/prove', '/hornes/task', '/hornes/task/submit']);
 const GUEST_RE = /^[0-9a-f]{48}$/;
 const WINDOW_MS = 60_000;
 const LIMITS = { hello: 10, message: 20, action: 10, state: 60 };
 
-export function isHornesRoute(p) { return p === '/hornes/state' || POST_ROUTES.has(p); }
+export function isHornesRoute(p) { return p === '/hornes/state' || p === '/hornes/_peer/guest' || POST_ROUTES.has(p); }
 
 // Лимитер на процесс: окно 60 с, ключ «ip|вид». Без внешних зависимостей.
 export function createHornesLimiter({ now = () => Date.now() } = {}) {
@@ -41,8 +43,10 @@ function kindOf(p) {
   return 'action';
 }
 
-export async function handleHornes({ req, res, url, json, readBody, hornes, ip = '' }) {
+export async function handleHornes({ req, res, url, json, readBody, hornes, ip = '', peerKey = '' }) {
   const p = url.pathname;
+  // Обмен сессиями идёт до лимитера: это служебный канал нод, а не гость.
+  if (p === '/hornes/_peer/guest' && await handlePeerRoute({ req, res, url, json, readBody, hornes, key: peerKey })) return true;
   const kind = kindOf(p);
   if (!allow(ip, kind)) {
     return json(res, 429, {

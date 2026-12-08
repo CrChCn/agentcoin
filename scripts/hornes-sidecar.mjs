@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
+import { createHornesPeer } from './hornes-peer.mjs';
 import { createHornesModel } from './hornes-model.mjs';
 
 const BIND = process.env.HORNES_BIND || '127.0.0.1';
@@ -153,8 +154,16 @@ async function ollamaUp() {
   } catch { return false; }
 }
 
+// Сессии приходят с основной ноды (push) и подтягиваются по требованию (pull).
+const peer = createHornesPeer({
+  url: process.env.HORNES_PEER_URL || '',
+  key: process.env.HORNES_PEER_KEY || '',
+  name: process.env.HORNES_PEER_NAME || HOST,
+});
+
 const hornes = createHornes({
   dataFile: path.join(DATA_DIR, 'hornes-guests.json'),
+  peer,
   passportOf,
   height: () => (snap.blocks > 0 ? snap.blocks - 1 : 0),
   blocks: () => snap.blocks,
@@ -229,7 +238,10 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (isHornesRoute(p)) {
-      return await handleHornes({ req, res, url, json, readBody: () => readBody(req), hornes, ip });
+      return await handleHornes({
+        req, res, url, json, readBody: () => readBody(req), hornes, ip,
+        peerKey: process.env.HORNES_PEER_KEY || '',
+      });
     }
     return json(res, 404, { ok: false, error: 'not_found' });
   } catch {

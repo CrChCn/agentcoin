@@ -221,13 +221,11 @@ if [ "$already" -eq "${#FILES[@]}" ]; then
 fi
 
 # Пачка может быть только из страниц: тогда импорты проверять нечего.
-batch_has_mjs() {
-  for n in "${FILES[@]}"; do [[ "$n" == *.mjs ]] && return 0; done
-  return 1
-}
+HAS_MJS=0
+for n in "${FILES[@]}"; do if [[ "$n" == *.mjs ]]; then HAS_MJS=1; break; fi; done
 
 echo "[2/6] импорты и страницы (до копирования: что получится после установки)"
-if batch_has_mjs; then "$NODE_BIN" "$CHECKER" "$STAGE" "$SRC"; else echo "  модулей в пачке нет — импорты не проверяются"; fi
+if [ "$HAS_MJS" = 1 ]; then "$NODE_BIN" "$CHECKER" "$STAGE" "$SRC"; else echo "  модулей в пачке нет — импорты не проверяются"; fi
 "$NODE_BIN" "$PAGES_CHECKER" "$STAGE" "$SRC"
 
 echo "[3/6] бэкап (код + данные; tar rc=1 допустим — цепь живая, файлы меняются)"
@@ -260,24 +258,18 @@ for n in "${FILES[@]}"; do
   install -m 644 "${STAGE}/${n}" "${SRC}/${n}"
   got="$(md5sum "${SRC}/${n}" | cut -d' ' -f1)"; want="$(md5sum "${STAGE}/${n}" | cut -d' ' -f1)"
   [ "$got" = "$want" ] || die "${n}: после установки md5 ${got} != ${want} — откат: ROLLBACK=1 bash $0"
-  case "$n" in
-    *.mjs)
-      "$NODE_BIN" --check "${SRC}/${n}" || die "node --check провален: ${n} (откат: ROLLBACK=1 bash $0)"
-      echo "  ${n}: JS_OK" ;;
-    *) echo "  ${n}: OK" ;;
-  esac
+  # --check уже пройден по этому же содержимому выше, а md5 только что сверен
+  if [[ "$n" == *.mjs ]]; then echo "  ${n}: JS_OK"; else echo "  ${n}: OK"; fi
 done
 
 echo "[5/6] рестарт + ожидание живости (до 90с)"
 restart_unit || die "юнит ${UNIT} не перезапустился (MainPID не сменился) — откат: ROLLBACK=1 bash $0"
 wait_alive || die "нода не отвечает 90с — откат: ROLLBACK=1 bash $0; логи: journalctl -u ${UNIT} -f"
 
+# Гейты импортов и страниц второй раз не гоняются: установка сверена по md5,
+# значит на хосте ровно то, что уже проверено в [2/6].
 echo "[6/6] сверки"
 report_life || die "нода не отвечает на /life после рестарта"
-if batch_has_mjs; then
-  "$NODE_BIN" "$CHECKER" "$STAGE" "$SRC" >/dev/null || die "после установки импорты не разрешаются — откат: ROLLBACK=1 bash $0"
-fi
-"$NODE_BIN" "$PAGES_CHECKER" "$STAGE" "$SRC" >/dev/null || die "после установки нет страниц, на которые ссылается node.mjs — откат: ROLLBACK=1 bash $0"
 ERRS="$(journalctl -u "$UNIT" --since '10 min ago' --no-pager -p err 2>/dev/null | grep -v -- '-- No entries --' | tail -5 || true)"
 # Опциональный smoke-гейт: живая нода ≠ работающая. Включается SMOKE_URL=...(или
 # SMOKE_URL=loopback). Без переменной поведение прежнее.

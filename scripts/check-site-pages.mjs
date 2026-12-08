@@ -43,32 +43,26 @@ try { source = fs.readFileSync(nodeFile, 'utf8'); } catch (error) {
   process.exit(2);
 }
 
-// Объявление функции (function serveSitePage(res, page) {…} или стрелочную)
-// убираем: иначе параметр page попадал в «вызовы с переменной».
-// Заменяем пробелами, сохраняя переводы строк и смещения: ниже по смещению
-// считается номер строки для отчёта.
-const blank = (m) => m.replace(/[^\n]/g, ' ');
-const code = source
-  .replace(/(?:async\s+)?function\s+serveSitePage\s*\([^)]*\)\s*\{/g, blank)
-  .replace(/(?:const|let|var)\s+serveSitePage\s*=\s*\([^)]*\)\s*=>/g, blank);
-
-// Литерал: serveSitePage(res, 'reserve.html'). Разные имена аргумента-ответа
-// (res, response) не важны — важен второй, литеральный.
-const LITERAL_RE = /serveSitePage\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*(['"])([^'"\n]+)\1/g;
-// Вызов с переменной: serveSitePage(res, p.slice(1)) — такую страницу из кода
-// не вывести, поэтому честно сообщаем, что она вне проверки.
-const DYNAMIC_RE = /serveSitePage\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*(?![^)]*['"])/g;
-
 const lineOf = (index) => source.slice(0, index).split('\n').length;
+// Все вызовы одним проходом: второй аргумент разбираем целиком. Точный литерал
+// ('reserve.html') — страница; всё остальное (переменная, выражение, шаблон) —
+// вне проверки, но честно сочтено. Объявление функции вызовом не считается.
+const CALL_RE = /serveSitePage\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*([^)]*)\)/g;
 const pages = new Map(); // page -> первая строка, где на него сослались
-for (const match of code.matchAll(LITERAL_RE)) {
-  const page = match[2].trim();
-  if (!pages.has(page)) pages.set(page, lineOf(match.index ?? 0));
+let dynamic = 0;
+for (const match of source.matchAll(CALL_RE)) {
+  const at = match.index ?? 0;
+  if (/function\s+$/.test(source.slice(Math.max(0, at - 24), at))) continue;
+  const literal = /^(['"])([^'"\n]+)\1$/.exec((match[1] || '').trim());
+  if (!literal) { dynamic += 1; continue; }
+  const page = literal[2].trim();
+  if (!pages.has(page)) pages.set(page, lineOf(at));
 }
-const dynamic = [...code.matchAll(DYNAMIC_RE)].length;
 
 if (pages.size === 0) {
-  console.log(`✓ node.mjs не ссылается на страницы site/ — проверять нечего`);
+  console.log(dynamic
+    ? `✓ литеральных страниц нет; ${dynamic} вызов(ов) с переменной вне проверки`
+    : '✓ node.mjs не ссылается на страницы site/ — проверять нечего');
   process.exit(0);
 }
 

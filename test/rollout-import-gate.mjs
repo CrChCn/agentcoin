@@ -82,6 +82,95 @@ test('транзитивные импорты из src тоже проверяю
   assert.deepEqual(missingLines(result.stderr), ['  a.mjs -> ./b.mjs']);
 });
 
+// Именованные экспорты: файл на месте, а нужного имени в нём нет. Именно так
+// расходились ws.mjs и assistant-service.mjs на node2/node3 — гейт пропускал,
+// а юнит падал уже после рестарта.
+test('файл есть, экспорта нет — отказ до рестарта', () => {
+  const src = workspace({ 'a.mjs': 'export const a = 1;\n' });
+  const staging = workspace({ 'node.mjs': "import { a, b } from './a.mjs';\n" });
+  const result = run(staging, src);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /нет именованных экспортов \(1\)/);
+  assert.equal(result.stdout, '');
+  assert.doesNotMatch(result.stderr, /импорты не разрешаются/);
+  assert.ok(result.stderr.split('\n').includes('  node.mjs:1 -> ./a.mjs: b'), result.stderr);
+});
+
+test('export { x as y } и импорт с псевдонимом — совпадают по имени экспорта', () => {
+  const src = workspace({
+    'a.mjs': 'const x = 1;\nexport { x as renamed };\n',
+    'b.mjs': 'export const real = 1;\n',
+  });
+  const staging = workspace({
+    'node.mjs': "import { renamed } from './a.mjs';\nimport { real as local } from './b.mjs';\n",
+  });
+  const result = run(staging, src);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /именованных импортов/);
+});
+
+test('export * раскрывается, а неизвестный export * не даёт ложного отказа', () => {
+  const src = {
+    'inner.mjs': 'export const deep = 1;\n',
+    'mid.mjs': "export * from './inner.mjs';\n",
+    'open.mjs': "export * from 'some-package';\n",
+  };
+  const staging = workspace({ 'node.mjs': "import { deep } from './mid.mjs';\nimport { anything } from './open.mjs';\n" });
+  const result = run(staging, workspace(src));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('import * as ns не проверяется по именам', () => {
+  const src = workspace({ 'a.mjs': 'export const a = 1;\n' });
+  const staging = workspace({ 'node.mjs': "import * as ns from './a.mjs';\nimport './a.mjs';\n" });
+  const result = run(staging, src);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('приоритет staging для экспортов: новая копия модуля снимает отказ', () => {
+  // случай node2/node3: в пачке только новый node.mjs, а на хосте старый ws.mjs
+  // без нужного экспорта — гейт обязан отказать до копирования
+  const node = "import { primePeerAliases } from './ws.mjs';\n";
+  const staleSrc = workspace({ 'ws.mjs': 'export const old = 1;\n' });
+  const broken = run(workspace({ 'node.mjs': node }), staleSrc);
+  assert.equal(broken.status, 1);
+  assert.ok(broken.stderr.split('\n').includes('  node.mjs:1 -> ./ws.mjs: primePeerAliases'), broken.stderr);
+
+  // и обратное: положили в пачку модуль с этим экспортом — отказ снят
+  const staged = workspace({ 'node.mjs': node, 'ws.mjs': 'export function primePeerAliases() {}\n' });
+  assert.equal(run(staged, staleSrc).status, 0);
+});
+
+test('export const a = 1, b = 2: виден каждый декларатор списка', () => {
+  const src = workspace({
+    'a.mjs': "export const a = 1, b = 2;\nexport const cfg = { x: 1, y: 2 }, fn = () => 1;\n",
+  });
+  const ok = run(workspace({ 'node.mjs': "import { a, b, cfg, fn } from './a.mjs';\n" }), src);
+  assert.equal(ok.status, 0, ok.stderr);
+
+  // второй декларатор и вложенные запятые — не повод для ложного отказа, а вот
+  // действительно отсутствующее имя ловится
+  const bad = run(workspace({ 'node.mjs': "import { a, c } from './a.mjs';\n" }), src);
+  assert.equal(bad.status, 1);
+  assert.ok(bad.stderr.split('\n').includes('  node.mjs:1 -> ./a.mjs: c'), bad.stderr);
+  assert.doesNotMatch(bad.stderr, /: a$/m);
+});
+
+test('export { x } from: имя сверяется с источником', () => {
+  const src = workspace({ 'y.mjs': 'export const x = 1;\n' });
+  const ok = run(workspace({ 'mid.mjs': "export { x } from './y.mjs';\n", 'node.mjs': "import { x } from './mid.mjs';\n" }), src);
+  assert.equal(ok.status, 0, ok.stderr);
+
+  // файл y2.mjs на месте, но missing в нём нет — реэкспорт сломан
+  const staleSrc = workspace({ 'y2.mjs': 'export const other = 1;\n' });
+  const broken = run(workspace({
+    'mid2.mjs': "export { missing } from './y2.mjs';\n",
+    'node.mjs': "import './mid2.mjs';\n",
+  }), staleSrc);
+  assert.equal(broken.status, 1);
+  assert.ok(broken.stderr.split('\n').includes('  mid2.mjs:1 -> ./y2.mjs: missing (реэкспорт)'), broken.stderr);
+});
+
 test('без аргументов — код 2 и подсказка по запуску', () => {
   const result = spawnSync(process.execPath, [checker], { encoding: 'utf8' });
   assert.equal(result.status, 2);

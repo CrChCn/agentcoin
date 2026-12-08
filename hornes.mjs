@@ -354,7 +354,7 @@ export function createHornes({
     let out;
     if (os) out = scenario(osAnswer(os, { followUp: Boolean(inferredOs), node }));
     else if (topic) out = scenario(factAnswer(topic, { blocks: blocks() }).text);
-    else if (intent === 'passport') out = scenario(passportReply(passport));
+    else if (intent === 'passport') out = scenario(passportReply(passport, clean));
     else if (intent === 'node') out = scenario(nodeReply(node, packageFor(g.ua || '')));
     else if (intent === 'task') out = await taskIntent(g, clean, node);
     else if (intent === 'status') out = scenario(statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null));
@@ -381,8 +381,17 @@ export function createHornes({
     })[stage] || stage;
   }
 
-  function passportReply(p) {
+  function passportReply(p, text = '') {
     if (p.status === 'issued') return 'Паспорт уже подтверждён реестром: ' + p.address + (p.handle ? ' (' + p.handle + ')' : '') + '. Дальше — нода: пришлите «нода».';
+    // Гость спрашивает «если уже подтверждён», а реестр его ключ не знает: говорим прямо
+    // и сразу даём следующий шаг, иначе ответ выглядит как повтор инструкции с нуля.
+    if (/подтвержд/i.test(text)) {
+      return [
+        'По этому гостевому ключу паспорт пока не подтверждён — реестр его не знает.',
+        'Если паспорт уже подтверждён под другим ключом, пришлите сюда адрес AGT… — сверю по реестру и отмечу этап.',
+        'Дальше шаг один — нода: пакет под вашу ОС или curl -fsSL ' + INSTALL_SH + ' | bash (Linux, macOS, WSL), запуск и объявление публичного адреса.',
+      ].join(' ');
+    }
     return [
       'Стартовое задание: зарегистрировать ключ, который останется у вас.',
       '1) Откройте /create-wallet и создайте кошелёк локально.',

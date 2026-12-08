@@ -252,6 +252,29 @@ test('hornes: история сети честно говорит, что авт
   assert.match(w.reply, /не подтверждена/);
 });
 
+test('hornes: вопрос о числе блоков отвечает живой высотой, а не моделью', async () => {
+  const { hornes } = fixture({ askModel: async () => ({ ok: true, text: 'Сейчас в сети 10000 блоков.' }) });
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'Сколько сейчас блоков в сети?');
+  assert.equal(m.mode, 'scenario');
+  assert.match(m.reply, new RegExp(String(HEIGHT + 1)));
+  assert.doesNotMatch(m.reply, /10000/);
+  // «Как узнать высоту» — тот же факт, а не рассказ про синхронизацию.
+  const h2 = await hornes.message(h.guest, 'Как узнать высоту цепи?');
+  assert.equal(h2.mode, 'scenario');
+  assert.match(h2.reply, new RegExp(String(HEIGHT + 1)));
+});
+
+test('hornes: «паспорт уже подтверждён» без записи в реестре — честный ответ и шаг к ноде', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'Что делать дальше, если паспорт уже подтверждён?');
+  assert.equal(m.mode, 'scenario');
+  assert.match(m.reply, /пока не подтверждён/);
+  assert.match(m.reply, /под другим ключом/);
+  assert.match(m.reply, /нода/);
+});
+
 test('hornes: свободный вопрос идёт в модель с историей и помечен режимом', async () => {
   const prompts = [];
   const { hornes } = fixture({

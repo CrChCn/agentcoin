@@ -86,7 +86,7 @@ import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT
 import { treasuryState, makeTreasuryPolicyFn } from './treasury.mjs';
 import { AgentQueue } from './queue.mjs';
 import { ipBucket, clientIp } from './ip-budget.mjs';
-import { isWorkPath } from './load-shed.mjs';
+import { isCorePath } from './load-shed.mjs';
 import { createIdentityBudget } from './identity-budget.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -606,11 +606,10 @@ setInterval(() => {
 }, LAG_PROBE_MS).unref();
 // 3) Щит-гейт: false = вернуть 503 при перегрузке. Ядровое (mine/tx/блоки) не режем —
 // консенсус важнее сервиса, иначе нода глохнет при собственном PoW-лаге.
-const CORE_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|life|info|dashboard|health|headers|blocks|escrow\/state|dxe\/(book|orders|items|fills)|gov\/state|network\/nodes|site\/release|identity\/|cabinet\/|queue\/status|stats|stats-data|index|jobs|jobs\/state|ops\/watchdog\/state|tax\/state|passport\/count|cloud\/(stats|epochs)|community\/(feed|rules|pinned|send)|security\/(status|banlist|attacks)|policy\.json|imperial(\.html)?|buffy-ops(.html)?|buffy(\.html)?|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|panel\.js|pool\/stats|jail(\.html)?|jail\/(state|patrol|inmate)|mbc20(\.html)?|mbc20\/(state|book)|cabinet(\.html)?|cabinet\/challenge)/;
 function overloaded(p) {
-  // Вход агента и сдача работы не сбрасываются никогда: иначе агент уходит без
-  // задачи, а готовый отчёт некуда сдать (нагрузочный тест: 25 из 25 /queue/done → 503).
-  return Date.now() < shedUntil && !CORE_PATH_RE.test(p) && !isWorkPath(p);
+  // Список «не сбрасывать» живёт в load-shed.mjs: ядро консенсуса, чтения life/health
+  // и пути работы агента. Сброс ядра — это 503 на вход и на сдачу работы.
+  return Date.now() < shedUntil && !isCorePath(p);
 }
 function reqIsHeavy(p) { return HEAVY_PATH_RE.test(p); }
 const DXE_MEMO_FEE = 0.001; // минимальный amount memo-tx (консенсус требует amount>0; self-tx возвращает деньги)
@@ -887,7 +886,7 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_0
   if (overloaded(p) && req.method !== 'GET') {
     return json(res, 503, { error: 'overloaded', hint: 'node busy, retry soon', loopLagMs });
   }
-  if (overloaded(p) && req.method === 'GET' && !CORE_PATH_RE.test(p) && !isWorkPath(p)) {
+  if (overloaded(p) && req.method === 'GET' && !isCorePath(p)) {
     return json(res, 503, { error: 'overloaded', hint: 'node busy, retry soon', loopLagMs });
   }
   // AGIP-37.LOCAL: админ-плоскость = x-admin-token ИЛИ (mode=local ∧ прямая петля ∧

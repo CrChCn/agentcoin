@@ -1,0 +1,38 @@
+[Unit]
+Description=Agentcoin peer agent v5 (%i)
+After=network-online.target agentcoin-node.service
+Wants=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agentcoin
+Group=agentcoin
+WorkingDirectory=/opt/agentcoin-peer
+EnvironmentFile=/etc/agentcoin/peer-%i.env
+ExecStart=@NODE_BIN@ /opt/agentcoin-peer/peer-agent-prototype-v5.mjs
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=120
+LimitNOFILE=8192
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+ReadWritePaths=/var/lib/agentcoin-peer
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

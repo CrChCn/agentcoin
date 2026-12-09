@@ -55,11 +55,11 @@ test('hornes-model: журнал связывает answerId с моделью �
   assert.equal(JSON.stringify(line).includes(guest), false);
 });
 
-test('hornes-model: второй гость ждёт слот, а не получает запасной ответ', async () => {
+test('hornes-model: при одном слоте второй гость ждёт слот, а не получает отказ', async () => {
   let active = 0;
   let peak = 0;
   const model = createHornesModel({
-    model: 'qwen2.5:1.5b',
+    model: 'qwen2.5:1.5b', slots: 1,
     fetchFn: async () => {
       active += 1; peak = Math.max(peak, active);
       await new Promise((r) => setTimeout(r, 40));
@@ -71,6 +71,82 @@ test('hornes-model: второй гость ждёт слот, а не полу�
   assert.equal(a.ok, true);
   assert.equal(b.ok, true);
   assert.equal(peak, 1);
+});
+
+test('hornes-model: два слота отвечают параллельно', async () => {
+  let active = 0, peak = 0, calls = 0;
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b', slots: 2,
+    fetchFn: async () => {
+      calls += 1; active += 1; peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 60));
+      active -= 1;
+      return okBody('Параллельный ответ.');
+    },
+  });
+  const out = await Promise.all([model.ask('a'), model.ask('b')]);
+  assert.equal(out.every((o) => o.ok), true);
+  assert.equal(calls, 2);
+  assert.equal(peak, 2);
+});
+
+test('hornes-model: очередь отдаёт слот в порядке прихода', async () => {
+  const started = [];
+  let active = 0, peak = 0;
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b', slots: 1, queueMax: 4,
+    fetchFn: async (_url, opts) => {
+      started.push(JSON.parse(opts.body).messages[1].content);
+      active += 1; peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 30));
+      active -= 1;
+      return okBody('Ответ из очереди.');
+    },
+  });
+  const out = await Promise.all([model.ask('в1'), model.ask('в2'), model.ask('в3')]);
+  assert.equal(out.every((o) => o.ok), true);
+  assert.equal(peak, 1);
+  assert.deepEqual(started, ['в1', 'в2', 'в3']);
+});
+
+test('hornes-model: переполненная очередь отвечает честно, а не молчаливым сценарием', async () => {
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b', slots: 1, queueMax: 1,
+    fetchFn: async () => { await new Promise((r) => setTimeout(r, 60)); return okBody('Ответ.'); },
+  });
+  const first = model.ask('1');
+  const second = model.ask('2');
+  await new Promise((r) => setTimeout(r, 5));
+  const third = await model.ask('3');
+  assert.equal(third.ok, false);
+  assert.equal(third.error, 'assistant_queue_full');
+  assert.match(third.message, /Очередь Hornes заполнена/);
+  const rest = await Promise.all([first, second]);
+  assert.equal(rest.every((o) => o.ok), true);
+});
+
+test('hornes-model: ожидание в очереди тратит общий бюджет и даёт queue_timeout', async () => {
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b', slots: 1, timeoutMs: 300,
+    fetchFn: async () => { await new Promise((r) => setTimeout(r, 400)); return okBody('Медленный ответ.'); },
+  });
+  const first = model.ask('долгий');
+  await new Promise((r) => setTimeout(r, 20));
+  const second = await model.ask('ждёт');
+  assert.equal(second.ok, false);
+  assert.equal(second.error, 'assistant_queue_timeout');
+  await first;
+});
+
+test('hornes-model: status показывает слоты, занятость и очередь', async () => {
+  const model = createHornesModel({ model: 'qwen2.5:1.5b', slots: 3, queueMax: 5 });
+  const st = model.status();
+  assert.equal(st.slots, 3);
+  assert.equal(st.queueMax, 5);
+  assert.equal(st.active, 0);
+  assert.equal(st.waiting, 0);
+  const two = createHornesModel({ model: 'qwen2.5:1.5b' });
+  assert.equal(two.status().slots, 2);
 });
 
 test('hornes-model: без модели честно сообщает, что не настроена', async () => {

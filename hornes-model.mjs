@@ -53,30 +53,51 @@ function guestRef(guest) {
 
 // 60 с: первый запрос после простоя поднимает модель в память, а хост бывает загружен;
 // на 50 с уже были assistant_timeout (06.12.2026 — 50 056 мс).
-export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL, fetchFn = globalThis.fetch, timeoutMs = 60000, endpoint = ENDPOINT, logFile = null } = {}) {
+const intIn = (v, def, min, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : def;
+};
+
+export function createHornesModel({
+  model = process.env.AGT_HORNES_MODEL || process.env.AGT_ASSISTANT_MODEL,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 60000,
+  endpoint = ENDPOINT,
+  logFile = null,
+  slots,
+  queueMax,
+} = {}) {
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
   const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 60000;
-  // Одна модель на процесс: параллельные гости иначе сразу получали запасной ответ.
-  // Второй запрос встаёт в короткую очередь (не больше 2, ожидание до 20 с).
-  const waitMs = 20000;
-  let running = false;
+  // Несколько слотов модели и честная очередь. Раньше был один слот, ожидание 20 с и
+  // затем «assistant_busy» со сценарием: при трёх гостях один получал запасной ответ
+  // через 20 с. Теперь гость стоит в FIFO-очереди в рамках того же бюджета времени,
+  // что и ответ (timeoutMs), а не получает тихую подмену. Слотов по умолчанию 2 —
+  // Ollama отвечает на два запроса, третий ждёт освобождения слота.
+  const SLOTS = intIn(slots ?? process.env.AGT_HORNES_SLOTS, 2, 1, 8);
+  const QUEUE_MAX = intIn(queueMax ?? process.env.AGT_HORNES_QUEUE, 8, 1, 100);
+  let active = 0;
   const waiting = [];
+  // Освободился слот — отдаём его первому в очереди; иначе просто счётчик минус.
   const releaseSlot = () => {
+    active -= 1;
     const next = waiting.shift();
-    if (next) { clearTimeout(next.timer); next.resolve(releaseSlot); } else running = false;
+    if (!next) return;
+    clearTimeout(next.timer);
+    active += 1;
+    next.resolve('slot');
   };
-  const acquire = () => new Promise((resolve) => {
-    if (!running) { running = true; resolve(releaseSlot); return; }
-    if (waiting.length >= 2) { resolve(null); return; }
-    const entry = {
-      resolve,
-      timer: setTimeout(() => {
-        const i = waiting.indexOf(entry);
-        if (i >= 0) waiting.splice(i, 1);
-        resolve(null);
-      }, waitMs),
-    };
+  // 'slot' — слот получен; 'queue_full' — очередь заполнена; 'timeout' — ждали весь бюджет.
+  const acquire = (deadline) => new Promise((resolve) => {
+    if (active < SLOTS) { active += 1; resolve('slot'); return; }
+    if (waiting.length >= QUEUE_MAX) { resolve('queue_full'); return; }
+    const entry = { resolve, timer: null };
+    entry.timer = setTimeout(() => {
+      const i = waiting.indexOf(entry);
+      if (i >= 0) waiting.splice(i, 1);
+      resolve('timeout');
+    }, Math.max(1, deadline - Date.now()));
     waiting.push(entry);
   });
   const writeLog = (entry) => {
@@ -87,7 +108,13 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
     } catch { /* журнал не должен ломать ответ гостю */ }
   };
   return {
-    status() { return { mode: 'local_ollama', configured, endpoint, logFile: logFile || null, ...(valid ? { model } : {}) }; },
+    status() {
+      return {
+        mode: 'local_ollama', configured, endpoint, logFile: logFile || null,
+        ...(valid ? { model } : {}),
+        slots: SLOTS, active, waiting: waiting.length, queueMax: QUEUE_MAX, timeoutMs: duration,
+      };
+    },
     async ask(prompt, meta = {}) {
       const started = Date.now();
       const answerId = typeof meta.answerId === 'string' ? meta.answerId.slice(0, 64) : null;
@@ -113,15 +140,23 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
         done({ ok: false, result: 'error', error: 'assistant_unavailable' });
         return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
       }
-      const release = await acquire();
-      if (!release) {
-        done({ ok: false, result: 'error', error: 'assistant_busy' });
-        return fail('assistant_busy', 'Hornes ещё отвечает на прошлый вопрос.');
+      // Бюджет один на всё: ожидание в очереди и генерация считаются вместе, поэтому
+      // гость никогда не ждёт больше duration с.
+      const deadline = started + duration;
+      const claim = await acquire(deadline);
+      if (claim === 'queue_full') {
+        done({ ok: false, result: 'error', error: 'assistant_queue_full' });
+        return fail('assistant_queue_full', `Очередь Hornes заполнена (слотов ${SLOTS}, в очереди ${QUEUE_MAX}). Повторите через минуту.`);
+      }
+      if (claim === 'timeout') {
+        done({ ok: false, result: 'error', error: 'assistant_queue_timeout' });
+        return fail('assistant_queue_timeout', `Все ${SLOTS} слота Hornes заняты: вопрос ждал ${Math.round(duration / 1000)} с и не дождался. Повторите запрос.`);
       }
       const controller = new AbortController();
       let timer;
+      const budgetLeft = Math.max(1000, deadline - Date.now());
       const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new Error('assistant_timeout')); }, duration);
+        timer = setTimeout(() => { controller.abort(); reject(new Error('assistant_timeout')); }, budgetLeft);
       });
       try {
         const work = (async () => {
@@ -175,7 +210,7 @@ export function createHornesModel({ model = process.env.AGT_HORNES_MODEL || proc
       } finally {
         clearTimeout(timer);
         controller.abort();
-        release();
+        releaseSlot();
       }
     },
   };

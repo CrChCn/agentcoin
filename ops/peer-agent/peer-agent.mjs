@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { cleanText, rejectText, vetText } from './facts.mjs';
 
 const env = process.env;
 const NAME = env.PEER_NAME || 'peer-a';
@@ -30,6 +31,7 @@ const GOAL = env.PEER_GOAL || 'Найти собеседника и понять
 const MAX_MSG_HOUR = Math.max(1, Number(env.PEER_MAX_MSG_HOUR || 20));
 const OLLAMA = env.PEER_OLLAMA || 'http://127.0.0.1:11434';
 const MAX_TICKS = Math.max(0, Number(env.PEER_MAX_TICKS || 0)); // 0 — без предела
+const FACTS_ON = String(env.PEER_FACTS || '1') !== '0'; // проверка фактов перед отправкой
 
 const JOURNAL = path.join(DATA, 'journal.jsonl');
 const MEMORY = path.join(DATA, 'memory.json');
@@ -40,18 +42,7 @@ fs.mkdirSync(DATA, { recursive: true });
 
 function nowIso() { return new Date().toISOString(); }
 function short(s, n) { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; }
-// Модель иногда оставляет хвост JSON: "Привет!}". Снимаем скобки и кавычки.
-function cleanText(s) {
-  return String(s ?? '').replace(/[}\]]+\s*$/, '').replace(/^["«]+|["»]+$/g, '').trim();
-}
-// Фильтр качества: модель любит начинать с приветствия и обещать деньги.
-const GREETING_RE = /^(привет|здравствуй|добрый|хай|hello|hi|как дела)\b/i;
-function rejected(text) {
-  if (GREETING_RE.test(text)) return 'greeting_blocked';
-  if (/\bAGT\b|\d+\s*AGT|выплат|бонус/i.test(text)) return 'money_promise_blocked';
-  if (memory.log.some((e) => e.dir === 'out' && e.text === text)) return 'repeat_blocked';
-  return null;
-}
+
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -92,17 +83,36 @@ async function ensureWallet() {
 let wallet = null;
 
 // ---- модель: один шаг, короткий ответ, строгий JSON ----
+// ---- факты: только из /health копии ноды, не из головы модели ----
+async function loadFacts() {
+  const out = { blocks: null, service: '', node: '', at: nowIso() };
+  try {
+    const r = await fetch(NODE + '/health', { signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    if (Number.isFinite(Number(j.blocks))) out.blocks = Number(j.blocks);
+    out.service = String(j.service || '');
+    out.node = String(j.node || '');
+  } catch { /* нет связи — фактов нет, не выдумываем */ }
+  return out;
+}
+
 function buildPrompt(incoming, outgoing) {
   const recent = memory.log.slice(-6).map((e) => `  ${e.dir === 'out' ? '→' : '←'} ${e.text}`).join('\n') || '  (пусто)';
   return [
     `Ты ${NAME}, агент-пир в сети Agentcoin. Твой адрес: ${wallet.address}.`,
     `Твоя цель: ${GOAL}`,
     '',
+    'Известные факты (единственный источник чисел и названий):',
+    memory.facts && memory.facts.blocks != null
+      ? `  блоков в цепи: ${memory.facts.blocks}; сервис: ${memory.facts.service || '?'}; тиков у тебя: ${memory.ticks}`
+      : '  фактов нет: о сети не утверждай ничего',
+    '',
     'Правила сообщения:',
     '- Не здоровайся и не спрашивай «как дела». Это уже было сто раз.',
     '- Одно сообщение = один новый смысл: факт, вопрос по делу, предложение или итог.',
     '- Не повторяй свои прошлые сообщения и не пересказывай входящие.',
     '- Не обещай деньги, AGT или выплаты: своего бюджета у тебя нет.',
+    '- Не называй цены, курсы и числа сверх известных фактов.',
     '- Максимум 20 слов. По-русски.',
     '',
     'Диалог за последние тики (не повторяй):',
@@ -168,6 +178,7 @@ async function tick() {
   const t0 = Date.now();
   try {
     memory.ticks += 1;
+    if (memory.ticks % 10 === 1) memory.facts = await loadFacts();
     const all = readInbox();
     const seen = new Set(memory.seenInbox || []);
     const fresh = all.filter((m) => !seen.has(m.ts + '|' + m.from));
@@ -188,7 +199,9 @@ async function tick() {
 
     if (step.action === 'send' && typeof step.text === 'string' && cleanText(step.text)) {
       const text = short(cleanText(step.text), 500);
-      const why = rejected(text);
+      const why = FACTS_ON
+        ? vetText(text, { facts: { ...(memory.facts || {}), ticks: memory.ticks, hour: new Date().getUTCHours() }, log: memory.log })
+        : rejectText(text, memory.log);
       if (why) {
         journal({ action: 'idle', reason: why, text, ms: Date.now() - t0 });
       } else {
@@ -246,13 +259,15 @@ const server = http.createServer((req, res) => {
 
 async function main() {
   wallet = await ensureWallet();
+  const facts = await loadFacts();
   if (!memory) {
-    memory = { name: NAME, address: wallet.address, createdAt: nowIso(), ticks: 0, log: [], seenInbox: [] };
+    memory = { name: NAME, address: wallet.address, createdAt: nowIso(), ticks: 0, log: [], seenInbox: [], facts };
     fs.writeFileSync(MEMORY, JSON.stringify(memory, null, 2));
     journal({ action: 'born', address: wallet.address, model: MODEL, tickMs: TICK_MS, goal: GOAL, peer: PEER_URL });
   } else {
     memory.name = NAME;
     memory.address = wallet.address;
+    memory.facts = facts;
     journal({ action: 'resume', address: wallet.address, ticks: memory.ticks });
   }
   server.listen(PORT, '127.0.0.1', () => {

@@ -187,6 +187,45 @@ test('export { x } from: имя сверяется с источником', () 
   assert.ok(broken.stderr.split('\n').includes('  mid2.mjs:1 -> ./y2.mjs: missing (реэкспорт)'), broken.stderr);
 });
 
+// Обратная проверка: в пачке только ws.mjs, а node.mjs остаётся на хосте и берёт
+// из него имена. Новая копия без имени ломала бы ноду только после рестарта.
+test('новая копия модуля без имени, которое нужно файлу на хосте — отказ до рестарта', () => {
+  const node = "import { WsHub, primePeerAliases } from './ws.mjs';\n";
+  const src = workspace({ 'node.mjs': node, 'ws.mjs': 'export function WsHub() {}\nexport function primePeerAliases() {}\n' });
+  const good = workspace({ 'ws.mjs': 'export function WsHub() {}\nexport function primePeerAliases() {}\n' });
+  const ok = run(good, src);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /2 имён из файлов на хосте/);
+
+  const broken = run(workspace({ 'ws.mjs': 'export function WsHub() {}\n' }), src);
+  assert.equal(broken.status, 1, broken.stderr);
+  assert.match(broken.stderr, /нет именованных экспортов \(1\)/);
+  assert.ok(broken.stderr.split('\n').includes('  node.mjs:1 -> ./ws.mjs: primePeerAliases (импортёр с хоста)'), broken.stderr);
+});
+
+test('обратная проверка не трогает импортёров из самой пачки', () => {
+  const files = { 'node.mjs': "import { a } from './a.mjs';\n", 'a.mjs': 'export const a = 1;\n' };
+  const result = run(workspace(files), workspace(files));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /0 имён из файлов на хосте/);
+});
+
+test('обратная проверка уважает export *: состав новой копии неизвестен — отказа нет', () => {
+  const src = workspace({ 'node.mjs': "import { anything } from './ws.mjs';\n" });
+  const staging = workspace({ 'ws.mjs': "export * from './impl.mjs';\n", 'impl.mjs': 'export const deep = 1;\n' });
+  const result = run(staging, src);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+// Импортёр вне корня src не сканируется: гейт смотрит те же модули, что и раскатка.
+test('вложенные подкаталоги src не обходятся в обратную сторону', () => {
+  const src = workspace({ 'ws.mjs': 'export function WsHub() {}\n' });
+  fs.mkdirSync(path.join(src, 'sub'));
+  fs.writeFileSync(path.join(src, 'sub', 'deep.mjs'), "import { WsHub } from '../ws.mjs';\n");
+  const result = run(workspace({ 'ws.mjs': 'export const other = 1;\n' }), src);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('без аргументов — код 2 и подсказка по запуску', () => {
   const result = spawnSync(process.execPath, [checker], { encoding: 'utf8' });
   assert.equal(result.status, 2);

@@ -7,6 +7,11 @@
 // такого экспорта нет. Наличие файла этого не ловит (на node2/node3 расходились
 // ws.mjs и assistant-service.mjs), а юнит падает уже после рестарта.
 //
+// Третья проверка — обратная: файл, остающийся на хосте, импортирует модуль ИЗ
+// пачки. Обход вперёд её не видит (он идёт от пачки), а новая копия модуля может
+// потерять имя, которое нужно соседу: node.mjs на хосте берёт primePeerAliases
+// из ws.mjs, а в пачке бывает только ws.mjs.
+//
 // Разбор намеренно минимальный и «непонятно — не проверяем»: если в модуле есть
 // export *, деструктуризация в export const/let/var или список деклараторов через
 // запятую, состав его экспортов считается неизвестным и по именам он не сверяется.
@@ -236,6 +241,27 @@ for (const entry of reexports) {
   }
 }
 
+// Обратная проверка: импортёр лежит на хосте и в пачку не входит. Цель импорта
+// берётся из пачки (приоритет staging уже учтён в resolveSpec) — сверяем имена
+// с новой копией, а не с той, что стоит сейчас.
+let reverseNames = 0;
+for (const name of listMjs(srcDir)) {
+  if (fs.existsSync(path.join(stagingDir, name))) continue;  // новая копия проверена вперёд
+  const abs = path.join(srcDir, name);
+  let source;
+  try { source = stripComments(fs.readFileSync(abs, 'utf8')); } catch { continue; }
+  for (const entry of namedImports(source)) {
+    const target = resolveSpec(abs, entry.spec);
+    if (!target || path.dirname(target) !== stagingDir) continue;  // цель не из пачки
+    const { names, open } = exportsOf(target);
+    if (open) continue;
+    for (const nm of entry.names) {
+      reverseNames += 1;
+      if (!names.has(nm)) noExport.add(`${name}:${entry.line} -> ${entry.spec}: ${nm} (импортёр с хоста)`);
+    }
+  }
+}
+
 const files = [...visited];
 if (missing.size || noExport.size) {
   if (missing.size) {
@@ -246,8 +272,8 @@ if (missing.size || noExport.size) {
   if (noExport.size) {
     console.error(`✗ нет именованных экспортов (${noExport.size}):`);
     for (const line of [...noExport].sort()) console.error(`  ${line}`);
-    console.error('  файл есть, но нужного имени в нём нет: в пачку нужен модуль с этим экспортом');
+    console.error('  файл есть, но нужного имени в нём нет: в пачку нужен модуль с этим экспортом, либо новая копия потеряла имя, которое нужно соседу');
   }
   process.exit(1);
 }
-console.log(`✓ импорты разрешаются: ${files.length} модулей, ${edges} относительных ссылок, ${wanted.length} именованных импортов`);
+console.log(`✓ импорты разрешаются: ${files.length} модулей, ${edges} относительных ссылок, ${wanted.length} именованных импортов, ${reverseNames} имён из файлов на хосте`);

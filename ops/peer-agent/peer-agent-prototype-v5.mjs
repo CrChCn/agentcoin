@@ -407,6 +407,13 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
     .filter((row) => ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status))
     .reduce((sum, row) => sum + BigInt(row.amountAtomic), 0n).toString();
 
+  // Баланс снят уже после входа в функцию: сравнивать его время с now,
+  // взятым до запроса, нельзя — свежий баланс выглядел старым
+  // (balance_missing_or_stale) и живой платёж не проходил.
+  const observedTs = typeof balance.observedAt === 'string'
+    ? Date.parse(balance.observedAt) : Number(balance.observedAt);
+  const policyNow = Number.isFinite(observedTs) ? Math.max(now, observedTs) : now;
+
   const check = evaluateSpend({
     amount: intent.amountAtomic,
     balance: balance.amountAtomic,
@@ -417,7 +424,7 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
     recipient: intent.recipient,
     allowedRecipients: policy.allowedRecipients,
     balanceAt: balance.observedAt,
-    now,
+    now: policyNow,
     maxBalanceAgeMs: policy.maxBalanceAgeMs ?? 60_000,
   });
   if (!check.allowed) return { submitted: false, reason: check.reason };
@@ -443,6 +450,36 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
   }
   appendLedger(ledgerPath, { ...pending, ts: new Date().toISOString(), status: 'submitted', txid: result.txid });
   return { submitted: true, txid: result.txid, remainingBalance: check.remainingBalance };
+}
+
+/* Неясная отправка иначе ждала бы, пока модель снова выберет pay:
+   сверяем такие строки на каждом шаге и закрываем их. */
+export async function resolveUncertainPayments({ adapter, ledgerPath, now = Date.now() }) {
+  if (!adapter || typeof adapter.reconcile !== 'function' || !ledgerPath) return 0;
+  const day = utcDay(now);
+  const unresolved = ['submission_started', 'submission_error', 'submission_uncertain'];
+  const latest = new Map();
+  // Берём последнюю строку по каждому ключу: закрытая строка важнее прошлой неясной.
+  for (const row of readLedger(ledgerPath)) {
+    if (row.day === day) latest.set(row.idempotencyKey, row);
+  }
+  let resolved = 0;
+  for (const row of latest.values()) {
+    if (!unresolved.includes(row.status)) continue;
+    let status;
+    try {
+      status = await adapter.reconcile({
+        idempotencyKey: row.idempotencyKey, recipient: row.recipient, amountAtomic: row.amountAtomic,
+      });
+    } catch { continue; }
+    // Здесь закрываем только подтверждённое. «Не найдено» оставляем платёжному
+    // шагу: он решает про повтор под блокировкой лиджера.
+    if (status?.status === 'submitted' && typeof status.txid === 'string' && status.txid) {
+      appendLedger(ledgerPath, { ...row, ts: new Date(now).toISOString(), status: 'submitted', txid: status.txid, reconciled: true });
+      resolved += 1;
+    }
+  }
+  return resolved;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1056,6 +1093,9 @@ export function buildPrompt(incoming, { topic = '', goal = GOAL, name = NAME, ad
     '- Не обещай деньги, AGT или выплаты: своего бюджета у тебя нет.',
     '- Не называй цены, курсы и числа сверх известных фактов.',
     '- Максимум 20 слов. По-русски.',
+    recipients.length
+      ? '- Если тема шага про оплату — не описывай её словами, а сделай: выбери action pay с получателем из списка и суммой 1000000.'
+      : '- Оплата в этом шаге недоступна: только send или idle.',
     '- По умолчанию отправляй сообщение: тема шага ещё не раскрыта.',
     '- Молчи только если входящих нет и твоя тема уже раскрыта в диалоге.',
     '',
@@ -1068,7 +1108,7 @@ export function buildPrompt(incoming, { topic = '', goal = GOAL, name = NAME, ad
     'Реши один шаг. Отвечай только JSON без пояснений:',
     '{"action":"send","text":"..."} — написать пиру;',
     recipients.length
-      ? '{"action":"pay","id":"уникальная цель","recipient":"' + recipients.join(' или ') + '","amountAtomic":"1000000"} — оплатить пиру услугу. Получатель только из списка, сумма в атомарных единицах: 100000000 = 1 AGT, 1000000 = 0.01 AGT;'
+      ? '{"action":"pay","id":"уникальная цель","recipient":"' + recipients.join(' или ') + '","amountAtomic":"1000000"} — оплатить пиру услугу (это лучший ответ на тему оплаты). Получатель только из списка, сумма в атомарных единицах: 100000000 = 1 AGT, 1000000 = 0.01 AGT;'
       : '{"action":"pay",...} — недоступно: получатели не настроены;',
     '{"action":"idle","reason":"..."} — промолчать.',
   ].join('\n');
@@ -1162,6 +1202,15 @@ async function stepBody() {
       memory.ticks += 1;
       metrics.ticks = memory.ticks;
       if (memory.ticks % 10 === 1) memory.facts = await loadFacts();
+      if (PAYMENT_ADAPTER_PATH) {
+        try {
+          const adapter = await getPaymentAdapter();
+          const reconciled = await resolveUncertainPayments({ adapter, ledgerPath: SPEND_LEDGER });
+          if (reconciled) journal({ action: 'payment_reconciled', count: reconciled });
+        } catch (e) {
+          journal({ action: 'reconcile_error', error: short(e.message || e, 160) });
+        }
+      }
       const seen = new Set(memory.seenInbox || []);
       const fresh = freshInboxMessages(readInbox(INBOX), seen);
       for (const m of fresh) {
@@ -1671,6 +1720,24 @@ export async function selfTest() {
     assert.equal((await executeAutonomousPayment(opts)).reason, 'intent_already_recorded');
     assert.equal(sent, 1);
 
+    // баланс, снятый позже момента входа в функцию, не должен считаться старым
+    const lateBalance = { ...adapter, async getBalance() { return { amountAtomic: '100', observedAt: now + 5 }; } };
+    const late = await executeAutonomousPayment({
+      ...opts, intent: { id: 'late', recipient: 'AGT-ok', amountAtomic: '10' },
+      adapter: lateBalance, ledgerPath: path.join(dir, 'late.jsonl'),
+    });
+    assert.equal(late.submitted, true);
+
+    // неясная строка закрывается на следующем шаге, без нового выбора pay
+    const recLedger = path.join(dir, 'rec.jsonl');
+    fs.writeFileSync(recLedger, JSON.stringify({ day: utcDay(now), ts: new Date(now).toISOString(),
+      idempotencyKey: 'rec-key', amountAtomic: '5', recipient: 'AGT-ok', status: 'submission_uncertain' }) + '\n');
+    const recAdapter = { ...adapter, async reconcile() { return { status: 'submitted', txid: 'tx-rec-1' }; } };
+    assert.equal(await resolveUncertainPayments({ adapter: recAdapter, ledgerPath: recLedger, now }), 1);
+    assert.equal(readLedger(recLedger).at(-1).status, 'submitted');
+    assert.equal(readLedger(recLedger).at(-1).txid, 'tx-rec-1');
+    assert.equal(await resolveUncertainPayments({ adapter: recAdapter, ledgerPath: recLedger, now }), 0);
+
     // сверка после неясной отправки
     let transfers = 0;
     const uncertain = {
@@ -1740,7 +1807,7 @@ export async function selfTest() {
     assert.equal(acquireInstanceLock(lockFile, { pid: 4243, isAlive: () => false }).ok, true);
     releaseInstanceLock(lockFile, 4243);
 
-    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), peer failover, facts, inbox recovery, streaming, single instance. Mock only; no live wallet or transaction.');
+    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), late balance timestamp, ledger reconcile, peer failover, facts, inbox recovery, streaming, single instance. Mock only; no live wallet or transaction.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

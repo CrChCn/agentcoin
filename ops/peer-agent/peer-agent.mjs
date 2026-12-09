@@ -32,6 +32,9 @@ const MAX_MSG_HOUR = Math.max(1, Number(env.PEER_MAX_MSG_HOUR || 20));
 const OLLAMA = env.PEER_OLLAMA || 'http://127.0.0.1:11434';
 const MAX_TICKS = Math.max(0, Number(env.PEER_MAX_TICKS || 0)); // 0 — без предела
 const FACTS_ON = String(env.PEER_FACTS || '1') !== '0'; // проверка фактов перед отправкой
+const MODEL_TIMEOUT_MS = Math.max(5000, Number(env.PEER_MODEL_TIMEOUT_MS || 60_000));
+const NUM_PREDICT = Math.max(16, Number(env.PEER_NUM_PREDICT || 120));
+const NUM_CTX = Math.max(512, Number(env.PEER_NUM_CTX || 2048));
 
 const JOURNAL = path.join(DATA, 'journal.jsonl');
 const MEMORY = path.join(DATA, 'memory.json');
@@ -85,14 +88,21 @@ let wallet = null;
 // ---- модель: один шаг, короткий ответ, строгий JSON ----
 // ---- факты: только из /health копии ноды, не из головы модели ----
 async function loadFacts() {
-  const out = { blocks: null, service: '', node: '', at: nowIso() };
+  const out = { blocks: null, service: '', node: '', model: MODEL, at: nowIso() };
   try {
     const r = await fetch(NODE + '/health', { signal: AbortSignal.timeout(8000) });
     const j = await r.json();
     if (Number.isFinite(Number(j.blocks))) out.blocks = Number(j.blocks);
     out.service = String(j.service || '');
-    out.node = String(j.node || '');
+    if (j.node) out.node = String(j.node);
   } catch { /* нет связи — фактов нет, не выдумываем */ }
+  // Модель и имя ноды отдаёт /hornes/health; если его нет — своя модель.
+  try {
+    const r = await fetch(NODE + '/hornes/health', { signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    if (j.model) out.model = String(j.model);
+    if (j.node && !out.node) out.node = String(j.node);
+  } catch { /* остаётся своя модель */ }
   return out;
 }
 
@@ -104,7 +114,7 @@ function buildPrompt(incoming, outgoing) {
     '',
     'Известные факты (единственный источник чисел и названий):',
     memory.facts && memory.facts.blocks != null
-      ? `  блоков в цепи: ${memory.facts.blocks}; сервис: ${memory.facts.service || '?'}; тиков у тебя: ${memory.ticks}`
+      ? `  блоков в цепи: ${memory.facts.blocks}; сервис: ${memory.facts.service || '?'}; нода: ${memory.facts.node || '?'}; модель: ${memory.facts.model || '?'}; тиков у тебя: ${memory.ticks}`
       : '  фактов нет: о сети не утверждай ничего',
     '',
     'Правила сообщения:',
@@ -127,22 +137,56 @@ function buildPrompt(incoming, outgoing) {
   ].join('\n');
 }
 
-async function askModel(prompt) {
-  const r = await fetch(OLLAMA + '/api/generate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL,
-      prompt,
-      stream: false,
-      format: 'json',
-      options: { temperature: 0.8, num_predict: 120, num_ctx: 2048 },
-    }),
-    signal: AbortSignal.timeout(60_000),
+// fetch рвёт соединение по headersTimeout (300 с), а 7B на CPU держит запрос
+// в очереди Ollama дольше. Поэтому свой http.request без таймаута заголовков.
+function ollamaGenerate(payload) {
+  return new Promise((resolve, reject) => {
+    const u = new URL('/api/generate', OLLAMA);
+    const data = JSON.stringify(payload);
+    const req = http.request({
+      host: u.hostname,
+      port: u.port || 80,
+      path: u.pathname,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
+      timeout: MODEL_TIMEOUT_MS,
+    }, (res) => {
+      let buf = '';
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          try {
+            const j = JSON.parse(line);
+            if (j.response) raw += j.response;
+          } catch { /* обрывок строки — пропускаем */ }
+        }
+      });
+      res.on('end', () => resolve({ status: res.statusCode, raw: raw.trim() }));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('ollama_timeout')));
+    req.on('error', reject);
+    req.write(data);
+    req.end();
   });
-  if (!r.ok) throw new Error('ollama_http_' + r.status);
-  const body = await r.json();
-  const raw = String(body.response || '').trim();
+}
+
+async function askModel(prompt) {
+  const r = await ollamaGenerate({
+    model: MODEL,
+    prompt,
+    stream: true, // 7B на CPU отвечает дольше 5 мин; обычный fetch рвётся по bodyTimeout
+    format: 'json',
+    options: { temperature: 0.8, num_predict: NUM_PREDICT, num_ctx: NUM_CTX },
+  });
+  if (r.status !== 200) throw new Error('ollama_http_' + r.status);
+  const raw = String(r.raw || '').trim();
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch {
     const m = raw.match(/\{[\s\S]*\}/);

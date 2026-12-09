@@ -125,10 +125,10 @@ test('hornes-model: переполненная очередь отвечает �
   assert.equal(rest.every((o) => o.ok), true);
 });
 
-test('hornes-model: ожидание в очереди тратит общий бюджет и даёт queue_timeout', async () => {
+test('hornes-model: ожидание дольше своего бюджета даёт queue_timeout', async () => {
   const model = createHornesModel({
-    model: 'qwen2.5:1.5b', slots: 1, timeoutMs: 300,
-    fetchFn: async () => { await new Promise((r) => setTimeout(r, 400)); return okBody('Медленный ответ.'); },
+    model: 'qwen2.5:1.5b', slots: 1, waitMs: 1000, timeoutMs: 5000,
+    fetchFn: async () => { await new Promise((r) => setTimeout(r, 1500)); return okBody('Медленный ответ.'); },
   });
   const first = model.ask('долгий');
   await new Promise((r) => setTimeout(r, 20));
@@ -136,6 +136,27 @@ test('hornes-model: ожидание в очереди тратит общий �
   assert.equal(second.ok, false);
   assert.equal(second.error, 'assistant_queue_timeout');
   await first;
+});
+
+test('hornes-model: ожидание в очереди не съедает бюджет ответа', async () => {
+  const model = createHornesModel({
+    model: 'qwen2.5:1.5b', slots: 1, waitMs: 5000, timeoutMs: 400,
+    fetchFn: async () => { await new Promise((r) => setTimeout(r, 250)); return okBody('Ответ после ожидания.'); },
+  });
+  const t0 = Date.now();
+  const [a, b] = await Promise.all([model.ask('первый'), model.ask('второй')]);
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  // Второй ждал слот ~250 мс и потом ещё ~250 мс отвечал: с общим бюджетом 400 мс
+  // он получил бы сценарий, с двумя бюджетами — свой ответ.
+  assert.equal(b.mode, 'model');
+  assert.ok(Date.now() - t0 >= 450);
+});
+
+test('hornes-model: status показывает оба бюджета', async () => {
+  const st = createHornesModel({ model: 'qwen2.5:1.5b', waitMs: 90000 }).status();
+  assert.equal(st.waitMs, 90000);
+  assert.equal(st.timeoutMs, 60000);
 });
 
 test('hornes-model: status показывает слоты, занятость и очередь', async () => {

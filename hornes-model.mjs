@@ -66,17 +66,21 @@ export function createHornesModel({
   logFile = null,
   slots,
   queueMax,
+  waitMs,
 } = {}) {
   const valid = typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(model);
   const configured = valid && typeof fetchFn === 'function';
   const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60000) : 60000;
   // Несколько слотов модели и честная очередь. Раньше был один слот, ожидание 20 с и
   // затем «assistant_busy» со сценарием: при трёх гостях один получал запасной ответ
-  // через 20 с. Теперь гость стоит в FIFO-очереди в рамках того же бюджета времени,
-  // что и ответ (timeoutMs), а не получает тихую подмену. Слотов по умолчанию 2 —
-  // Ollama отвечает на два запроса, третий ждёт освобождения слота.
+  // через 20 с. Слотов по умолчанию 2 — Ollama отвечает на два запроса.
   const SLOTS = intIn(slots ?? process.env.AGT_HORNES_SLOTS, 2, 1, 8);
   const QUEUE_MAX = intIn(queueMax ?? process.env.AGT_HORNES_QUEUE, 8, 1, 100);
+  // Два бюджета, а не один. WAIT — только на ожидание слота (90 с), duration — только
+  // на ответ после получения слота (60 с). С одним общим бюджетом при одном слоте
+  // третий и четвёртый гость тратили все 60 с на ожидание и получали сценарий, хотя
+  // модель была свободна. Теперь ожидание не отнимает время ответа.
+  const WAIT = intIn(waitMs ?? process.env.AGT_HORNES_WAIT_MS, 90000, 1000, 600000);
   let active = 0;
   const waiting = [];
   // Освободился слот — отдаём его первому в очереди; иначе просто счётчик минус.
@@ -88,7 +92,7 @@ export function createHornesModel({
     active += 1;
     next.resolve('slot');
   };
-  // 'slot' — слот получен; 'queue_full' — очередь заполнена; 'timeout' — ждали весь бюджет.
+  // 'slot' — слот получен; 'queue_full' — очередь заполнена; 'timeout' — ждали весь WAIT.
   const acquire = (deadline) => new Promise((resolve) => {
     if (active < SLOTS) { active += 1; resolve('slot'); return; }
     if (waiting.length >= QUEUE_MAX) { resolve('queue_full'); return; }
@@ -112,7 +116,8 @@ export function createHornesModel({
       return {
         mode: 'local_ollama', configured, endpoint, logFile: logFile || null,
         ...(valid ? { model } : {}),
-        slots: SLOTS, active, waiting: waiting.length, queueMax: QUEUE_MAX, timeoutMs: duration,
+        slots: SLOTS, active, waiting: waiting.length, queueMax: QUEUE_MAX,
+        waitMs: WAIT, timeoutMs: duration,
       };
     },
     async ask(prompt, meta = {}) {
@@ -123,10 +128,11 @@ export function createHornesModel({
         model: valid ? model : null, promptChars: typeof prompt === 'string' ? prompt.length : 0,
       };
       let logged = false;
+      let waited = 0;
       const done = (entry) => {
         if (logged) return;
         logged = true;
-        writeLog({ ...base, ...entry, ms: Date.now() - started });
+        writeLog({ ...base, ...entry, ...(waited ? { waitedMs: waited } : {}), ms: Date.now() - started });
       };
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000) {
         done({ ok: false, result: 'error', error: 'invalid_prompt' });
@@ -140,21 +146,21 @@ export function createHornesModel({
         done({ ok: false, result: 'error', error: 'assistant_unavailable' });
         return fail('assistant_unavailable', 'Локальная модель Hornes не настроена: нужны Ollama и AGT_HORNES_MODEL.');
       }
-      // Бюджет один на всё: ожидание в очереди и генерация считаются вместе, поэтому
-      // гость никогда не ждёт больше duration с.
-      const deadline = started + duration;
-      const claim = await acquire(deadline);
+      // Ждём слот не дольше WAIT. Получили — начинается свой бюджет ответа.
+      const claim = await acquire(started + WAIT);
+      waited = Date.now() - started;
       if (claim === 'queue_full') {
         done({ ok: false, result: 'error', error: 'assistant_queue_full' });
         return fail('assistant_queue_full', `Очередь Hornes заполнена (слотов ${SLOTS}, в очереди ${QUEUE_MAX}). Повторите через минуту.`);
       }
       if (claim === 'timeout') {
         done({ ok: false, result: 'error', error: 'assistant_queue_timeout' });
-        return fail('assistant_queue_timeout', `Все ${SLOTS} слота Hornes заняты: вопрос ждал ${Math.round(duration / 1000)} с и не дождался. Повторите запрос.`);
+        return fail('assistant_queue_timeout', `Все ${SLOTS} слота Hornes заняты: вопрос ждал ${Math.round(WAIT / 1000)} с и не дождался. Повторите запрос.`);
       }
       const controller = new AbortController();
       let timer;
-      const budgetLeft = Math.max(1000, deadline - Date.now());
+      // Ответ получает свой полный бюджет: WAIT потрачен только на ожидание.
+      const budgetLeft = duration;
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new Error('assistant_timeout')); }, budgetLeft);
       });

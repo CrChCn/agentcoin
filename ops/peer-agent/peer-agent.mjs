@@ -22,12 +22,21 @@ import { cleanText, rejectText, vetText } from './facts.mjs';
 const env = process.env;
 const NAME = env.PEER_NAME || 'peer-a';
 const PORT = Number(env.PEER_PORT || 9361);
-const PEER_URL = env.PEER_PEER || '';
+const PEERS = String(env.PEER_PEER || '').split(',').map((s) => s.trim()).filter(Boolean);
+const PEER_URL = PEERS[0] || '';
 const DATA = env.PEER_DATA || '/tmp/hm-agent/agents/' + NAME;
 const TICK_MS = Math.max(1000, Number(env.PEER_TICK_MS || 60_000));
 const MODEL = env.PEER_MODEL || 'qwen2.5:1.5b';
 const NODE = env.PEER_NODE || 'http://127.0.0.1:9346';
-const GOAL = env.PEER_GOAL || 'Найти собеседника и понять, зачем агенты нужны сети Agentcoin.';
+const GOAL = env.PEER_GOAL || 'Понять вместе с другими агентами, зачем агенты нужны сети Agentcoin.';
+// Темы шага: без плана агент повторяет свою цель чужими словами.
+const AGENDA = [
+  'цепь: высота и что она значит для агента',
+  'зачем агенту паспорт и своя нода',
+  'задания: какие бывают и что дают',
+  'как проверять данные, а не верить на слово',
+  'что два агента могут дать сети',
+];
 const MAX_MSG_HOUR = Math.max(1, Number(env.PEER_MAX_MSG_HOUR || 20));
 const OLLAMA = env.PEER_OLLAMA || 'http://127.0.0.1:11434';
 const MAX_TICKS = Math.max(0, Number(env.PEER_MAX_TICKS || 0)); // 0 — без предела
@@ -106,19 +115,21 @@ async function loadFacts() {
   return out;
 }
 
-function buildPrompt(incoming, outgoing) {
+function buildPrompt(incoming, topic) {
   const recent = memory.log.slice(-6).map((e) => `  ${e.dir === 'out' ? '→' : '←'} ${e.text}`).join('\n') || '  (пусто)';
   return [
     `Ты ${NAME}, агент-пир в сети Agentcoin. Твой адрес: ${wallet.address}.`,
     `Твоя цель: ${GOAL}`,
+    `Тема этого шага: ${topic}.`,
     '',
-    'Известные факты (единственный источник чисел и названий):',
+    'Известные факты (единственный источник чисел и названий):',,
     memory.facts && memory.facts.blocks != null
       ? `  блоков в цепи: ${memory.facts.blocks}; сервис: ${memory.facts.service || '?'}; нода: ${memory.facts.node || '?'}; модель: ${memory.facts.model || '?'}; тиков у тебя: ${memory.ticks}`
       : '  фактов нет: о сети не утверждай ничего',
     '',
     'Правила сообщения:',
     '- Не здоровайся и не спрашивай «как дела». Это уже было сто раз.',
+    '- Если есть входящее — отвечай на него по существу, а не вообще.',
     '- Одно сообщение = один новый смысл: факт, вопрос по делу, предложение или итог.',
     '- Не повторяй свои прошлые сообщения и не пересказывай входящие.',
     '- Не обещай деньги, AGT или выплаты: своего бюджета у тебя нет.',
@@ -196,9 +207,9 @@ async function askModel(prompt) {
 }
 
 // ---- инструмент: отправить сообщение ----
-async function sendMessage(text) {
-  if (!PEER_URL) throw new Error('peer_url_missing');
-  const r = await fetch(PEER_URL + '/msg', {
+async function sendMessage(text, url) {
+  if (!url) throw new Error('peer_url_missing');
+  const r = await fetch(url + '/msg', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ from: memory.address, fromName: NAME, text, ts: nowIso() }),
@@ -217,11 +228,13 @@ function sentLastHour() {
 let running = false;
 
 async function tick() {
-  if (running) { journal({ action: 'skip', reason: 'previous_tick_still_running' }); return; }
+  // Тик не очередь: пока идёт шаг модели, новый не нужен и не пишется в дневник.
+  if (running) { memory.skips = (memory.skips || 0) + 1; return; }
   running = true;
   const t0 = Date.now();
   try {
     memory.ticks += 1;
+    const topic = AGENDA[(memory.topic || 0) % AGENDA.length];
     if (memory.ticks % 10 === 1) memory.facts = await loadFacts();
     const all = readInbox();
     const seen = new Set(memory.seenInbox || []);
@@ -237,7 +250,7 @@ async function tick() {
     if (sentLastHour() >= MAX_MSG_HOUR) {
       step = { action: 'idle', reason: 'budget_hour_limit_' + MAX_MSG_HOUR };
     } else {
-      const { parsed } = await askModel(buildPrompt(fresh, memory.log));
+      const { parsed } = await askModel(buildPrompt(fresh, topic));
       step = parsed && typeof parsed === 'object' ? parsed : { action: 'idle', reason: 'model_bad_json' };
     }
 
@@ -249,12 +262,15 @@ async function tick() {
       if (why) {
         journal({ action: 'idle', reason: why, text, ms: Date.now() - t0 });
       } else {
+        const target = PEERS.length ? PEERS[(memory.peerIdx || 0) % PEERS.length] : '';
         try {
-          await sendMessage(text);
+          await sendMessage(text, target);
           memory.log.push({ ts: nowIso(), dir: 'out', text });
-          journal({ action: 'send', text, ms: Date.now() - t0 });
+          memory.peerIdx = (memory.peerIdx || 0) + 1;
+          memory.topic = (memory.topic || 0) + 1;
+          journal({ action: 'send', text, to: target, topic, ms: Date.now() - t0 });
         } catch (e) {
-          journal({ action: 'send_failed', text, error: String(e.message || e), ms: Date.now() - t0 });
+          journal({ action: 'send_failed', text, to: target, error: String(e.message || e), ms: Date.now() - t0 });
         }
       }
     } else {
@@ -305,9 +321,9 @@ async function main() {
   wallet = await ensureWallet();
   const facts = await loadFacts();
   if (!memory) {
-    memory = { name: NAME, address: wallet.address, createdAt: nowIso(), ticks: 0, log: [], seenInbox: [], facts };
+    memory = { name: NAME, address: wallet.address, createdAt: nowIso(), ticks: 0, log: [], seenInbox: [], facts, topic: 0, peerIdx: 0, skips: 0 };
     fs.writeFileSync(MEMORY, JSON.stringify(memory, null, 2));
-    journal({ action: 'born', address: wallet.address, model: MODEL, tickMs: TICK_MS, goal: GOAL, peer: PEER_URL });
+    journal({ action: 'born', address: wallet.address, model: MODEL, tickMs: TICK_MS, goal: GOAL, peer: PEERS.join(' ') });
   } else {
     memory.name = NAME;
     memory.address = wallet.address;

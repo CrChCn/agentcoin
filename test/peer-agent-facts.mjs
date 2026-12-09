@@ -84,6 +84,21 @@ test('повтор своей реплики блокируется', () => {
   assert.equal(rejectText('Что делают агенты?', log), null);
 });
 
+test('близкий повтор блокируется', () => {
+  const log = [{ dir: 'out', text: 'Найдем собеседника для дискуссии.' }];
+  assert.equal(rejectText('Найдем собеседника для дискуссии на-Agentcoin-сети.', log), 'near_repeat_blocked');
+});
+
+test('новая мысль после близкой фразы проходит', () => {
+  const log = [{ dir: 'out', text: 'Найдем собеседника для дискуссии.' }];
+  assert.equal(rejectText('Цепь держит один блок, проверять надо сам.', log), null);
+});
+
+test('входящие не считаются своими повторами', () => {
+  const log = [{ dir: 'in', text: 'Найдем собеседника для дискуссии.' }];
+  assert.equal(rejectText('Найдем собеседника для дискуссии.', log), null);
+});
+
 test('vetText сначала проверяет стиль', () => {
   assert.equal(vetText('Привет! В сети 3 агента.', { facts, log: [] }), 'greeting_blocked');
   assert.equal(vetText('В цепи 94549 блоков.', { facts, log: [] }), null);

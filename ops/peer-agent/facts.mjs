@@ -107,6 +107,24 @@ export function checkFacts(text, facts = {}) {
   return null;
 }
 
+// Короткие слова не несут смысла: «для», «как», «это» есть почти везде.
+const STOP = new Set(['это', 'этот', 'эта', 'эти', 'чтобы', 'потому', 'также', 'только', 'можно', 'нужно', 'есть', 'быть', 'были', 'будет', 'более', 'менее', 'очень', 'просто', 'сейчас', 'здесь', 'меня', 'тебя', 'себя', 'свой', 'своя', 'свои', 'наш', 'ваш', 'который', 'которая', 'которые', 'через', 'между', 'после', 'перед', 'тоже', 'если', 'когда', 'пока', 'даже', 'ведь', 'всё', 'все', 'ещё', 'еще']);
+
+function words(s) {
+  const found = String(s || '').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
+  return found.filter((w) => !STOP.has(w));
+}
+
+/* Доля общих слов. Реплика «на-Agentcoin-сети» — это тот же текст. */
+export function similarText(a, b, threshold = 0.6) {
+  const A = new Set(words(a));
+  const B = new Set(words(b));
+  if (A.size < 3 || B.size < 3) return false;
+  let common = 0;
+  for (const w of A) if (B.has(w)) common += 1;
+  return common / (A.size + B.size - common) >= threshold;
+}
+
 /* Фильтры стиля и повторов. log — прошлые записи с полями dir и text. */
 export function rejectText(text, log = []) {
   const t = String(text || '');
@@ -114,7 +132,10 @@ export function rejectText(text, log = []) {
   if (MONEY_RE.test(t)) return 'money_promise_blocked';
   // «...», «…», пустота: модели иногда отдают служебный мусор.
   if (!/[\p{L}\p{N}]/u.test(t) || t.replace(/\s|[.…,!?;:-]/g, '').length < 8) return 'too_short_blocked';
-  if (log.some((e) => e && e.dir === 'out' && e.text === t)) return 'repeat_blocked';
+  const mine = log.filter((e) => e && e.dir === 'out');
+  if (mine.some((e) => e.text === t)) return 'repeat_blocked';
+  // Близкий повтор — та же мысль другими словами. Смотрим три прошлые реплики.
+  if (mine.slice(-3).some((e) => similarText(e.text, t))) return 'near_repeat_blocked';
   return null;
 }
 

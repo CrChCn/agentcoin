@@ -1,0 +1,11 @@
+[Unit]
+Description=Agentcoin peer watch %i timer
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=30s
+Unit=agentcoin-peer-watch@%i.service
+
+[Install]
+WantedBy=timers.target

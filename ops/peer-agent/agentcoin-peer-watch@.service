@@ -1,0 +1,11 @@
+[Unit]
+Description=Agentcoin peer watch %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/agentcoin/peer-watch-%i.env
+ExecStart=@NODE_BIN@ /opt/agentcoin-peer/peer-watch.mjs
+NoNewPrivileges=yes
+PrivateTmp=yes

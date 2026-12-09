@@ -182,6 +182,8 @@ function amountBigInt(value, name) {
 export function evaluateSpend({
   amount, balance, reserve, perTransactionLimit, dailyLimit, spentToday,
   recipient, allowedRecipients, balanceAt, now = Date.now(), maxBalanceAgeMs = 60_000,
+  paymentsLastHour = 0, maxPaymentsPerHour = null, lastPaymentTs = null, minIntervalMs = null,
+  spentToRecipientToday = '0', perRecipientDailyLimit = null,
 }) {
   let n;
   try {
@@ -193,6 +195,10 @@ export function evaluateSpend({
       dailyLimit: amountBigInt(dailyLimit, 'daily_limit'),
       spentToday: amountBigInt(spentToday, 'spent_today'),
     };
+    if (perRecipientDailyLimit != null && perRecipientDailyLimit !== '' && perRecipientDailyLimit !== 0) {
+      n.perRecipientDailyLimit = amountBigInt(perRecipientDailyLimit, 'per_recipient_daily_limit');
+      n.spentToRecipientToday = amountBigInt(spentToRecipientToday, 'spent_to_recipient_today');
+    }
   } catch (e) {
     return { allowed: false, reason: e.message };
   }
@@ -207,6 +213,18 @@ export function evaluateSpend({
   }
   if (n.amount > n.perTransactionLimit) return { allowed: false, reason: 'per_transaction_limit_exceeded' };
   if (n.spentToday + n.amount > n.dailyLimit) return { allowed: false, reason: 'daily_limit_exceeded' };
+  // Повторы: не чаще одного платежа в minIntervalMs и не больше maxPaymentsPerHour за час.
+  if (maxPaymentsPerHour != null && paymentsLastHour >= Number(maxPaymentsPerHour)) {
+    return { allowed: false, reason: 'hourly_payment_limit_exceeded' };
+  }
+  if (minIntervalMs != null && Number(minIntervalMs) > 0 && Number(lastPaymentTs)) {
+    const retryAfterMs = Number(minIntervalMs) - (now - Number(lastPaymentTs));
+    if (retryAfterMs > 0) return { allowed: false, reason: 'payment_too_soon', retryAfterMs };
+  }
+  // Потолок на одного пира в сутки: даже в цикле один адрес не заберёт весь бюджет.
+  if (n.perRecipientDailyLimit != null && n.spentToRecipientToday + n.amount > n.perRecipientDailyLimit) {
+    return { allowed: false, reason: 'recipient_daily_limit_exceeded' };
+  }
   if (n.balance < n.amount) return { allowed: false, reason: 'insufficient_balance' };
   if (n.balance - n.amount < n.reserve) return { allowed: false, reason: 'minimum_reserve_would_be_breached' };
   return {
@@ -224,13 +242,17 @@ export function evaluateSpend({
 const LOCK_STALE_MS = 60_000;
 const LOCK_WAIT_MS = 5_000;
 
-export function readLedger(file) {
+export function readJsonl(file) {
   try {
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
   } catch (e) {
     if (e.code === 'ENOENT') return [];
-    throw new Error('spend_ledger_unreadable');
+    throw new Error('jsonl_unreadable');
   }
+}
+
+export function readLedger(file) {
+  return readJsonl(file);
 }
 
 export function appendLedger(file, row) {
@@ -365,7 +387,6 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
   const rows = readLedger(ledgerPath);
   const latestByKey = new Map();
   for (const row of rows) if (row.day === day) latestByKey.set(row.idempotencyKey, row);
-
   const settled = ['submission_not_found'];
   let same = latestByKey.get(key);
 
@@ -407,6 +428,19 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
     .filter((row) => ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status))
     .reduce((sum, row) => sum + BigInt(row.amountAtomic), 0n).toString();
 
+  // Частота и потолок на пира считаются по лиджеру: без этого два агента
+  // в цикле за час могли истратить весь дневной бюджет.
+  const activeRows = [...latestByKey.values()].filter((row) =>
+    ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status));
+  const hourAgo = now - 3_600_000;
+  const recentRows = activeRows.filter((row) => {
+    const stamp = Date.parse(row.ts);
+    return Number.isFinite(stamp) && stamp >= hourAgo;
+  });
+  const lastPaymentTs = recentRows.reduce((max, row) => Math.max(max, Date.parse(row.ts)), 0) || null;
+  const spentToRecipientToday = activeRows.filter((row) => row.recipient === intent.recipient)
+    .reduce((sum, row) => sum + BigInt(row.amountAtomic), 0n).toString();
+
   // Баланс снят уже после входа в функцию: сравнивать его время с now,
   // взятым до запроса, нельзя — свежий баланс выглядел старым
   // (balance_missing_or_stale) и живой платёж не проходил.
@@ -426,8 +460,16 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
     balanceAt: balance.observedAt,
     now: policyNow,
     maxBalanceAgeMs: policy.maxBalanceAgeMs ?? 60_000,
+    paymentsLastHour: recentRows.length,
+    maxPaymentsPerHour: policy.maxPaymentsPerHour ?? null,
+    lastPaymentTs,
+    minIntervalMs: policy.minIntervalMs ?? null,
+    spentToRecipientToday,
+    perRecipientDailyLimit: policy.perRecipientDailyLimitAtomic || null,
   });
-  if (!check.allowed) return { submitted: false, reason: check.reason };
+  if (!check.allowed) {
+    return { submitted: false, reason: check.reason, ...(check.retryAfterMs ? { retryAfterMs: check.retryAfterMs } : {}) };
+  }
 
   const pending = {
     day, ts: new Date(now).toISOString(), idempotencyKey: key,
@@ -441,14 +483,14 @@ async function payLocked({ intent, policy, adapter, ledgerPath, now }) {
       recipient: intent.recipient, amountAtomic: intent.amountAtomic, idempotencyKey: key,
     });
   } catch {
-    appendLedger(ledgerPath, { ...pending, ts: new Date().toISOString(), status: 'submission_error' });
+    appendLedger(ledgerPath, { ...pending, ts: new Date(now).toISOString(), status: 'submission_error' });
     return { submitted: false, reason: 'submission_error_recorded' };
   }
   if (!result || typeof result.txid !== 'string' || !result.txid) {
-    appendLedger(ledgerPath, { ...pending, ts: new Date().toISOString(), status: 'submission_uncertain' });
+    appendLedger(ledgerPath, { ...pending, ts: new Date(now).toISOString(), status: 'submission_uncertain' });
     return { submitted: false, reason: 'submission_uncertain_reconcile_before_retry' };
   }
-  appendLedger(ledgerPath, { ...pending, ts: new Date().toISOString(), status: 'submitted', txid: result.txid });
+  appendLedger(ledgerPath, { ...pending, ts: new Date(now).toISOString(), status: 'submitted', txid: result.txid });
   return { submitted: true, txid: result.txid, remainingBalance: check.remainingBalance };
 }
 
@@ -480,6 +522,70 @@ export async function resolveUncertainPayments({ adapter, ledgerPath, now = Date
     }
   }
   return resolved;
+}
+
+/* ------------------------------------------------------------------ */
+/* Заработок: пир продаёт проверку данных за AGT                     */
+/* ------------------------------------------------------------------ */
+
+// memo связывает работу и оплату: peerwork:<id работы>.
+export function jobMemo(jobId) {
+  const safe = String(jobId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (safe.length < 8) throw new Error('job_id_invalid');
+  return 'peerwork:' + safe;
+}
+
+export async function findIncomingPayment({
+  nodeUrl = NODE, address, memo, blocks = 200, fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!address || !memo) return null;
+  const r = await fetchImpl(nodeUrl + '/blocks?n=' + blocks, { signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) return null;
+  const body = await r.json();
+  for (const block of body?.blocks || []) {
+    for (const tx of block.txs || []) {
+      if (tx && tx.to === address && tx.memo === memo) {
+        return { txid: String(tx.txid || ''), amountAgt: String(tx.amount ?? ''), height: block.height };
+      }
+    }
+  }
+  return null;
+}
+
+// Оплаченные работы закрываются в лиджере без участия модели.
+export async function scanPaidJobs({
+  jobsFile = JOBS, nodeUrl = NODE, address, fetchImpl = globalThis.fetch, now = Date.now,
+} = {}) {
+  if (!jobsFile || !address) return 0;
+  const latest = new Map();
+  for (const row of readJsonl(jobsFile)) latest.set(row.jobId, row);
+  let paid = 0;
+  for (const job of latest.values()) {
+    if (job.status !== 'quoted') continue;
+    let memo;
+    try { memo = jobMemo(job.jobId); } catch { continue; }
+    let found = null;
+    try { found = await findIncomingPayment({ nodeUrl, address, memo, fetchImpl }); } catch { continue; }
+    if (!found) continue;
+    appendLedger(jobsFile, {
+      ...job, ts: new Date(now()).toISOString(), status: 'paid',
+      txid: found.txid, amountAgt: found.amountAgt, height: found.height,
+    });
+    paid += 1;
+  }
+  return paid;
+}
+
+export function jobSummary(jobsFile = JOBS) {
+  const latest = new Map();
+  try { for (const row of readJsonl(jobsFile)) latest.set(row.jobId, row); } catch { return { quoted: 0, paid: 0, earnedAgt: 0 }; }
+  const rows = [...latest.values()];
+  return {
+    quoted: rows.filter((row) => row.status === 'quoted').length,
+    paid: rows.filter((row) => row.status === 'paid').length,
+    earnedAgt: rows.filter((row) => row.status === 'paid')
+      .reduce((sum, row) => sum + (Number(row.amountAgt) || 0), 0),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -681,7 +787,12 @@ const PAYMENT_POLICY = {
   dailyLimitAtomic: env.PEER_DAILY_LIMIT_ATOMIC || '',
   allowedRecipients: String(env.PEER_ALLOWED_RECIPIENTS || '').split(',').map((x) => x.trim()).filter(Boolean),
   maxBalanceAgeMs: boundedNumber(env.PEER_MAX_BALANCE_AGE_MS, 60_000, 1000, 86_400_000),
+  // Не чаще одного платежа в 10 минут и не больше 6 в час.
+  minIntervalMs: boundedNumber(env.PEER_MIN_PAY_INTERVAL_MS, 600_000, 0, 86_400_000),
+  maxPaymentsPerHour: boundedNumber(env.PEER_MAX_PAYMENTS_HOUR, 6, 1, 1000),
+  perRecipientDailyLimitAtomic: env.PEER_PEER_DAILY_LIMIT_ATOMIC || '',
 };
+const JOB_PRICE_ATOMIC = env.PEER_JOB_PRICE_ATOMIC || '1000000';
 const JOURNAL_MAX_BYTES = boundedNumber(env.PEER_JOURNAL_MAX_BYTES, 4 * 1024 * 1024, 64 * 1024, 512 * 1024 * 1024);
 
 const JOURNAL = path.join(DATA, 'journal.jsonl');
@@ -690,6 +801,7 @@ const WALLET = path.join(DATA, 'wallet.enc.json');
 const LEGACY_WALLET = path.join(DATA, 'wallet.json');
 const INBOX = path.join(DATA, 'inbox.jsonl');
 const SPEND_LEDGER = path.join(DATA, 'spend-ledger.jsonl');
+const JOBS = path.join(DATA, 'jobs.jsonl');
 const INSTANCE_LOCK = path.join(DATA, 'agent.lock');
 const RECEIVED_IDS = path.join(DATA, 'received-message-ids.jsonl');
 
@@ -698,7 +810,7 @@ export function secureDataDirectory(dir = DATA) {
   const st = fs.lstatSync(dir);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('peer_data_dir_must_be_real_directory');
   fs.chmodSync(dir, 0o700);
-  for (const file of [MEMORY, WALLET, SPEND_LEDGER, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
+  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
     JOURNAL, JOURNAL + '.1', INBOX, INSTANCE_LOCK, INSTANCE_LOCK + '.reaper', RECEIVED_IDS]) {
     if (!file.startsWith(dir + path.sep) || !fs.existsSync(file)) continue;
     const entry = fs.lstatSync(file);
@@ -749,7 +861,7 @@ export function short(s, n) {
 
 export const metrics = {
   ticks: 0, steps: 0, sends: 0, sendFailed: 0, receives: 0, idle: 0,
-  modelErrors: 0, paymentsSubmitted: 0, paymentsBlocked: 0,
+  modelErrors: 0, paymentsSubmitted: 0, paymentsBlocked: 0, jobsQuoted: 0, jobsPaid: 0,
   blocked: Object.create(null),
 };
 
@@ -775,6 +887,8 @@ export function renderMetrics(extra = {}) {
   put('agentcoin_peer_model_errors_total', metrics.modelErrors);
   put('agentcoin_peer_payments_submitted_total', metrics.paymentsSubmitted);
   put('agentcoin_peer_payments_blocked_total', metrics.paymentsBlocked);
+  put('agentcoin_peer_jobs_quoted_total', metrics.jobsQuoted);
+  put('agentcoin_peer_jobs_paid_total', metrics.jobsPaid);
   for (const [reason, count] of Object.entries(metrics.blocked)) {
     lines.push(`agentcoin_peer_blocked_total{reason="${escapePrometheusLabel(reason)}"} ${count}`);
   }
@@ -1096,6 +1210,9 @@ export function buildPrompt(incoming, { topic = '', goal = GOAL, name = NAME, ad
     recipients.length
       ? '- Если тема шага про оплату — не описывай её словами, а сделай: выбери action pay с получателем из списка и суммой 1000000.'
       : '- Оплата в этом шаге недоступна: только send или idle.',
+    recipients.length
+      ? '- Ты можешь и зарабатывать: пир присылает работу POST /work, платит с memo peerwork:<id работы>.'
+      : '- Работу у тебя не заказывают: только send или idle.',
     '- По умолчанию отправляй сообщение: тема шага ещё не раскрыта.',
     '- Молчи только если входящих нет и твоя тема уже раскрыта в диалоге.',
     '',
@@ -1207,6 +1324,11 @@ async function stepBody() {
           const adapter = await getPaymentAdapter();
           const reconciled = await resolveUncertainPayments({ adapter, ledgerPath: SPEND_LEDGER });
           if (reconciled) journal({ action: 'payment_reconciled', count: reconciled });
+          const paidJobs = await scanPaidJobs({ address: memory.address });
+          if (paidJobs) {
+            metrics.jobsPaid += paidJobs;
+            journal({ action: 'job_paid', count: paidJobs, earnedAgt: jobSummary().earnedAgt });
+          }
         } catch (e) {
           journal({ action: 'reconcile_error', error: short(e.message || e, 160) });
         }
@@ -1348,6 +1470,7 @@ export function createServer({
   name = NAME, secret = MSG_SECRET, allowUnsigned = ALLOW_UNSIGNED_MSG,
   adminToken = ADMIN_TOKEN, listenHost = LISTEN, tlsCertFile = TLS_CERT_FILE, tlsKeyFile = TLS_KEY_FILE,
   inbox = INBOX, receivedIdsFile = RECEIVED_IDS,
+  jobsFile = JOBS, priceAtomic = JOB_PRICE_ATOMIC,
   getMemory = () => memory, getFacts = () => memory?.facts || {},
   now = Date.now,
 } = {}) {
@@ -1360,6 +1483,7 @@ export function createServer({
       if (!adminAuthorized(req, res, adminToken)) return;
       const mem = getMemory() || {};
       const facts = getFacts() || {};
+      const jobs = jobSummary(jobsFile);
       const pending = (() => {
         try {
           const current = new Map();
@@ -1374,6 +1498,8 @@ export function createServer({
         chainValid: facts.chainValid ?? null, tipAgeSec: facts.tipAgeSec ?? null,
         blocks: facts.blocks ?? null, lastAction: params.lastAction || '',
         pendingPayments: pending, stopping, uptimeSec: Math.round(process.uptime()),
+        jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt,
+        minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,
       }));
     }
     if (req.method === 'GET' && url.pathname === '/metrics') {
@@ -1384,6 +1510,62 @@ export function createServer({
         ticks: getMemory()?.ticks, steps: metrics.steps,
         chainValid: facts.chainValid, tipAgeSec: facts.tipAgeSec, up: stopping ? 0 : 1,
       }));
+    }
+    if (req.method === 'POST' && url.pathname === '/work') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 20_000) req.destroy();
+      });
+      req.on('end', () => {
+        if (secret) {
+          const check = verifyMessage(secret, req.headers['x-peer-ts'], body, req.headers['x-peer-signature'], { now: now() });
+          if (!check.ok) {
+            countBlocked('work_' + check.reason);
+            res.writeHead(401, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ ok: false, error: check.reason }));
+          }
+        } else if (!allowUnsigned || remoteListen) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"hmac_secret_required"}');
+        }
+        let job;
+        try { job = JSON.parse(body); } catch {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"bad_json"}');
+        }
+        if (!job || typeof job.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(job.id)) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"job_id_required"}');
+        }
+        if (typeof job.task !== 'string' || !job.task.trim() || job.task.length > 200) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"task_required"}');
+        }
+        let memo;
+        try { memo = jobMemo(job.id); } catch {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"job_id_required"}');
+        }
+        let known;
+        try { known = readJsonl(jobsFile).filter((row) => row.jobId === job.id).at(-1); } catch { known = null; }
+        if (known) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: true, duplicate: true, jobId: job.id,
+            priceAtomic: known.priceAtomic, memo, status: known.status }));
+        }
+        const facts = getFacts() || {};
+        // Работа простая и проверяемая: свежие данные своей ноды.
+        const result = { blocks: facts.blocks ?? null, chainValid: facts.chainValid ?? null,
+          tipAgeSec: facts.tipAgeSec ?? null, checkedAt: nowIso() };
+        appendLedger(jobsFile, { jobId: job.id, ts: nowIso(), from: String(job.from || '').slice(0, 128),
+          task: job.task.slice(0, 200), priceAtomic: String(priceAtomic), status: 'quoted', memo });
+        metrics.jobsQuoted += 1;
+        countBlocked('job_quoted');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, jobId: job.id, priceAtomic: String(priceAtomic), memo, result }));
+      });
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/msg') {
       let body = '';
@@ -1594,6 +1776,19 @@ export async function selfTest() {
   assert.equal(evaluateSpend({ ...spend, amount: '15', reserve: '90' }).reason, 'minimum_reserve_would_be_breached');
   assert.equal(evaluateSpend({ ...spend, amount: '0' }).reason, 'amount_must_be_positive');
 
+  // повторы: интервал 10 минут, потолок в час, потолок на одного пира в сутки
+  const repeat = { ...spend, minIntervalMs: 600_000, lastPaymentTs: now - 60_000,
+    maxPaymentsPerHour: 6, paymentsLastHour: 1 };
+  const soon = evaluateSpend(repeat);
+  assert.equal(soon.reason, 'payment_too_soon');
+  assert.equal(soon.retryAfterMs, 540_000);
+  assert.equal(evaluateSpend({ ...repeat, lastPaymentTs: now - 700_000 }).allowed, true);
+  assert.equal(evaluateSpend({ ...repeat, lastPaymentTs: null, paymentsLastHour: 6 }).reason, 'hourly_payment_limit_exceeded');
+  assert.equal(evaluateSpend({ ...spend, lastPaymentTs: null, spentToRecipientToday: '95',
+    perRecipientDailyLimit: '100' }).reason, 'recipient_daily_limit_exceeded');
+  assert.equal(evaluateSpend({ ...spend, lastPaymentTs: null, spentToRecipientToday: '85',
+    perRecipientDailyLimit: '100' }).allowed, true);
+
   const log = [{ dir: 'out', text: 'узел публикует текущие результаты проверки состояния локальной сети Agentcoin' }];
   assert.equal(rejectText('Коротко', []), 'too_short_blocked');
   assert.equal(rejectText('Привет, как дела?', []), 'greeting_blocked');
@@ -1645,9 +1840,11 @@ export async function selfTest() {
     const testSecret = 'self-test-secret-0123456789abcdef';
     const testAdmin = 'self-test-admin-token-0123456789';
     const testInbox = path.join(dir, 'http-inbox.jsonl');
+    const testJobs = path.join(dir, 'http-jobs.jsonl');
     const httpServer = createServer({ name: 'self-test', secret: testSecret, allowUnsigned: false,
       adminToken: testAdmin, listenHost: '127.0.0.1', tlsCertFile: '', tlsKeyFile: '',
-      inbox: testInbox, receivedIdsFile: idsPath, getMemory: () => ({ ticks: 1, address: 'AGT-test' }),
+      inbox: testInbox, receivedIdsFile: idsPath, jobsFile: testJobs,
+      getMemory: () => ({ ticks: 1, address: 'AGT-test' }),
       getFacts: () => facts });
     await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(0, '127.0.0.1', resolve); });
     try {
@@ -1664,6 +1861,24 @@ export async function selfTest() {
       assert.equal(fs.readFileSync(testInbox, 'utf8').trim().split('\n').length, 1);
       const badHeaders = { ...headers, 'x-peer-signature': '0'.repeat(64) };
       assert.equal((await fetch(base + '/msg', { method: 'POST', headers: badHeaders, body: msgBody })).status, 401);
+
+      // платная работа: цена, memo, повтор и отказ без подписи
+      const workBody = JSON.stringify({ id: 'work-job-0000001', task: 'проверить данные',
+        from: 'AGT-test', ts: nowIso() });
+      const workTs = String(Date.now());
+      const workHeaders = { 'content-type': 'application/json', 'x-peer-ts': workTs,
+        'x-peer-signature': signMessage(testSecret, workTs, workBody) };
+      const workReply = await fetch(base + '/work', { method: 'POST', headers: workHeaders, body: workBody });
+      assert.equal(workReply.status, 200);
+      const workJson = await workReply.json();
+      assert.equal(workJson.priceAtomic, '1000000');
+      assert.equal(workJson.memo, 'peerwork:work-job-0000001');
+      assert.equal(workJson.result.blocks, facts.blocks);
+      const workDup = await (await fetch(base + '/work', { method: 'POST', headers: workHeaders, body: workBody })).json();
+      assert.equal(workDup.duplicate, true);
+      assert.equal(readJsonl(testJobs).length, 1);
+      assert.equal((await fetch(base + '/work', { method: 'POST', headers: { ...workHeaders,
+        'x-peer-signature': '0'.repeat(64) }, body: workBody })).status, 401);
     } finally {
       httpServer.closeAllConnections?.();
       await new Promise((resolve) => httpServer.close(resolve));
@@ -1720,6 +1935,31 @@ export async function selfTest() {
     assert.equal((await executeAutonomousPayment(opts)).reason, 'intent_already_recorded');
     assert.equal(sent, 1);
 
+    // повторы на мок-адаптере: интервал, потолок на пира в сутки
+    const fixedNow = Date.parse(utcDay(now) + 'T12:00:00.000Z');
+    const limitPolicy = { ...policy, minIntervalMs: 600_000, maxPaymentsPerHour: 6,
+      perRecipientDailyLimitAtomic: '25' };
+    const limitLedger = path.join(dir, 'limit.jsonl');
+    let limitSent = 0;
+    let limitAt = fixedNow;
+    const limitAdapter = { ...adapter,
+      async getBalance() { return { amountAtomic: '100', observedAt: limitAt }; },
+      async transfer() { limitSent += 1; return { txid: 'tx-limit-' + limitSent }; } };
+    const limitPay = (id, amount, at) => {
+      limitAt = at;
+      return executeAutonomousPayment({
+        intent: { id, recipient: 'AGT-ok', amountAtomic: amount }, policy: limitPolicy,
+        adapter: limitAdapter, ledgerPath: limitLedger, now: at,
+      });
+    };
+    assert.equal((await limitPay('l1', '10', fixedNow)).submitted, true);
+    const tooSoon = await limitPay('l2', '10', fixedNow + 60_000);
+    assert.equal(tooSoon.reason, 'payment_too_soon');
+    assert.ok(tooSoon.retryAfterMs > 0);
+    assert.equal((await limitPay('l3', '10', fixedNow + 660_000)).submitted, true);
+    assert.equal((await limitPay('l4', '10', fixedNow + 1_320_000)).reason, 'recipient_daily_limit_exceeded');
+    assert.equal(limitSent, 2);
+
     // баланс, снятый позже момента входа в функцию, не должен считаться старым
     const lateBalance = { ...adapter, async getBalance() { return { amountAtomic: '100', observedAt: now + 5 }; } };
     const late = await executeAutonomousPayment({
@@ -1737,6 +1977,21 @@ export async function selfTest() {
     assert.equal(readLedger(recLedger).at(-1).status, 'submitted');
     assert.equal(readLedger(recLedger).at(-1).txid, 'tx-rec-1');
     assert.equal(await resolveUncertainPayments({ adapter: recAdapter, ledgerPath: recLedger, now }), 0);
+
+    // заработок: работа закрывается по входящему memo peerwork:<id>
+    assert.equal(jobMemo('job-00000001'), 'peerwork:job-00000001');
+    assert.throws(() => jobMemo('x'), /job_id_invalid/);
+    const jobsFile = path.join(dir, 'jobs.jsonl');
+    appendLedger(jobsFile, { jobId: 'job-00000001', ts: new Date(now).toISOString(), from: 'AGT-peer',
+      task: 'проверить данные', priceAtomic: '1000000', status: 'quoted', memo: 'peerwork:job-00000001' });
+    const chainFetch = async () => ({ ok: true, async json() { return { blocks: [{ height: 7, txs: [
+      { txid: 'tx-in-1', to: 'AGT-self', from: 'AGT-peer', amount: 0.01, memo: 'peerwork:job-00000001' },
+    ] }] }; } });
+    assert.equal(await scanPaidJobs({ jobsFile, address: 'AGT-self', fetchImpl: chainFetch, now: () => now }), 1);
+    assert.equal(readJsonl(jobsFile).at(-1).status, 'paid');
+    assert.equal(readJsonl(jobsFile).at(-1).txid, 'tx-in-1');
+    assert.deepEqual(jobSummary(jobsFile), { quoted: 0, paid: 1, earnedAgt: 0.01 });
+    assert.equal(await scanPaidJobs({ jobsFile, address: 'AGT-self', fetchImpl: chainFetch, now: () => now }), 0);
 
     // сверка после неясной отправки
     let transfers = 0;
@@ -1807,7 +2062,7 @@ export async function selfTest() {
     assert.equal(acquireInstanceLock(lockFile, { pid: 4243, isAlive: () => false }).ok, true);
     releaseInstanceLock(lockFile, 4243);
 
-    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), late balance timestamp, ledger reconcile, peer failover, facts, inbox recovery, streaming, single instance. Mock only; no live wallet or transaction.');
+    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), late balance timestamp, payment rate limits (10 min, hourly, per-peer daily), paid jobs (/work + peerwork memo), ledger reconcile, peer failover, facts, inbox recovery, streaming, single instance. Mock only; no live wallet or transaction.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

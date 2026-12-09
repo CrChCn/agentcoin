@@ -814,7 +814,11 @@ if (process.env.AGT_SITE_SYNC !== '0') {
   setInterval(() => siteSyncTick().catch(e => console.log('[site-sync]', e.code || 'refresh_failed')), 10 * 60_000).unref();
 }
 
-const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 10_000, keepAliveTimeout: 5_000 }, async (req, res) => {
+// keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
+// сервер закрывал сокет, пока клиент ещё считал его живым, и следующий POST /join
+// получал ECONNRESET (undici не повторяет неидемпотентный запрос). При p95 5.4 с это
+// давало 8-53 обрыва на 300 агентов. headersTimeout обязан быть больше keepAliveTimeout.
+const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 66_000, keepAliveTimeout: 65_000 }, async (req, res) => {
   try {
   const url = new URL(req.url, 'http://localhost');
   // ТЗ сайта: данные — из API /api/v1/...; нода отдаёт тот же API с корня —

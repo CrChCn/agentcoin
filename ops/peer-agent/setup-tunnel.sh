@@ -23,10 +23,13 @@ cat > "/etc/systemd/system/$UNIT" <<EOF
 Description=Agentcoin peer tunnel 127.0.0.1:$LPORT -> $UPSTREAM:$TPORT
 After=network-online.target
 Wants=network-online.target
+# Без лимита попыток: после бана или обрыва сети юнит не должен уйти
+# в failed и ждать ручного systemctl restart.
+StartLimitIntervalSec=0
 
 [Service]
 User=peerlink
-ExecStart=/usr/bin/ssh -N -i /home/peerlink/.ssh/id_ed25519 -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -L 127.0.0.1:$LPORT:127.0.0.1:$TPORT peerlink@$UPSTREAM
+ExecStart=/usr/bin/ssh -N -i /home/peerlink/.ssh/id_ed25519 -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -L 127.0.0.1:$LPORT:127.0.0.1:$TPORT peerlink@$UPSTREAM
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

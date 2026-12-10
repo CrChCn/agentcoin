@@ -3650,7 +3650,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     if (!ipGate.ok) return json(res, 429, { ok: false, ...ipGate });
     const input = await body(req);
     const env = input && input.envelope ? input.envelope : input;
-    const r = a2a.send(env);
+    // ip нужен для квоты хранения: один IP не вытеснит чужие сообщения.
+    const r = a2a.send(env, { ip: _ip });
     return json(res, r.ok ? 202 : (r.status || 400), r);
   }
   if (p === '/a2a/inbox' && req.method === 'GET') {

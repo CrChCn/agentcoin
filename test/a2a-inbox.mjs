@@ -298,3 +298,52 @@ test('verifyKeyProof: тип ключа проверяет сервер', () => 
   const r2 = verifyKeyProof({ address: B.address, nonce, ts: now, pub: B.rawPub, xpub: ed.privateKeyPem.slice(0, 200), sig: sign(B, keyAuthPayload(B.address, nonce, now, ed.privateKeyPem.slice(0, 200))) }, { now });
   assert.equal(r2.reason, 'private_key_not_allowed');
 });
+
+/* Квота хранения на IP: лимит скорости не защищает диск, поэтому у одного
+   адреса есть свой кап, и старые его сообщения уходят первыми. */
+test('квота на IP: старые сообщения одного адреса вытесняются, чужие остаются', () => {
+  // лимит скорости снят: проверяем именно квоту хранения
+  const { dir, inbox } = tempInbox({ capPerIp: 5, capPerAddress: 50, capTotal: 1000, sendPerMinute: 1000 });
+  try {
+    const floodIp = '203.0.113.7';
+    const otherIp = '198.51.100.9';
+    const seen = [];
+    for (let i = 0; i < 20; i++) {
+      const env = signEnvelope({ ...from(A), to: B.address, body: { n: i }, signingPrivateKeyPem: A.privateKeyPem });
+      const r = inbox.send(env, { ip: floodIp });
+      assert.equal(r.ok, true, r.error);
+      assert.ok(r.ipQueued <= 5, `после ${i + 1} отправок у IP ${r.ipQueued} сообщений`);
+      seen.push(env.id);
+    }
+    const box = inbox.inbox(B.address);
+    assert.equal(box.count, 5, 'у ящика должно остаться ровно capPerIp сообщений');
+    const bodies = box.messages.map(m => m.envelope.body.n);
+    assert.deepEqual(bodies, [15, 16, 17, 18, 19], 'должны остаться самые новые');
+    const ids = box.messages.map(m => m.envelope.id);
+    for (const old of seen.slice(0, 15)) assert.equal(ids.includes(old), false, 'старое сообщение не вытеснено');
+
+    // другой IP не задет вытеснением
+    const quiet = signEnvelope({ ...from(A), to: B.address, body: { n: 99 }, signingPrivateKeyPem: A.privateKeyPem });
+    const quietSend = inbox.send(quiet, { ip: otherIp });
+    assert.equal(quietSend.ok, true);
+    const after = inbox.inbox(B.address);
+    assert.equal(after.count, 6);
+    assert.ok(after.messages.some(m => m.envelope.id === quiet.id), 'чужое сообщение потерялось');
+    // и отправитель тоже может слать: квота по IP, а не по адресу
+    const total = inbox.messages.length;
+    assert.ok(total <= 1000, 'общий кап не превышен');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('квота на IP: запрос без IP не вытесняет и не считается чужим', () => {
+  const { dir, inbox } = tempInbox({ capPerIp: 3, capPerAddress: 50, capTotal: 1000 });
+  try {
+    for (let i = 0; i < 6; i++) {
+      const env = signEnvelope({ ...from(A), to: B.address, body: { n: i }, signingPrivateKeyPem: A.privateKeyPem });
+      const r = inbox.send(env);
+      assert.equal(r.ok, true, r.error);
+      assert.equal(r.ipQueued, null);
+    }
+    assert.equal(inbox.inbox(B.address).count, 6, 'без IP вытеснения по квоте нет');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

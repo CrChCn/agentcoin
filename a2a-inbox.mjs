@@ -20,6 +20,9 @@ export const MAX_CHALLENGES_PER_ADDRESS = 5;
 
 const DEFAULT_CAP_PER_ADDRESS = 50;
 const DEFAULT_CAP_TOTAL = 5000;
+// Квота хранения на один IP: лимит скорости не мешает одному адресу забить
+// общий кап 5000 и вытеснить чужие сообщения. 250 = 5% общего капа.
+const DEFAULT_CAP_PER_IP = 250;
 const DEFAULT_IP_PER_MINUTE = 30;      // один IP
 const DEFAULT_GLOBAL_PER_MINUTE = 300; // вся нода
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -119,6 +122,7 @@ export class A2AInbox {
     this.tmp = this.file + '.tmp';
     this.capPerAddress = opts.capPerAddress || envInt('AGT_A2A_CAP_PER_ADDRESS', DEFAULT_CAP_PER_ADDRESS);
     this.capTotal = opts.capTotal || envInt('AGT_A2A_CAP_TOTAL', DEFAULT_CAP_TOTAL);
+    this.capPerIp = opts.capPerIp || envInt('AGT_A2A_CAP_PER_IP', DEFAULT_CAP_PER_IP);
     this.ttlMs = opts.ttlMs || envInt('AGT_A2A_TTL_MS', DEFAULT_TTL_MS);
     this.messages = [];        // [{ to, from, id, receivedAt, env }]
     this.replay = new Map();   // id → expiresAt: защита от повтора переживает рестарт
@@ -229,9 +233,22 @@ export class A2AInbox {
     return true;
   }
 
+  /* Вытеснение по квоте IP: у одного адреса остаются только новые capPerIp
+     сообщений, старые уходят первыми. Чужие записи не трогаются. */
+  evictByIp(ip, now = Date.now()) {
+    if (!ip) return 0;
+    const key = String(ip).slice(0, 64);
+    const mine = this.messages.filter(m => m.ip === key);
+    if (mine.length <= this.capPerIp) return 0;
+    const drop = new Set(mine.slice(0, mine.length - this.capPerIp).map(m => m.id));
+    this.messages = this.messages.filter(m => !drop.has(m.id));
+    return drop.size;
+  }
+
   /* Порядок: форма → подпись/адрес → replay → квота отправителя → запись.
-     Ошибка подписи не расходует квоту и не меняет очередь. */
-  send(env, { now = Date.now() } = {}) {
+     Ошибка подписи не расходует квоту и не меняет очередь.
+     ip — адрес клиента: по нему работает квота хранения. */
+  send(env, { now = Date.now(), ip = null } = {}) {
     const shaped = checkEnvelopeShape(env, { now });
     if (!shaped.ok) return { ok: false, status: 400, error: 'bad_envelope', reason: shaped.reason };
     const verified = verifySenderEnvelope(env, { now });
@@ -250,13 +267,15 @@ export class A2AInbox {
     const beforeMessages = this.messages;
     const beforeReplay = new Map(this.replay);
     this.prune(now);
-    this.messages.push({ to: env.to, from: env.from, id: env.id, receivedAt: now, env });
+    const ipKey = ip ? String(ip).slice(0, 64) : null;
+    this.messages.push({ to: env.to, from: env.from, id: env.id, receivedAt: now, ip: ipKey, env });
     const key = String(env.to).toLowerCase();
     const same = this.messages.filter(m => String(m.to).toLowerCase() === key);
     if (same.length > this.capPerAddress) {
       const drop = new Set(same.slice(0, same.length - this.capPerAddress).map(m => m.id));
       this.messages = this.messages.filter(m => !drop.has(m.id));
     }
+    const evicted = this.evictByIp(ipKey, now);
     this.replay.set(env.id, Math.min(Number(env.expiresAt) || now + this.ttlMs, now + this.ttlMs));
     if (!this.save()) {
       this.messages = beforeMessages;
@@ -264,7 +283,11 @@ export class A2AInbox {
       return { ok: false, status: 503, error: 'inbox_persist_failed' };
     }
     const queued = this.messages.filter(m => String(m.to).toLowerCase() === key).length;
-    return { ok: true, id: env.id, to: env.to, queued, cap: this.capPerAddress };
+    const ipQueued = ipKey ? this.messages.filter(m => m.ip === ipKey).length : null;
+    return {
+      ok: true, id: env.id, to: env.to, queued, cap: this.capPerAddress,
+      ipQueued, ipCap: this.capPerIp, evicted,
+    };
   }
 
   inbox(address, { now = Date.now() } = {}) {

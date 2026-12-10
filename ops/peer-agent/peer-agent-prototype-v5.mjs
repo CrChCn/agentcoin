@@ -1237,6 +1237,16 @@ function ownCard() {
   }
 }
 
+// Адрес клиента за Caddy: прямой сокет всегда 127.0.0.1, настоящий адрес
+// приходит в X-Forwarded-For. Доверяем ему только от локального прокси:
+// снаружи порт агента закрыт, чужие заголовки до него не доходят.
+function requestIp(req) {
+  const direct = String(req.socket?.remoteAddress || '');
+  if (!isLoopbackHost(direct)) return direct;
+  const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || direct;
+}
+
 function dealPeerList() {
   return peersFrom({ config: DEAL_PEERS, cards: discoveredCards,
     selfAddress: memory?.address || wallet?.address || '', max: 8 });
@@ -2100,7 +2110,7 @@ export function createServer({
           res.writeHead(400, { 'content-type': 'application/json' });
           return res.end('{"ok":false,"error":"cards_required"}');
         }
-        const gate = CARD_GATE.admit(req.socket?.remoteAddress,
+        const gate = CARD_GATE.admit(requestIp(req),
           { count: list.length, bodyBytes: Buffer.byteLength(body, 'utf8') });
         if (!gate.ok) {
           res.writeHead(gate.reason === 'cards_too_many' || gate.reason === 'cards_body_too_large' ? 400 : 429,

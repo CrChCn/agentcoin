@@ -1,16 +1,17 @@
 /* a2a-inbox.mjs — доставка и ящик адресных сообщений (AGIP-45, §10).
-   Нода хранит конверты как есть: подпись проверяет получатель, у ноды ключа
-   отправителя нет. Что делает нода:
+   Конверт v2 несёт fromPub; нода проверяет ключ и подпись ДО записи в ящик:
    • форма и лимиты конверта (checkEnvelopeShape) — мусор не копится;
+   • fromPub выводит ровно env.from и подтверждает подпись Ed25519;
    • кап на адрес и общий кап — диск не зальют;
    • TTL — старые сообщения уходят сами;
+   • постоянный replay-индекс — повтор id не проходит и после рестарта;
    • чужой ящик не читается: нужен одноразовый nonce и подпись владельца адреса.
    Ключи и приватные данные на диск не пишутся: ящик хранит только конверты. */
 'use strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAddress, checkEnvelopeShape } from './a2a-envelope.mjs';
+import { isAddress, checkEnvelopeShape, openEnvelope, MAX_FROM_PUB_LEN } from './a2a-envelope.mjs';
 import { addressOfPub, isRawPubHex, rawPubKeyObject } from './core.mjs';
 
 export const A2A_INBOX_SCHEMA = 'agentcoin.a2a-inbox/1';
@@ -28,6 +29,24 @@ function envInt(name, fallback) {
 
 export const KEY_SCHEMA = 'agentcoin.a2a-keys/1';
 export const MAX_XPUB_LEN = 256;
+const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
+
+/* Проверка, что опубликованная строка — открытый ключ X25519, а не что попало.
+   Сырые 32 байта в hex не несут типа контейнера, поэтому проверяем длину и то,
+   что они собираются в валидный SPKI X25519. PEM проверяется по типу ключа. */
+function checkX25519PublicKey(xpub) {
+  if (typeof xpub !== 'string' || !xpub || xpub.length > MAX_XPUB_LEN) return { ok: false, reason: 'bad_xpub' };
+  if (/PRIVATE KEY/.test(xpub)) return { ok: false, reason: 'private_key_not_allowed' };
+  if (/^[0-9a-fA-F]{64}$/.test(xpub)) {
+    try { crypto.createPublicKey({ key: Buffer.concat([X25519_SPKI_PREFIX, Buffer.from(xpub, 'hex')]), format: 'der', type: 'spki' }); }
+    catch { return { ok: false, reason: 'bad_xpub' }; }
+    return { ok: true };
+  }
+  let key = null;
+  try { key = crypto.createPublicKey(xpub); } catch { return { ok: false, reason: 'bad_xpub' }; }
+  if (key.asymmetricKeyType !== 'x25519') return { ok: false, reason: 'xpub_not_x25519' };
+  return { ok: true };
+}
 
 /* Что именно подписывает владелец ящика. Строка одна и та же у клиента и у ноды. */
 export function inboxAuthPayload(address, nonce, ts) {
@@ -67,7 +86,28 @@ export function verifyKeyProof({ address, nonce, ts, pub, sig, xpub }, { now = D
   if (typeof nonce !== 'string' || !/^[0-9a-f]{32}$/.test(nonce)) return { ok: false, reason: 'bad_nonce' };
   if (!Number.isFinite(ts) || Math.abs(now - ts) > maxSkewMs) return { ok: false, reason: 'bad_ts' };
   if (typeof xpub !== 'string' || !xpub || xpub.length > MAX_XPUB_LEN) return { ok: false, reason: 'bad_xpub' };
+  const typed = checkX25519PublicKey(xpub);
+  if (!typed.ok) return typed;
   return verifySignedByAddress({ address, payload: keyAuthPayload(address, nonce, ts, xpub), pub, sig });
+}
+
+/* Полная проверка отправителя ДО записи в ящик: ключ из конверта выводит ровно
+   env.from и подтверждает подпись. Чужой ключ не может отправить сообщение от
+   имени жертвы, даже если подпись сама по себе «валидна». */
+export function verifySenderEnvelope(env, { now = Date.now() } = {}) {
+  if (!env || typeof env !== 'object') return { ok: false, reason: 'not_object' };
+  if (typeof env.fromPub !== 'string' || !env.fromPub || env.fromPub.length > MAX_FROM_PUB_LEN) {
+    return { ok: false, reason: 'bad_from_pub' };
+  }
+  let key = null;
+  try { key = isRawPubHex(env.fromPub) ? rawPubKeyObject(env.fromPub) : crypto.createPublicKey(env.fromPub); }
+  catch { return { ok: false, reason: 'bad_from_pub' }; }
+  if (key.asymmetricKeyType !== 'ed25519') return { ok: false, reason: 'wrong_sender_key_type' };
+  try {
+    if (addressOfPub(env.fromPub).toLowerCase() !== String(env.from).toLowerCase()) return { ok: false, reason: 'from_pub_mismatch' };
+  } catch { return { ok: false, reason: 'bad_from_pub' }; }
+  const publicKeyPem = key.export({ type: 'spki', format: 'pem' }).toString();
+  return openEnvelope(env, { now, publicKeyPem, expectedFrom: env.from, expectedTo: env.to });
 }
 
 export class A2AInbox {
@@ -79,6 +119,8 @@ export class A2AInbox {
     this.capTotal = opts.capTotal || envInt('AGT_A2A_CAP_TOTAL', DEFAULT_CAP_TOTAL);
     this.ttlMs = opts.ttlMs || envInt('AGT_A2A_TTL_MS', DEFAULT_TTL_MS);
     this.messages = [];        // [{ to, from, id, receivedAt, env }]
+    this.replay = new Map();   // id → expiresAt: защита от повтора переживает рестарт
+    this.replayCap = opts.replayCap || envInt('AGT_A2A_REPLAY_CAP', 20000);
     this.challenges = new Map(); // address → [{ nonce, ts, expiresAt }] — только в памяти
     this.sendWindow = new Map(); // address → { start, n } — антиспам, только в памяти
     this.sendPerMinute = opts.sendPerMinute || envInt('AGT_A2A_SEND_PER_MINUTE', 20);
@@ -91,7 +133,15 @@ export class A2AInbox {
       this.messages = Array.isArray(d.messages)
         ? d.messages.filter(m => m && m.env && typeof m.to === 'string' && typeof m.id === 'string')
         : [];
-    } catch { this.messages = []; }
+      this.replay = new Map();
+      const now = Date.now();
+      if (d && d.replay && typeof d.replay === 'object') {
+        for (const [id, exp] of Object.entries(d.replay)) {
+          if (!/^[0-9a-f]{32}$/.test(id) || !Number.isFinite(exp) || exp <= now) continue;
+          this.replay.set(id, exp);
+        }
+      }
+    } catch { this.messages = []; this.replay = new Map(); }
     return this.messages;
   }
 
@@ -99,7 +149,11 @@ export class A2AInbox {
     let fd = null;
     try {
       fd = fs.openSync(this.tmp, 'w');
-      fs.writeFileSync(fd, JSON.stringify({ schema: A2A_INBOX_SCHEMA, messages: this.messages }));
+      fs.writeFileSync(fd, JSON.stringify({
+        schema: A2A_INBOX_SCHEMA,
+        messages: this.messages,
+        replay: Object.fromEntries(this.replay),
+      }));
       try { fs.fsyncSync(fd); } catch { /* не на всех ФС */ }
       fs.closeSync(fd); fd = null;
       fs.renameSync(this.tmp, this.file);
@@ -120,6 +174,16 @@ export class A2AInbox {
 
   has(id) { return this.messages.some(m => m.id === id); }
 
+  /* Индекс повторов: хранится на диске, чистится по expiresAt, ограничен по размеру. */
+  pruneReplay(now = Date.now()) {
+    for (const [id, exp] of this.replay) if (exp <= now) this.replay.delete(id);
+    if (this.replay.size > this.replayCap) {
+      const excess = this.replay.size - this.replayCap;
+      let i = 0;
+      for (const id of this.replay.keys()) { this.replay.delete(id); if (++i >= excess) break; }
+    }
+  }
+
   /* Антиспам: счётчик отправок на адрес в минуту. Только память, без записи. */
   allowSend(address, now = Date.now()) {
     const key = String(address || '').toLowerCase();
@@ -134,13 +198,26 @@ export class A2AInbox {
     return true;
   }
 
+  /* Порядок: форма → подпись/адрес → replay → квота отправителя → запись.
+     Ошибка подписи не расходует квоту и не меняет очередь. */
   send(env, { now = Date.now() } = {}) {
     const shaped = checkEnvelopeShape(env, { now });
-    if (!shaped.ok) return { ok: false, error: shaped.reason };
-    if (this.has(env.id)) return { ok: true, duplicate: true, id: env.id };
-    if (!this.allowSend(env.from, now)) {
-      return { ok: false, error: 'rate_limited', limitPerMinute: this.sendPerMinute, retryAfterSeconds: 60 };
+    if (!shaped.ok) return { ok: false, status: 400, error: 'bad_envelope', reason: shaped.reason };
+    const verified = verifySenderEnvelope(env, { now });
+    if (!verified.ok) {
+      const status = verified.reason === 'from_pub_mismatch' ? 403
+        : verified.reason === 'bad_signature' ? 401 : 400;
+      return { ok: false, status, error: status === 400 ? 'bad_envelope' : verified.reason, reason: verified.reason };
     }
+    this.pruneReplay(now);
+    if (this.has(env.id) || this.replay.has(env.id)) {
+      return { ok: false, status: 409, error: 'replay_or_duplicate', duplicate: true, id: env.id };
+    }
+    if (!this.allowSend(env.from, now)) {
+      return { ok: false, status: 429, error: 'rate_limited', limitPerMinute: this.sendPerMinute, retryAfterSeconds: 60 };
+    }
+    const beforeMessages = this.messages;
+    const beforeReplay = new Map(this.replay);
     this.prune(now);
     this.messages.push({ to: env.to, from: env.from, id: env.id, receivedAt: now, env });
     const key = String(env.to).toLowerCase();
@@ -149,7 +226,12 @@ export class A2AInbox {
       const drop = new Set(same.slice(0, same.length - this.capPerAddress).map(m => m.id));
       this.messages = this.messages.filter(m => !drop.has(m.id));
     }
-    this.save();
+    this.replay.set(env.id, Math.min(Number(env.expiresAt) || now + this.ttlMs, now + this.ttlMs));
+    if (!this.save()) {
+      this.messages = beforeMessages;
+      this.replay = beforeReplay;
+      return { ok: false, status: 503, error: 'inbox_persist_failed' };
+    }
     const queued = this.messages.filter(m => String(m.to).toLowerCase() === key).length;
     return { ok: true, id: env.id, to: env.to, queued, cap: this.capPerAddress };
   }
@@ -239,6 +321,8 @@ export class A2AKeyring {
   publish(address, xpub, now = Date.now()) {
     if (!isAddress(address)) return { ok: false, error: 'bad_address' };
     if (typeof xpub !== 'string' || !xpub || xpub.length > MAX_XPUB_LEN) return { ok: false, error: 'bad_xpub' };
+    const typed = checkX25519PublicKey(xpub);
+    if (!typed.ok) return { ok: false, error: typed.reason };
     const key = String(address).toLowerCase();
     this.keys[key] = { address, xpub, updatedAt: now };
     const all = Object.keys(this.keys);

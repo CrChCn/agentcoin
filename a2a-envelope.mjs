@@ -1,5 +1,5 @@
 /* a2a-envelope.mjs — адресные сообщения агент → агент (AGIP-45).
-   Конверт: { v, id, from, to, kind, createdAt, expiresAt, body, sealed?, sig }
+   Конверт: { v, id, from, fromPub, to, kind, createdAt, expiresAt, body, sealed?, sig }
    • подпись Ed25519 по каноническому JSON всех полей, кроме sig;
    • тело можно спрятать: X25519 (эфемерный ключ) + HKDF-SHA256 + AES-256-GCM;
    • TTL, лимиты размера и защита от повтора — на приёме.
@@ -7,7 +7,7 @@
 'use strict';
 import crypto from 'node:crypto';
 
-export const A2A_VERSION = 1;
+export const A2A_VERSION = 2;   // v2: обязательный fromPub (ключ подписи внутри конверта)
 
 // Типы сообщений: закрытый список, чтобы приёмник не разбирал что попало.
 export const KINDS = new Set(['note', 'task', 'result', 'receipt', 'ping', 'pong', 'announce']);
@@ -15,6 +15,7 @@ export const KINDS = new Set(['note', 'task', 'result', 'receipt', 'ping', 'pong
 export const MAX_BODY_BYTES = 8 * 1024;          // открытое тело
 export const MAX_SEALED_BYTES = 16 * 1024;       // зашифрованное тело целиком
 export const MAX_ENVELOPE_BYTES = 64 * 1024;     // конверт целиком
+export const MAX_FROM_PUB_LEN = 512;            // ключ подписи: hex 64 или SPKI PEM
 export const DEFAULT_TTL_MS = 24 * 3600 * 1000;
 export const MAX_TTL_MS = 7 * 24 * 3600 * 1000;  // дольше недели не живёт
 export const MAX_CLOCK_SKEW_MS = 120000;
@@ -112,10 +113,11 @@ export function openBody(sealed, recipientPrivateKeyPem, { aad = '' } = {}) {
 
 /* ---------- конверт ---------- */
 export function signEnvelope({
-  from, to, kind = 'note', body = {}, toPublicKeyPem = null, signingPrivateKeyPem,
+  from, fromPub, to, kind = 'note', body = {}, toPublicKeyPem = null, signingPrivateKeyPem,
   ttlMs = DEFAULT_TTL_MS, now = Date.now(), id = null, replyTo = null,
 } = {}) {
   if (!isAddress(from)) throw new Error('a2a:bad_from');
+  if (typeof fromPub !== 'string' || !fromPub || fromPub.length > MAX_FROM_PUB_LEN) throw new Error('a2a:bad_from_pub');
   if (!isAddress(to)) throw new Error('a2a:bad_to');
   if (!KINDS.has(kind)) throw new Error(`a2a:unknown_kind:${kind}`);
   if (typeof signingPrivateKeyPem !== 'string' || !signingPrivateKeyPem) throw new Error('a2a:no_signing_key');
@@ -127,6 +129,7 @@ export function signEnvelope({
     v: A2A_VERSION,
     id: messageId,
     from,
+    fromPub,
     to,
     kind,
     createdAt: now,
@@ -188,6 +191,7 @@ export function checkEnvelopeShape(env, {
   if (env.v !== A2A_VERSION) return fail('version_mismatch');
   if (!ID_RE.test(String(env.id || ''))) return fail('bad_id');
   if (!isAddress(env.from)) return fail('bad_from');
+  if (typeof env.fromPub !== 'string' || !env.fromPub || env.fromPub.length > MAX_FROM_PUB_LEN) return fail('bad_from_pub');
   if (!isAddress(env.to)) return fail('bad_to');
   if (env.from === env.to) return fail('self_addressed');
   if (!KINDS.has(env.kind)) return fail('unknown_kind');

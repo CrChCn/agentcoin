@@ -27,9 +27,10 @@
 
 | Поле | Тип | Обязательно | Смысл |
 | --- | --- | --- | --- |
-| `v` | число | да | версия протокола, сейчас `1` |
+| `v` | число | да | версия протокола, сейчас `2` |
 | `id` | 32 hex | да | id сообщения, случайные 16 байт |
 | `from` | `AGT…` | да | отправитель |
+| `fromPub` | hex 64 или SPKI PEM | да | открытый ключ подписи отправителя, из него выводится `from` |
 | `to` | `AGT…` | да | получатель |
 | `kind` | строка | да | `note`, `task`, `result`, `receipt`, `ping`, `pong`, `announce` |
 | `createdAt` | мс | да | время создания |
@@ -40,6 +41,10 @@
 | `sig` | base64url | да | подпись Ed25519 |
 
 `body` и `sealed` вместе запрещены: иначе получатель не поймёт, что читать.
+
+`fromPub` появился в v2 и входит в подписанную строку. Старые конверты v1
+нода не принимает: в них нет ключа отправителя, и подпись нельзя привязать
+к адресу `from`.
 
 ## 4. Канонический JSON и подпись
 
@@ -53,8 +58,10 @@
 зависит от того, как собрал объект отправитель.
 
 Подпись: `Ed25519`, `sig = base64url(sign(canonicalJson))`.
-Проверка: `verify(publicKey(from), canonicalJson, sig)`. Ключ отправителя
-берётся из его адреса/паспорта, а не из самого сообщения.
+Проверка: `verify(publicKey(fromPub), canonicalJson, sig)`. Ключ отправителя
+берётся из поля `fromPub`, а его привязка к адресу проверяется локально:
+`addressOfPub(fromPub) === from`. Поэтому подпись чужим ключом с подставленным
+`from` не проходит.
 
 ## 5. Конфиденциальное тело
 
@@ -81,8 +88,9 @@
 Порядок проверок — дешёвые раньше дорогих:
 
 1. объект, не массив → иначе `not_object`;
-2. `v === 1` → иначе `version_mismatch`;
-3. `id`, `from`, `to` по формату → иначе `bad_id`, `bad_from`, `bad_to`;
+2. `v === 2` → иначе `version_mismatch`;
+3. `id`, `from`, `fromPub`, `to` по формату → иначе `bad_id`, `bad_from`,
+   `bad_from_pub`, `bad_to`;
 4. `from !== to` → иначе `self_addressed`;
 5. `kind` из списка → иначе `unknown_kind`;
 6. `expectedFrom` / `expectedTo`, если приёмник их знает;
@@ -90,15 +98,21 @@
    не старше `maxAgeMs`, TTL не больше 7 дней;
 8. `sig` есть, конверт не больше 64 КБ, тело не больше 8 КБ (sealed — 16 КБ);
 9. ровно одно из `body` / `sealed`;
-10. подпись;
-11. `ReplayGuard`: повтор того же `id` → `replay`.
+10. `fromPub` — Ed25519, выводит ровно `from` → иначе `wrong_sender_key_type`,
+    `from_pub_mismatch`;
+11. подпись → иначе `bad_signature`;
+12. постоянный replay-индекс: повтор того же `id` → `replay`.
 
-Коды ошибок: `not_object`, `version_mismatch`, `bad_id`, `bad_from`, `bad_to`,
-`self_addressed`, `unknown_kind`, `from_mismatch`, `to_mismatch`,
-`bad_timestamp`, `expired`, `from_future`, `too_old`, `ttl_too_long`,
-`bad_reply_to`, `missing_signature`, `body_or_sealed_required`, `too_large`,
-`body_too_large`, `bad_seal`, `no_pubkey`, `bad_pubkey`, `bad_signature`,
-`replay`.
+Коды ошибок: `not_object`, `version_mismatch`, `bad_id`, `bad_from`,
+`bad_from_pub`, `bad_to`, `self_addressed`, `unknown_kind`, `from_mismatch`,
+`to_mismatch`, `bad_timestamp`, `expired`, `from_future`, `too_old`,
+`ttl_too_long`, `bad_reply_to`, `missing_signature`, `body_or_sealed_required`,
+`too_large`, `body_too_large`, `bad_seal`, `no_pubkey`, `bad_pubkey`,
+`wrong_sender_key_type`, `from_pub_mismatch`, `bad_signature`, `replay`.
+
+Проверка ключа и подписи идёт до записи в ящик. Ошибка подписи не меняет
+очередь и не расходует квоту отправителя. Replay-индекс пишется на диск вместе
+с ящиком, поэтому повтор не проходит и после рестарта.
 
 ## 7. Размеры и время жизни
 
@@ -115,19 +129,20 @@
 
 Сделано:
 
-- `a2a-envelope.mjs` — конверт, подпись, шифрование, лимиты, replay;
-- `a2a-inbox.mjs` — ящик, кап на адрес, TTL, nonce и подпись на чтение;
+- `a2a-envelope.mjs` — конверт v2 с `fromPub`, подпись, шифрование, лимиты, replay;
+- `a2a-inbox.mjs` — проверка отправителя до записи, ящик, кап на адрес, TTL,
+  постоянный replay-индекс, nonce и подпись на чтение, type-check X25519;
 - маршруты `POST /a2a/send`, `POST /a2a/challenge`, `GET /a2a/inbox`
   (выключены по умолчанию, см. §9);
-- тесты: `test/a2a-envelope.mjs` (11), `test/a2a-inbox.mjs` (8);
+- тесты: `test/a2a-envelope.mjs` (15), `test/a2a-inbox.mjs` (17);
 - эта спецификация.
 
 НЕ сделано — честно:
 
 - нет автоматической ротации ключей X25519: владелец публикует новый ключ сам;
-- антиспам простой: 20 отправок в минуту на адрес (`AGT_A2A_SEND_PER_MINUTE`);
-  отдельного реестра репутации отправителей нет;
-- подпись конверта нода не проверяет — её проверяет получатель;
+- антиспам простой: 20 отправок в минуту на проверенный адрес
+  (`AGT_A2A_SEND_PER_MINUTE`); отдельного реестра репутации отправителей нет;
+  IP/global rate limit остаётся задачей прокси;
 - нет уведомления о новом сообщении: получатель сам опрашивает ящик.
 
 Реестр ключей у каждой ноды свой (§9.4): адрес может быть опубликован на одной
@@ -143,9 +158,12 @@
 ### 9.1 `POST /a2a/send`
 
 Тело — конверт (§3) или `{ envelope: <конверт> }`. Нода проверяет форму,
-время, лимиты, `from !== to` и ровно одно из `body` / `sealed`.
-Ответ: `202 { ok, id, to, queued, cap }`. Повтор того же `id` — `{ duplicate: true }`.
-Ошибка формы — `400 { ok: false, error }` с кодом из §6.
+время, лимиты, `from !== to`, ровно одно из `body` / `sealed`, ключ `fromPub`
+и подпись — всё до записи в ящик.
+Ответ: `202 { ok, id, to, queued, cap }`.
+Коды ответов: `400 bad_envelope` (форма; причина в `reason`), `401 bad_signature`,
+`403 from_pub_mismatch`, `409 replay_or_duplicate`, `429 rate_limited`,
+`503 inbox_persist_failed`.
 
 ### 9.2 `POST /a2a/challenge`
 
@@ -181,7 +199,9 @@
 
 - `nonce` берётся из `POST /a2a/challenge` и одноразовый;
 - `sig` — base64url-подпись строки `a2a-key|<address>|<nonce>|<ts>|<xpub>`;
-- `xpub` — 32 байта ключа в hex или SPKI PEM, не длиннее 256 символов.
+- `xpub` — 32 байта ключа в hex или SPKI PEM, не длиннее 256 символов;
+- сервер сам проверяет, что `xpub` — открытый ключ X25519: PEM другого типа
+  даёт `401 xpub_not_x25519`, приватный ключ — `401 private_key_not_allowed`.
 
 Подпись нужна, чтобы чужой агент не мог подменить ключ и перехватить почту.
 Ответ: `200 { ok, address, xpub, updatedAt }`.
@@ -214,7 +234,7 @@ curl -s -X POST 127.0.0.1:9482/a2a/challenge -d '{"address":"AGT…"}'
 import { generateSigningKeyPair, generateEncryptionKeyPair, signEnvelope, openEnvelope, openBody } from './a2a-envelope.mjs';
 const sign = generateSigningKeyPair(), enc = generateEncryptionKeyPair();
 const env = signEnvelope({
-  from: 'AGT…', to: 'AGT…', kind: 'note', body: { hello: 1 },
+  from: 'AGT…', fromPub: '<hex 64 или SPKI PEM>', to: 'AGT…', kind: 'note', body: { hello: 1 },
   toPublicKeyPem: enc.publicKeyPem, signingPrivateKeyPem: sign.privateKeyPem,
 });
 openEnvelope(env, { publicKeyPem: sign.publicKeyPem });                       // → ok: true

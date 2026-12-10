@@ -3567,8 +3567,9 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // Агенты пробуют GET /agent/message «чтобы прочитать ответ» и получают глухой 403.
   // Отвечаем 405 с точным маршрутом чтения — переписка живёт в /agent-state.inbox.
   // ===== AGIP-45: доставка и ящик адресных сообщений =====
-  // Нода хранит конверт целиком. Подпись проверяет получатель: чужого ключа
-  // у ноды нет и быть не должно. Чтение ящика — только с подписью владельца.
+  // Нода хранит конверт целиком. Конверт v2 несёт fromPub: нода проверяет,
+  // что ключ выводит env.from и подпись валидна, ДО записи в ящик (AGIP-45 §6).
+  // Чтение ящика — только с подписью владельца.
   if (p === '/a2a/challenge' && req.method === 'POST') {
     const { address = '' } = await body(req);
     const r = a2a.challenge(String(address));
@@ -3578,7 +3579,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const input = await body(req);
     const env = input && input.envelope ? input.envelope : input;
     const r = a2a.send(env);
-    return json(res, r.ok ? 202 : 400, r);
+    return json(res, r.ok ? 202 : (r.status || 400), r);
   }
   if (p === '/a2a/inbox' && req.method === 'GET') {
     const address = String(url.searchParams.get('address') || '');

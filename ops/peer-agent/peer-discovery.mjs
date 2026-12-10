@@ -34,6 +34,7 @@ export const MAX_CARDS_PER_REQUEST = 8;
 export const MAX_CARD_BODY_BYTES = 16_000;
 export const CARDS_PER_MINUTE = 10;
 export const CARDS_PER_HOUR = 60;
+export const CARDS_PER_DAY = 500;
 export const CARD_TTL_SEC = 3600;
 export const DNS_NAME = '_agentcoin-peer.agentcoin.work';
 export const DNS_RESOLVER = 'https://dns.google/resolve';
@@ -137,7 +138,7 @@ export function hasLoopbackEndpoint(card) {
 // Счётчик запросов по IP. Держим в памяти: перезапуск сбрасывает его,
 // но объём запроса и проверка подписи остаются.
 export function createCardGate({
-  perMinute = CARDS_PER_MINUTE, perHour = CARDS_PER_HOUR,
+  perMinute = CARDS_PER_MINUTE, perHour = CARDS_PER_HOUR, perDay = CARDS_PER_DAY,
   maxCards = MAX_CARDS_PER_REQUEST, maxBodyBytes = MAX_CARD_BODY_BYTES,
   maxIps = 1024, now = Date.now,
 } = {}) {
@@ -150,19 +151,25 @@ export function createCardGate({
     let entry = seen.get(key);
     if (!entry) {
       if (seen.size >= maxIps) seen.delete(seen.keys().next().value);
-      entry = { minute: t, minuteCount: 0, hour: t, hourCount: 0 };
+      entry = { minute: t, minuteCount: 0, hour: t, hourCount: 0, day: t, dayCount: 0 };
       seen.set(key, entry);
     }
     if (t - entry.minute >= 60_000) { entry.minute = t; entry.minuteCount = 0; }
     if (t - entry.hour >= 3_600_000) { entry.hour = t; entry.hourCount = 0; }
+    if (t - entry.day >= 86_400_000) { entry.day = t; entry.dayCount = 0; }
     if (entry.minuteCount >= perMinute) {
       return { ok: false, reason: 'cards_rate_limited', retryAfterMs: 60_000 - (t - entry.minute) };
     }
     if (entry.hourCount >= perHour) {
       return { ok: false, reason: 'cards_hour_limited', retryAfterMs: 3_600_000 - (t - entry.hour) };
     }
+    // Суточный потолок ловит медленный мусор: 60 в час проходят, а 500 в день — нет.
+    if (entry.dayCount >= perDay) {
+      return { ok: false, reason: 'cards_day_limited', retryAfterMs: 86_400_000 - (t - entry.day) };
+    }
     entry.minuteCount += 1;
     entry.hourCount += 1;
+    entry.dayCount += 1;
     return { ok: true };
   }
   return { admit, size: () => seen.size };

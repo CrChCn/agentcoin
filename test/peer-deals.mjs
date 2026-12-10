@@ -165,7 +165,12 @@ test('сроки: просроченный оффер, поздняя поста
   assert.equal(verifyDelivery(lateDelivery, { accept: late.accept, payload: late.payload, now: lateDeliveryNow }).reason,
     'delivery_after_deadline');
 
-  const closed = (c.accept.expiresAt + 601) * 1000;
+  // Квитанция даёт сутки на платёж: дневной лимит успевает сброситься.
+  assert.equal(receiptIntent(c.receipt, {
+    offer: c.offer, accept: c.accept, delivery: c.delivery,
+    now: (c.accept.expiresAt + 3600) * 1000,
+  }).ok, true);
+  const closed = (c.receipt.expiresAt + 1) * 1000;
   assert.equal(receiptIntent(c.receipt, {
     offer: c.offer, accept: c.accept, delivery: c.delivery, now: closed,
   }).reason, 'deal_payment_window_closed');

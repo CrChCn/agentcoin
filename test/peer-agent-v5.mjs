@@ -62,7 +62,7 @@ test('v5: /health отдаёт возраст фактов и метрику fac
   }
 });
 
-test('v5: /deal закрыт без флага и без подписи', async () => {
+test('v5: /deal закрыт без флага, открыт с подписанным артефактом', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-peer-deal-'));
   const secret = 'k'.repeat(32);
   const seen = [];
@@ -101,8 +101,12 @@ test('v5: /deal закрыт без флага и без подписи', async 
 
   const on = await start({ ...options, dealsOn: true });
   try {
+    // Свой пир приходит с HMAC. Чужая нода секрета не знает: её артефакт
+    // принимается открыто, но с обязательной проверкой подписей (strict).
     const unsigned = await fetch(on.base + '/deal', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
-    assert.equal(unsigned.status, 401);
+    assert.equal(unsigned.status, 200);
+    assert.equal(seen[0].strict, true);
+    assert.equal(seen[0].payload, '{}');
 
     const ts = String(Date.now());
     const signed = await fetch(on.base + '/deal', {
@@ -113,8 +117,16 @@ test('v5: /deal закрыт без флага и без подписи', async 
     assert.equal(signed.status, 200);
     const out = await signed.json();
     assert.equal(out.ok, true);
-    assert.equal(seen.length, 1);
-    assert.deepEqual(seen[0], { artifact: { type: 'offer' }, payload: '{}' });
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[1], { artifact: { type: 'offer' }, payload: '{}', strict: true });
+
+    // Битая подпись канала не превращается в анонимный запрос.
+    const bad = await fetch(on.base + '/deal', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-peer-ts': ts, 'x-peer-signature': 'f'.repeat(64) },
+      body,
+    });
+    assert.equal(bad.status, 401);
   } finally {
     await stop(on.server);
     fs.rmSync(dir, { recursive: true, force: true });

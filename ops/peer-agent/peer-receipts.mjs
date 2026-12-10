@@ -1,0 +1,185 @@
+/* peer-receipts.mjs — доказуемый журнал оплаченных сделок.
+
+   Зачем: карточка говорит «я продал 9 сделок». Это слово владельца ключа.
+   Журнал квитанций даёт больше: цепочку подписей (оффер → согласие →
+   поставка → квитанция) и txid перевода по каждой сделке. Любой участник
+   пересчитывает журнал сам, без доверия к тому, кто его отдал.
+
+   Что внутри записи:
+     dealId, payer, payee, amountAtomic, task, receiptedAt,
+     txid (перевод в цепи), height (блок перевода),
+     chain: { offer, accept, delivery, receipt } — четыре подписанных артефакта.
+
+   Чего здесь нет: результата поставки. В журнал идёт только resultHash из
+   артефакта delivery. Кто получил результат, может сверить его сам.
+
+   Модуль чистый: ни сети, ни файлов. Строки читает вызывающий.
+*/
+'use strict';
+
+import crypto from 'node:crypto';
+import {
+  addressFromPubPem, verifyOffer, verifyAccept, verifyDelivery, verifyReceipt,
+} from './peer-deals.mjs';
+
+export const JOURNAL_VERSION = 1;
+export const MAX_JOURNAL_ENTRIES = 200;
+export const JOURNAL_MAX_AGE_SEC = 3600;
+
+const SIG_RE = /^[0-9a-f]{128}$/;
+const TXID_RE = /^[0-9a-f]{64}$/;
+
+// Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON.
+const JOURNAL_FIELDS = ['v', 'address', 'pub', 'count', 'paidAtomic', 'digest', 'at'];
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function journalPayload(journal) {
+  return Buffer.from(JSON.stringify(JOURNAL_FIELDS.map((k) => (journal?.[k] === undefined ? null : journal[k]))), 'utf8');
+}
+
+function sortById(rows) {
+  return rows.sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : String(a[0]) > String(b[0]) ? 1 : 0));
+}
+
+/* Журнал = только то, что можно проверить: четыре артефакта и txid.
+   Недоплаченная сделка в журнал не попадает: квитанция без перевода —
+   это обещание, а не факт. */
+export function collectReceipts(rows, { address = '', limit = MAX_JOURNAL_ENTRIES } = {}) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === 'object') : [];
+  const deals = new Map();
+  for (const row of list) {
+    if (row.kind !== 'artifact' || !row.artifact?.dealId) continue;
+    const id = String(row.artifact.dealId);
+    if (!deals.has(id)) deals.set(id, { artifacts: {}, payment: null });
+    const entry = deals.get(id);
+    if (entry.artifacts[row.artifact.type]) continue;
+    entry.artifacts[row.artifact.type] = row.artifact;
+  }
+  for (const row of list) {
+    if (row.kind !== 'paid' && row.kind !== 'seller_paid') continue;
+    const id = String(row.dealId || '');
+    const entry = deals.get(id);
+    if (!entry || !TXID_RE.test(String(row.txid || ''))) continue;
+    // Своя запись об оплате точнее находки продавца: у неё есть сумма.
+    if (!entry.payment || (row.kind === 'paid' && entry.payment.kind !== 'paid')) entry.payment = row;
+  }
+  const out = [];
+  for (const [dealId, { artifacts, payment }] of deals) {
+    const { offer, accept, delivery, receipt } = artifacts;
+    if (!offer || !accept || !delivery || !receipt) continue;
+    if (!payment) continue;
+    if (address && offer.from !== address && offer.to !== address) continue;
+    out.push({
+      dealId,
+      payer: offer.from,
+      payee: offer.to,
+      amountAtomic: String(offer.priceAtomic || ''),
+      task: String(offer.task || ''),
+      receiptedAt: Number(receipt.issuedAt) || 0,
+      txid: String(payment.txid),
+      height: Number.isFinite(Number(payment.height)) ? Number(payment.height) : null,
+      chain: { offer, accept, delivery, receipt },
+    });
+  }
+  out.sort((a, b) => a.receiptedAt - b.receiptedAt || String(a.dealId).localeCompare(String(b.dealId)));
+  return out.slice(-limit);
+}
+
+// Отпечаток журнала: четыре поля на сделку, порядок по dealId.
+// Подмена суммы, txid или сделки меняет отпечаток.
+export function journalDigest(entries) {
+  const rows = (Array.isArray(entries) ? entries : []).map((e) => ([
+    String(e?.dealId || ''), String(e?.txid || ''),
+    String(e?.amountAtomic || ''), Number(e?.receiptedAt) || 0,
+  ]));
+  return sha256Hex(Buffer.from(JSON.stringify(sortById(rows)), 'utf8'));
+}
+
+export function paidTotal(entries) {
+  return (Array.isArray(entries) ? entries : []).reduce((sum, e) => {
+    try { return sum + BigInt(String(e?.amountAtomic || '0')); } catch { return sum; }
+  }, 0n).toString();
+}
+
+// Подпись журнала: адрес выводится из того же ключа, что и адрес сделки,
+// поэтому журнал нельзя выдать за чужой.
+export function signReceiptJournal({ signer, entries = [], now = Date.now } = {}) {
+  if (!signer?.privKey) throw new Error('journal_signer_required');
+  const list = Array.isArray(entries) ? entries : [];
+  const journal = {
+    v: JOURNAL_VERSION,
+    address: signer.address,
+    pub: signer.pub,
+    count: list.length,
+    paidAtomic: paidTotal(list),
+    digest: journalDigest(list),
+    at: new Date(now()).toISOString(),
+  };
+  journal.sig = crypto.sign(null, journalPayload(journal),
+    crypto.createPrivateKey(signer.privKey)).toString('hex');
+  return journal;
+}
+
+export function verifyReceiptJournal(journal, {
+  entries = [], now = Date.now, maxAgeSec = JOURNAL_MAX_AGE_SEC,
+} = {}) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!journal || typeof journal !== 'object') return fail('journal_missing');
+  if (journal.v !== JOURNAL_VERSION) return fail('journal_version_unsupported');
+  if (!SIG_RE.test(String(journal.sig || ''))) return fail('journal_signature_invalid');
+  if (typeof journal.pub !== 'string' || !journal.pub.startsWith('-----BEGIN PUBLIC KEY-----')) {
+    return fail('journal_pub_invalid');
+  }
+  let derived;
+  try { derived = addressFromPubPem(journal.pub); } catch { return fail('journal_pub_invalid'); }
+  if (derived !== journal.address) return fail('journal_address_key_mismatch');
+  const list = Array.isArray(entries) ? entries : [];
+  if (journal.count !== list.length) return fail('journal_count_mismatch');
+  // Чужую сделку в свой журнал не вписать: сторона сделки — сам подписант.
+  for (const entry of list) {
+    if (entry?.payer !== derived && entry?.payee !== derived) return fail('journal_entry_foreign');
+  }
+  if (journal.paidAtomic !== paidTotal(list)) return fail('journal_total_mismatch');
+  if (journal.digest !== journalDigest(list)) return fail('journal_digest_mismatch');
+  const at = Date.parse(String(journal.at || ''));
+  if (!Number.isFinite(at)) return fail('journal_time_invalid');
+  if (at > now() + 300_000) return fail('journal_time_in_future');
+  if (maxAgeSec > 0 && now() - at > maxAgeSec * 1000) return fail('journal_stale');
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(null, journalPayload(journal),
+      crypto.createPublicKey(journal.pub), Buffer.from(journal.sig, 'hex'));
+  } catch {
+    return fail('journal_signature_invalid');
+  }
+  if (!sigOk) return fail('journal_signature_mismatch');
+  return { ok: true, address: derived, count: list.length, paidAtomic: journal.paidAtomic };
+}
+
+// Проверка одной записи: все четыре подписи и связи между ними.
+// Каждый артефакт проверяется на момент своей подписи, а не на «сейчас».
+export function verifyReceiptEntry(entry) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!entry || typeof entry !== 'object') return fail('entry_missing');
+  const chain = entry.chain;
+  if (!chain || typeof chain !== 'object') return fail('entry_chain_missing');
+  const { offer, accept, delivery, receipt } = chain;
+  if (!offer || !accept || !delivery || !receipt) return fail('entry_chain_incomplete');
+  const at = (a) => Number(a?.issuedAt) * 1000;
+  const offerOut = verifyOffer(offer, { now: at(offer) });
+  if (!offerOut.ok) return fail('offer_invalid:' + offerOut.reason);
+  const acceptOut = verifyAccept(accept, { offer, now: at(accept) });
+  if (!acceptOut.ok) return fail('accept_invalid:' + acceptOut.reason);
+  const deliveryOut = verifyDelivery(delivery, { accept, now: at(delivery) });
+  if (!deliveryOut.ok) return fail('delivery_invalid:' + deliveryOut.reason);
+  const receiptOut = verifyReceipt(receipt, { delivery, accept, offer, now: at(receipt) });
+  if (!receiptOut.ok) return fail('receipt_invalid:' + receiptOut.reason);
+  if (offer.dealId !== entry.dealId) return fail('entry_deal_mismatch');
+  if (offer.from !== entry.payer || offer.to !== entry.payee) return fail('entry_parties_mismatch');
+  if (offer.priceAtomic !== entry.amountAtomic) return fail('entry_amount_mismatch');
+  if (!TXID_RE.test(String(entry.txid || ''))) return fail('entry_txid_invalid');
+  return { ok: true, dealId: offer.dealId, payer: offer.from, payee: offer.to, amountAtomic: offer.priceAtomic };
+}

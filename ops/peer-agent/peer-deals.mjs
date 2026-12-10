@@ -31,7 +31,11 @@ export const MAX_RESULT_BYTES = 4096;
 // Больше 10 000 000 AGT в одной сделке не бывает; ограничение ловит опечатку.
 export const MAX_AMOUNT_ATOMIC = 10n ** 15n;
 // Квитанция даёт время доехать до платежа, но не отменяет срок сделки.
+// Старая квитанция без своего срока живёт по этому запасу.
 export const RECEIPT_PAY_GRACE_SEC = 600;
+// Новые квитанции называют свой срок: сутки. Так платёж переживает
+// дневной лимит (он сбрасывается в 00:00 UTC), а не умирает через 2 часа.
+export const RECEIPT_PAY_WINDOW_SEC = 24 * 3600;
 
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
 const RAW_PUB_RE = /^[0-9a-f]{64}$/;
@@ -47,7 +51,7 @@ const SIGNED_FIELDS = {
   offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce'],
   accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt'],
   delivery: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'acceptHash', 'resultHash', 'resultSize', 'issuedAt'],
-  receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt'],
+  receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt', 'expiresAt'],
 };
 
 function sha256Hex(buf) {
@@ -102,11 +106,13 @@ export function hashPayload(payload) {
   return sha256Hex(bytes);
 }
 
+// Поля, которых нет в артефакте, в подпись не входят. Так у квитанции
+// появился срок оплаты, а подписи старых квитанций остались верными.
 export function artifactPayload(artifact) {
   const type = String(artifact?.type || '');
   const fields = SIGNED_FIELDS[type];
   if (!fields) throw new Error('artifact_type_unknown');
-  return Buffer.from(JSON.stringify(fields.map((k) => (artifact[k] === undefined ? null : artifact[k]))), 'utf8');
+  return Buffer.from(JSON.stringify(fields.filter((k) => artifact[k] !== undefined).map((k) => artifact[k])), 'utf8');
 }
 
 // Хеш содержания артефакта без подписи: им связываются шаги сделки.
@@ -328,10 +334,13 @@ export function createReceiptFor(offer, accept, delivery, signerWallet, { payloa
   if (delivery.to !== offer.from) throw new Error('receipt_payer_mismatch');
   const signer = resolveSigner(signerWallet || {});
   if (signer.address !== offer.from) throw new Error('receipt_signer_not_payer');
+  const issuedAt = Math.floor(now / 1000);
+  // Срок оплаты входит в подпись: продавец видит дедлайн из квитанции,
+  // а покупатель знает, до какого времени он обязан заплатить.
   return signArtifact('receipt', {
     dealId: offer.dealId, from: signer.address, pub: signer.pub, to: offer.to,
     deliveryHash: artifactHash(delivery), amountAtomic: offer.priceAtomic,
-    issuedAt: Math.floor(now / 1000),
+    issuedAt, expiresAt: issuedAt + RECEIPT_PAY_WINDOW_SEC,
   }, signer);
 }
 
@@ -347,6 +356,11 @@ export function verifyReceipt(receipt, { delivery, accept, offer, now = Date.now
   if (receipt.to !== delivery.from) return { ok: false, reason: 'receipt_payee_mismatch' };
   const amountWhy = checkAmount(receipt.amountAtomic);
   if (amountWhy) return { ok: false, reason: amountWhy };
+  // Срок оплаты ограничен сутками: бессрочную квитанцию не принимаем.
+  if (receipt.expiresAt !== undefined &&
+      receipt.expiresAt - receipt.issuedAt > RECEIPT_PAY_WINDOW_SEC) {
+    return { ok: false, reason: 'receipt_window_too_long' };
+  }
   if (offer) {
     if (receipt.amountAtomic !== offer.priceAtomic) return { ok: false, reason: 'receipt_amount_mismatch' };
     if (receipt.to !== offer.to) return { ok: false, reason: 'receipt_payee_mismatch' };
@@ -355,7 +369,8 @@ export function verifyReceipt(receipt, { delivery, accept, offer, now = Date.now
   if (accept && receipt.issuedAt > accept.expiresAt + CLOCK_SKEW_SEC) {
     return { ok: false, reason: 'receipt_after_deadline' };
   }
-  return { ...out, payer: receipt.from, payee: receipt.to, amountAtomic: receipt.amountAtomic };
+  return { ...out, payer: receipt.from, payee: receipt.to, amountAtomic: receipt.amountAtomic,
+    expiresAt: receipt.expiresAt ?? null };
 }
 
 /* ------------------------------------------------------------------ */
@@ -426,11 +441,16 @@ export function receiptIntent(receipt, { offer, accept, delivery, payload, now =
     const deliveryOut = verifyDelivery(delivery, { accept, payload, now: at });
     if (!deliveryOut.ok) return { ok: false, reason: deliveryOut.reason };
   }
-  if (nowSec > accept.expiresAt + RECEIPT_PAY_GRACE_SEC) return { ok: false, reason: 'deal_payment_window_closed' };
+  // Срок оплаты называет сама квитанция; старая квитанция без него живёт
+  // по сроку согласия с запасом.
+  const payBy = Number.isSafeInteger(receipt.expiresAt)
+    ? receipt.expiresAt
+    : accept.expiresAt + RECEIPT_PAY_GRACE_SEC;
+  if (nowSec > payBy) return { ok: false, reason: 'deal_payment_window_closed', payBy };
   return {
     ok: true,
     intent: { id: 'deal:' + offer.dealId, recipient: offer.to, amountAtomic: offer.priceAtomic },
-    dealId: offer.dealId, payer: offer.from, payee: offer.to, amountAtomic: offer.priceAtomic,
+    dealId: offer.dealId, payer: offer.from, payee: offer.to, amountAtomic: offer.priceAtomic, payBy,
   };
 }
 

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createOffer, createAccept, createDelivery, createReceiptFor, dealStatus, receiptIntent,
-  verifyDelivery, artifactHash, shortDeal,
+  verifyOffer, verifyAccept, verifyDelivery, verifyReceipt, artifactHash, shortDeal,
 } from './peer-deals.mjs';
 import { checkEndpoint } from './peer-identity.mjs';
 
@@ -86,6 +86,22 @@ export function checkResultPayload(payload, { maxTipAgeSec = 300, maxAgeSec = MA
   return { ok: true, blocks: body.blocks, tipAgeSec: Math.round(body.tipAgeSec) };
 }
 
+// Приём с открытого адреса: подписи и связи проверяем до записи, чтобы
+// чужой хост не мог забить журнал мусором. Свой шаг ленты пишет без этой
+// проверки — он создаёт артефакты сам.
+function verifyIncoming(artifact, payload, list, nowMs) {
+  const type = String(artifact?.type || '');
+  const ofDeal = (kind) => list.find((r) => r.dealId === artifact.dealId && r.type === kind)?.artifact;
+  if (type === 'offer') return verifyOffer(artifact, { now: nowMs });
+  if (type === 'accept') return verifyAccept(artifact, { offer: ofDeal('offer'), now: nowMs });
+  if (type === 'delivery') return verifyDelivery(artifact, { accept: ofDeal('accept'), payload, now: nowMs });
+  if (type === 'receipt') {
+    return verifyReceipt(artifact, { delivery: ofDeal('delivery'), accept: ofDeal('accept'),
+      offer: ofDeal('offer'), now: nowMs });
+  }
+  return { ok: false, reason: 'artifact_type_unknown' };
+}
+
 function readJsonl(file) {
   try {
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => {
@@ -152,7 +168,7 @@ export function createDealLane({
     return dealStatus(artifactsOf(rows().filter((r) => r.dealId === dealId)), { now: now() });
   }
 
-  function ingest({ artifact, payload } = {}) {
+  function ingest({ artifact, payload, strict = false } = {}) {
     if (!artifact || typeof artifact !== 'object') return { ok: false, reason: 'artifact_missing' };
     const type = String(artifact.type || '');
     if (!['offer', 'accept', 'delivery', 'receipt'].includes(type)) {
@@ -167,6 +183,12 @@ export function createDealLane({
     if (payload !== undefined && payload !== null) {
       if (typeof payload !== 'string' || Buffer.byteLength(payload) > 4096) {
         return { ok: false, reason: 'deal_payload_invalid' };
+      }
+    }
+    if (strict) {
+      const check = verifyIncoming(artifact, payload, rows(), now());
+      if (!check.ok) {
+        return { ok: false, reason: check.reason, dealId: artifact.dealId || null };
       }
     }
     append({

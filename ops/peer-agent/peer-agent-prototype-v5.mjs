@@ -32,6 +32,7 @@ import {
   randomBytes, scryptSync, timingSafeEqual,
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
+import { collectReceipts, signReceiptJournal } from './peer-receipts.mjs';
 import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
 import {
   makeCard, readCards, addCards, peersFrom, discover, createCardGate, hasLoopbackEndpoint,
@@ -916,6 +917,21 @@ const DISCOVERY_DNS = env.PEER_DISCOVERY_DNS === '0' ? '' : (env.PEER_DISCOVERY_
 const DISCOVERY_MS = boundedNumber(env.PEER_DISCOVERY_MS, 600_000, 60_000, 86_400_000);
 const CARD_TTL_SEC = boundedNumber(env.PEER_CARD_TTL_SEC, 3600, 300, 7 * 24 * 3600);
 const MAX_RESULT_AGE_SEC = boundedNumber(env.PEER_RESULT_MAX_AGE_SEC, 900, 60, 86_400);
+// Приём артефактов с чужой ноды. Свой пир приходит с HMAC, чужая нода
+// секрета не знает: её подписанный артефакт принимается сам по себе, но
+// только посчитанным и после проверки всей цепочки подписей.
+const DEAL_OPEN = env.PEER_DEAL_OPEN !== '0';
+const DEAL_GATE = createCardGate({ perMinute: 60, perHour: 600, perDay: 5000,
+  maxCards: 1, maxBodyBytes: 20_000 });
+// Сделки платят из своего дневного лимита и своего журнала. Иначе платёж
+// модели выбирает бюджет и квитанция ждёт следующего дня.
+const DEAL_SPEND_LEDGER = path.join(DATA, 'deal-spend-ledger.jsonl');
+const DEAL_PAYMENT_POLICY = {
+  ...PAYMENT_POLICY,
+  dailyLimitAtomic: env.PEER_DEAL_DAILY_LIMIT_ATOMIC || '10000000',
+  minIntervalMs: boundedNumber(env.PEER_DEAL_MIN_PAY_INTERVAL_MS, 60_000, 0, 86_400_000),
+  maxPaymentsPerHour: boundedNumber(env.PEER_DEAL_MAX_PAYMENTS_HOUR, 6, 1, 1000),
+};
 
 // Пока сделки включены, пиру платит только лента сделок — по подписанной
 // квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
@@ -953,7 +969,8 @@ export function secureDataDirectory(dir = DATA) {
   const st = fs.lstatSync(dir);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('peer_data_dir_must_be_real_directory');
   fs.chmodSync(dir, 0o700);
-  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, QUEUE_ANSWERS, DEALS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
+  for (const file of [MEMORY, WALLET, SPEND_LEDGER, DEAL_SPEND_LEDGER, JOBS, QUEUE_ANSWERS, DEALS,
+    SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper', DEAL_SPEND_LEDGER + '.lock',
     JOURNAL, JOURNAL + '.1', INBOX, INSTANCE_LOCK, INSTANCE_LOCK + '.reaper', RECEIVED_IDS]) {
     if (!file.startsWith(dir + path.sep) || !fs.existsSync(file)) continue;
     const entry = fs.lstatSync(file);
@@ -1307,7 +1324,7 @@ async function getDealLane() {
     getFacts: () => memory?.facts || {},
     post: postDeal,
     pay: (intent) => executeAutonomousPayment({
-      intent, policy: PAYMENT_POLICY, adapter, ledgerPath: SPEND_LEDGER,
+      intent, policy: DEAL_PAYMENT_POLICY, ledgerPath: DEAL_SPEND_LEDGER,
     }),
     // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
     // Окно — от квитанции (с запасом на расхождение часов), а не «последние 100 блоков».
@@ -2063,6 +2080,14 @@ export function createServer({
             ['submission_started', 'submission_error', 'submission_uncertain'].includes(row.status)).length;
         } catch { return -1; }
       })();
+      const dealSpent = (() => {
+        try {
+          const day = utcDay(now());
+          return readLedger(DEAL_SPEND_LEDGER)
+            .filter((row) => row.day === day && ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status))
+            .reduce((sum, row) => sum + BigInt(row.amountAtomic), 0n).toString();
+        } catch { return null; }
+      })();
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({
         ok: true, name, ticks: mem.ticks || 0, address: mem.address || '',
@@ -2076,6 +2101,8 @@ export function createServer({
         dealsBlocked: params.dealCounts?.blocked ?? metrics.dealsBlocked,
         dealsTotal: params.dealCounts?.deals ?? 0, dealsSeen: params.dealCounts?.seen ?? 0,
         discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
+        dealOpen: DEAL_OPEN, dealDailyLimitAtomic: DEAL_PAYMENT_POLICY.dailyLimitAtomic,
+        dealSpentTodayAtomic: dealSpent,
         publicUrl: PUBLIC_URL || null, lastDiscovery: params.lastDiscovery || null,
         minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,
       }));
@@ -2104,6 +2131,25 @@ export function createServer({
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ ok: true, card,
         stats: { deals: counts.deals ?? 0, paid: counts.paid ?? 0, seen: counts.seen ?? 0 } }));
+    }
+    if (req.method === 'GET' && url.pathname === '/receipts') {
+      if (!dealsOn) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"deals_disabled"}');
+      }
+      // Журнал подписан ключом агента, поэтому отдаём его без пароля:
+      // проверить подпись может любой. Содержимое — только подписанные
+      // артефакты и txid, без результатов работы.
+      try {
+        const address = memory?.address || wallet?.address || '';
+        const entries = collectReceipts(readJsonl(DEALS), { address });
+        const journal = signReceiptJournal({ signer: signerFromWallet(wallet), entries });
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ ok: true, journal, entries }));
+      } catch (e) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+      }
     }
     if (req.method === 'GET' && url.pathname === '/peers') {
       if (!DISCOVERY_ON) {
@@ -2253,16 +2299,32 @@ export function createServer({
       req.on('end', async () => {
         // Подпись артефакта сильнее HMAC, но канал тот же: чужой хост не тратит
         // наш диск и не заставляет разбирать мегабайты мусора.
-        if (secret) {
+        const signed = Boolean(req.headers['x-peer-signature']);
+        if (signed) {
+          if (!secret) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            return res.end('{"ok":false,"error":"hmac_not_configured"}');
+          }
           const check = verifyMessage(secret, req.headers['x-peer-ts'], body, req.headers['x-peer-signature'], { now: now() });
           if (!check.ok) {
             countBlocked('deal_' + check.reason);
             res.writeHead(401, { 'content-type': 'application/json' });
             return res.end(JSON.stringify({ ok: false, error: check.reason }));
           }
-        } else if (!allowUnsigned || remoteListen) {
+        } else if (!DEAL_OPEN) {
           res.writeHead(401, { 'content-type': 'application/json' });
           return res.end('{"ok":false,"error":"hmac_secret_required"}');
+        }
+        // Открытый приём: лимит запросов с адреса, как у карточек.
+        if (!signed) {
+          const gate = DEAL_GATE.admit(requestIp(req),
+            { count: 1, bodyBytes: Buffer.byteLength(body, 'utf8') });
+          if (!gate.ok) {
+            countBlocked('deal_' + gate.reason);
+            res.writeHead(429, { 'content-type': 'application/json',
+              ...(gate.retryAfterMs ? { 'retry-after': String(Math.ceil(gate.retryAfterMs / 1000)) } : {}) });
+            return res.end(JSON.stringify({ ok: false, error: gate.reason }));
+          }
         }
         let input;
         try { input = JSON.parse(body); } catch {
@@ -2271,7 +2333,9 @@ export function createServer({
         }
         try {
           const lane = await getLane();
-          const out = lane.ingest({ artifact: input?.artifact, payload: input?.payload });
+          // Всё, что пришло по сети, проходит проверку подписей до записи:
+          // HMAC говорит «свой канал», подпись — «этот артефакт настоящий».
+          const out = lane.ingest({ artifact: input?.artifact, payload: input?.payload, strict: true });
           res.writeHead(out.ok ? 200 : 400, { 'content-type': 'application/json' });
           return res.end(JSON.stringify(out));
         } catch (e) {

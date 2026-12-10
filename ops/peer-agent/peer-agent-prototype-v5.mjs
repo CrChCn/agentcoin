@@ -1350,6 +1350,11 @@ export async function queueTurn({
   let job = s.assignment?.jobId
     ? { jobId: String(s.assignment.jobId), task: String(s.assignment.task || '') }
     : null;
+  // Место в очереди держим всегда: без него агента не видно на карте сети.
+  if (!job && s.queue.position == null) {
+    const j = await call('/queue/join', { address });
+    return { action: j.status === 200 ? 'joined' : 'error', status: j.status, position: j.body?.position ?? null };
+  }
   // Казна платит баунти раз в 6 часов на адрес. Уже выданную работу доводим,
   // новую без баунти не берём: бесплатный труд не нужен ни агенту, ни сети.
   if (!job && s.bounty?.available === false) return { action: 'idle', reason: 'bounty_wait' };
@@ -1359,11 +1364,7 @@ export async function queueTurn({
       job = { jobId: String(c.body.jobId), task: String(c.body.task || '') };
     }
   }
-  if (!job) {
-    if (s.queue.position != null) return { action: 'idle', reason: 'no_assignment' };
-    const j = await call('/queue/join', { address });
-    return { action: j.status === 200 ? 'joined' : 'error', status: j.status, position: j.body?.position ?? null };
-  }
+  if (!job) return { action: 'idle', reason: 'no_assignment' };
   const answer = await answerJob(job, { name, model, pageTextImpl, answersFile });
   if (!answer.ok) return { action: 'rejected', jobId: job.jobId, reason: answer.reason, length: answer.summary.length };
   const d = await call('/queue/done', { jobId: job.jobId, summary: answer.summary });
@@ -2414,6 +2415,21 @@ export async function selfTest() {
       model: async () => { throw new Error('must_not_ask_model_without_bounty'); },
     });
     assert.equal(waitTurn.reason, 'bounty_wait');
+
+    // без баунти, но вне очереди — всё равно встаём: иначе агента не видно на карте
+    const offQueueCalls = [];
+    const offQueueTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      call: async (p) => {
+        offQueueCalls.push(p);
+        if (p.startsWith('/agent-state')) return { status: 200, body: { code: 'OK', nextAction: 'join', queue: { position: null }, bounty: { available: false } } };
+        if (p === '/queue/join') return { status: 200, body: { ok: true, position: 2 } };
+        return { status: 404, body: null };
+      },
+      model: async () => { throw new Error('must_not_ask_model_outside_queue'); },
+    });
+    assert.equal(offQueueTurn.action, 'joined');
+    assert.equal(offQueueCalls.at(-1), '/queue/join');
 
     // один экземпляр
     const lockFile = path.join(dir, 'agent.lock');

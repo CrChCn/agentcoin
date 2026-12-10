@@ -20,6 +20,10 @@ id agentcoin >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr
 install -d -m 0755 "$BASE"
 install -m 0755 /tmp/peer-agent-prototype-v5.mjs "$BASE/peer-agent-prototype-v5.mjs"
 install -m 0644 /tmp/payment-adapter-node.mjs "$BASE/payment-adapter-node.mjs"
+# Модули, без которых v5 не стартует: сделка и карточка пира.
+install -m 0644 /tmp/peer-deals.mjs "$BASE/peer-deals.mjs"
+install -m 0644 /tmp/peer-deal-lane.mjs "$BASE/peer-deal-lane.mjs"
+install -m 0644 /tmp/peer-identity.mjs "$BASE/peer-identity.mjs"
 install -d -m 0750 "$ETC"
 install -d -m 0710 -o root -g agentcoin "$DATA"
 install -d -m 0700 -o agentcoin -g agentcoin "$DATA/$ROLE"

@@ -779,6 +779,9 @@ const MAX_MSG_HOUR = boundedNumber(env.PEER_MAX_MSG_HOUR, 20, 1, 10_000);
 const MAX_TICKS = boundedNumber(env.PEER_MAX_TICKS, 0, 0, Number.MAX_SAFE_INTEGER);
 const FACTS_ON = String(env.PEER_FACTS || '1') !== '0';
 const FACT_MAX_TIP_AGE = boundedNumber(env.PEER_FACT_MAX_TIP_AGE_SEC, 300, 5, 86_400);
+// Тик бывает раз в 10 минут. /health не должен показывать высоту цепи
+// десятиминутной давности, поэтому факты обновляет отдельный короткий таймер.
+const FACT_REFRESH_MS = boundedNumber(env.PEER_FACT_REFRESH_MS, 60_000, 5_000, 600_000);
 const ALLOW_PRODUCTION = env.PEER_ALLOW_PRODUCTION === '1';
 const ALLOW_WALLET_CREATE = env.PEER_ALLOW_WALLET_CREATE === '1';
 const WALLET_PASSPHRASE = env.PEER_WALLET_PASSPHRASE || '';
@@ -1028,6 +1031,7 @@ let paymentAdapter = null;
 let stopping = false;
 let server = null;
 let intervalTimer = null;
+let factsTimer = null;
 let instanceLockToken = '';
 let receivedMessageIds = new Map();
 
@@ -1083,6 +1087,11 @@ async function getPaymentAdapter() {
 /* ------------------------------------------------------------------ */
 /* Факты из ноды                                                      */
 /* ------------------------------------------------------------------ */
+
+export function factsAgeSeconds(facts, nowMs = Date.now()) {
+  const at = facts && facts.at ? Date.parse(facts.at) : NaN;
+  return Number.isFinite(at) ? Math.max(0, (nowMs - at) / 1000) : Infinity;
+}
 
 export async function loadFacts({
   nodeUrl = NODE, model = MODEL, fetchImpl = globalThis.fetch, timeoutMs = 8000,
@@ -1517,6 +1526,14 @@ const stepGate = createStepGate({
   onSkip: () => { metrics.skipped = (metrics.skipped || 0) + 1; },
 });
 
+// Обновление фактов вне тика: тик 10 минут, а возраст фактов должен
+// оставаться ниже FACT_MAX_TIP_AGE всё время, не только сразу после тика.
+async function refreshFactsIfStale() {
+  if (!FACTS_ON || !memory) return;
+  if (factsAgeSeconds(memory.facts) <= Math.max(30, FACT_MAX_TIP_AGE - 60)) return;
+  memory.facts = await loadFacts();
+}
+
 async function tick() {
   await stepGate.run(stepBody);
   if (MAX_TICKS && memory && memory.ticks >= MAX_TICKS) {
@@ -1531,7 +1548,7 @@ async function stepBody() {
       metrics.ticks = memory.ticks;
       // Факты пересчитываем по возрасту, а не только по номеру тика: при
       // тике 3 минуты «каждый десятый» давал в /health высоту на полчаса назад.
-      const factsAgeSec = memory.facts?.at ? (Date.now() - Date.parse(memory.facts.at)) / 1000 : Infinity;
+      const factsAgeSec = factsAgeSeconds(memory.facts);
       if (memory.ticks % 10 === 1 || !(factsAgeSec <= FACT_MAX_TIP_AGE)) memory.facts = await loadFacts();
       if (PAYMENT_ADAPTER_PATH) {
         try {
@@ -1930,6 +1947,7 @@ export async function shutdown(reason = 'signal') {
   stopping = true;
   params.lastAction = 'stopping';
   if (intervalTimer) { clearInterval(intervalTimer); intervalTimer = null; }
+  if (factsTimer) { clearInterval(factsTimer); factsTimer = null; }
   journal({ action: 'stop', reason });
   if (server?.listening) {
     let closed = false;
@@ -1991,6 +2009,7 @@ async function main() {
     journal({ action: 'listen', host: LISTEN, port: PORT, peers: PEERS.length, hmac: Boolean(MSG_SECRET) });
     tick();
     intervalTimer = setInterval(() => { if (!stopping) tick(); }, TICK_MS);
+    factsTimer = setInterval(() => { if (!stopping) refreshFactsIfStale().catch(() => {}); }, FACT_REFRESH_MS);
   });
 }
 

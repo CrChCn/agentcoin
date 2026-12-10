@@ -36,6 +36,11 @@ chmod 600 "$ETC/passphrase-$ROLE"
 PASS=$(cat "$ETC/passphrase-$ROLE")
 MSG=$(cat "$ETC/msg-secret")
 
+# Живой env не перезаписываем: в нём флаги сделок и прочие настройки,
+# которых нет в шаблоне ниже.
+if [ -s "$ETC/peer-$ROLE.env" ]; then
+  echo "keep existing $ETC/peer-$ROLE.env"
+else
 ( umask 077; cat > "$ETC/peer-$ROLE.env" <<EOF
 PEER_NAME=peer-$ROLE
 PEER_DATA=$DATA/$ROLE
@@ -66,6 +71,7 @@ PEER_QUEUE_NODE=$QUEUE_NODE
 PEER_ALLOWED_RECIPIENTS=$RECIPIENT
 EOF
 )
+fi
 chmod 600 "$ETC/peer-$ROLE.env"
 
 sed "s|@NODE_BIN@|$NODE_BIN|" /tmp/agentcoin-peer@.service > /etc/systemd/system/agentcoin-peer@.service

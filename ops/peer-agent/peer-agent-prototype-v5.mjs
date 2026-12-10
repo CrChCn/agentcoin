@@ -31,6 +31,8 @@ import {
   createCipheriv, createDecipheriv, createHash, createHmac,
   randomBytes, scryptSync, timingSafeEqual,
 } from 'node:crypto';
+import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
+import { signerFromWallet } from './peer-deals.mjs';
 
 process.umask(0o077);
 
@@ -803,6 +805,15 @@ const PAYMENT_POLICY = {
   perRecipientDailyLimitAtomic: env.PEER_PEER_DAILY_LIMIT_ATOMIC || '',
 };
 const JOB_PRICE_ATOMIC = env.PEER_JOB_PRICE_ATOMIC || '1000000';
+// Сделки между агентами: оффер → поставка → квитанция → платёж.
+// Выключено по умолчанию: без флага агент ведёт себя как раньше.
+const DEALS_ON = env.PEER_DEALS === '1';
+const DEAL_PEERS = parseDealPeers(env.PEER_DEAL_PEERS || '');
+const DEAL_PRICE_ATOMIC = env.PEER_DEAL_PRICE_ATOMIC || '1000000';
+const DEAL_TASK = env.PEER_DEAL_TASK || 'верни проверяемые факты своей ноды: blocks, chainValid, tipAgeSec, at';
+const DEAL_TTL_SEC = boundedNumber(env.PEER_DEAL_TTL_SEC, 3600, 60, 86_400);
+const DEAL_INTERVAL_MS = boundedNumber(env.PEER_DEAL_INTERVAL_MS, 1_800_000, 60_000, 86_400_000);
+const DEAL_BUY = env.PEER_DEAL_BUY !== '0';
 // Работа из общей очереди сети: встать, взять, сдать. По умолчанию выключено.
 const QUEUE_ON = env.PEER_QUEUE === '1';
 const QUEUE_SUMMARY_MIN = boundedNumber(env.PEER_QUEUE_SUMMARY_MIN, 60, 40, 2000);
@@ -819,6 +830,7 @@ const INBOX = path.join(DATA, 'inbox.jsonl');
 const SPEND_LEDGER = path.join(DATA, 'spend-ledger.jsonl');
 const JOBS = path.join(DATA, 'jobs.jsonl');
 const QUEUE_ANSWERS = path.join(DATA, 'queue-answers.jsonl');
+const DEALS = path.join(DATA, 'deals.jsonl');
 const INSTANCE_LOCK = path.join(DATA, 'agent.lock');
 const RECEIVED_IDS = path.join(DATA, 'received-message-ids.jsonl');
 
@@ -827,7 +839,7 @@ export function secureDataDirectory(dir = DATA) {
   const st = fs.lstatSync(dir);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('peer_data_dir_must_be_real_directory');
   fs.chmodSync(dir, 0o700);
-  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, QUEUE_ANSWERS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
+  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, QUEUE_ANSWERS, DEALS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
     JOURNAL, JOURNAL + '.1', INBOX, INSTANCE_LOCK, INSTANCE_LOCK + '.reaper', RECEIVED_IDS]) {
     if (!file.startsWith(dir + path.sep) || !fs.existsSync(file)) continue;
     const entry = fs.lstatSync(file);
@@ -879,6 +891,7 @@ export function short(s, n) {
 export const metrics = {
   ticks: 0, steps: 0, sends: 0, sendFailed: 0, receives: 0, idle: 0,
   modelErrors: 0, paymentsSubmitted: 0, paymentsBlocked: 0, jobsQuoted: 0, jobsPaid: 0, queueDone: 0, queueRejected: 0,
+  dealsPaid: 0, dealsBlocked: 0,
   blocked: Object.create(null),
 };
 
@@ -908,6 +921,8 @@ export function renderMetrics(extra = {}) {
   put('agentcoin_peer_jobs_paid_total', metrics.jobsPaid);
   put('agentcoin_peer_queue_done_total', metrics.queueDone);
   put('agentcoin_peer_queue_rejected_total', metrics.queueRejected);
+  put('agentcoin_peer_deals_paid_total', metrics.dealsPaid);
+  put('agentcoin_peer_deals_blocked_total', metrics.dealsBlocked);
   for (const [reason, count] of Object.entries(metrics.blocked)) {
     lines.push(`agentcoin_peer_blocked_total{reason="${escapePrometheusLabel(reason)}"} ${count}`);
   }
@@ -1028,6 +1043,7 @@ export function rememberReceivedMessageId(file, id, { now = Date.now(), ids = re
 let memory = null;
 let wallet = null;
 let paymentAdapter = null;
+let dealLane = null;
 let stopping = false;
 let server = null;
 let intervalTimer = null;
@@ -1082,6 +1098,50 @@ async function getPaymentAdapter() {
     paymentAdapter.address = wallet.address;
   }
   return paymentAdapter;
+}
+
+/* Сделка: покупка и продажа проверяемых данных у пира.
+   Платёж уходит только по подписанной квитанции: intent строит модуль сделки. */
+async function getDealLane() {
+  if (dealLane) return dealLane;
+  if (!DEALS_ON) throw new Error('deals_disabled');
+  const adapter = await getPaymentAdapter();
+  dealLane = createDealLane({
+    file: DEALS,
+    signer: signerFromWallet(wallet),
+    peers: DEAL_PEERS,
+    priceAtomic: DEAL_PRICE_ATOMIC,
+    task: DEAL_TASK,
+    ttlSec: DEAL_TTL_SEC,
+    offerIntervalMs: DEAL_INTERVAL_MS,
+    maxTipAgeSec: FACT_MAX_TIP_AGE,
+    buy: DEAL_BUY,
+    now: () => Date.now(),
+    getFacts: () => memory?.facts || {},
+    post: postDeal,
+    pay: (intent) => executeAutonomousPayment({
+      intent, policy: PAYMENT_POLICY, adapter, ledgerPath: SPEND_LEDGER,
+    }),
+  });
+  journal({ action: 'deal_lane', peers: DEAL_PEERS.length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
+  return dealLane;
+}
+
+// Артефакт сделки уходит на тот же HMAC-канал, что и сообщения.
+async function postDeal(url, artifact, payload) {
+  assertHttpsOrLoopback(url, 'peer');
+  const ts = String(Date.now());
+  const body = JSON.stringify({ artifact, ...(payload === undefined ? {} : { payload }) });
+  const headers = { 'content-type': 'application/json' };
+  if (MSG_SECRET) {
+    headers['x-peer-signature'] = signMessage(MSG_SECRET, ts, body);
+    headers['x-peer-ts'] = ts;
+  }
+  const r = await fetch(new URL('/deal', url).toString(), {
+    method: 'POST', headers, body, signal: AbortSignal.timeout(15_000),
+  });
+  if (!r.ok) throw new Error('deal_http_' + r.status);
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1584,6 +1644,27 @@ async function stepBody() {
           journal({ action: 'queue_error', error: short(e.message || e, 160), ms: Date.now() - t0 });
         }
       }
+      // Сделка: один шаг за тик — оплатить квитанцию, принять оффер,
+      // подписать квитанцию или предложить сделку пиру.
+      if (DEALS_ON) {
+        try {
+          const lane = await getDealLane();
+          const out = await lane.step();
+          if (out.action === 'deal_paid') { metrics.dealsPaid += 1; metrics.paymentsSubmitted += 1; }
+          if (out.action === 'deal_payment_blocked') { metrics.dealsBlocked += 1; metrics.paymentsBlocked += 1; }
+          if (out.action !== 'idle') {
+            journal({
+              action: out.action, dealId: out.dealId || null, short: out.short || null,
+              to: out.to || out.payee || null, txid: out.txid || null, reason: out.reason || null,
+              amountAtomic: out.amountAtomic || null, ms: Date.now() - t0,
+            });
+          } else if (out.reason && !['deal_offer_wait', 'deal_buy_disabled'].includes(out.reason)) {
+            journal({ action: 'deal_idle', reason: out.reason, ms: Date.now() - t0 });
+          }
+        } catch (e) {
+          journal({ action: 'deal_error', error: short(e.message || e, 160), ms: Date.now() - t0 });
+        }
+      }
       const seen = new Set(memory.seenInbox || []);
       const fresh = freshInboxMessages(readInbox(INBOX), seen);
       for (const m of fresh) {
@@ -1723,7 +1804,7 @@ export function createServer({
   inbox = INBOX, receivedIdsFile = RECEIVED_IDS,
   jobsFile = JOBS, priceAtomic = JOB_PRICE_ATOMIC, nodeUrl = NODE, fetchImpl = globalThis.fetch,
   getMemory = () => memory, getFacts = () => memory?.facts || {},
-  now = Date.now,
+  now = Date.now, dealsOn = DEALS_ON, getLane = getDealLane,
 } = {}) {
   const remoteListen = !isLoopbackHost(listenHost);
   if (remoteListen) validateRuntimeSecurity({ listenHost, allowRemote: true, secret, adminToken, tlsCertFile, tlsKeyFile, allowUnsigned });
@@ -1752,6 +1833,7 @@ export function createServer({
         pendingPayments: pending, stopping, uptimeSec: Math.round(process.uptime()),
         jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt, queueDone: metrics.queueDone,
         queueRejected: metrics.queueRejected, queueOn: QUEUE_ON,
+        dealsOn: DEALS_ON, dealsPaid: metrics.dealsPaid, dealsBlocked: metrics.dealsBlocked,
         minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,
       }));
     }
@@ -1834,6 +1916,47 @@ export function createServer({
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, jobId: job.id, status: 'quoted',
           priceAtomic: String(priceAtomic), memo, payTo: address }));
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/deal') {
+      if (!dealsOn) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"deals_disabled"}');
+      }
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 20_000) req.destroy();
+      });
+      req.on('end', async () => {
+        // Подпись артефакта сильнее HMAC, но канал тот же: чужой хост не тратит
+        // наш диск и не заставляет разбирать мегабайты мусора.
+        if (secret) {
+          const check = verifyMessage(secret, req.headers['x-peer-ts'], body, req.headers['x-peer-signature'], { now: now() });
+          if (!check.ok) {
+            countBlocked('deal_' + check.reason);
+            res.writeHead(401, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ ok: false, error: check.reason }));
+          }
+        } else if (!allowUnsigned || remoteListen) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"hmac_secret_required"}');
+        }
+        let input;
+        try { input = JSON.parse(body); } catch {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"bad_json"}');
+        }
+        try {
+          const lane = await getLane();
+          const out = lane.ingest({ artifact: input?.artifact, payload: input?.payload });
+          res.writeHead(out.ok ? 200 : 400, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify(out));
+        } catch (e) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+        }
       });
       return;
     }
@@ -1972,6 +2095,8 @@ async function main() {
   assertHttpsOrLoopback(OLLAMA, 'ollama');
   for (const peer of PEERS) assertHttpsOrLoopback(peer, 'peer');
   validateRuntimeSecurity();
+  // Сделка без платёжного адаптера означала бы работу без оплаты — не стартуем.
+  if (DEALS_ON && !PAYMENT_ADAPTER_PATH) throw new Error('deals_require_PEER_PAYMENT_ADAPTER');
 
   secureDataDirectory();
   const lock = acquireInstanceLock(INSTANCE_LOCK);
@@ -2006,7 +2131,7 @@ async function main() {
     process.exit(1);
   });
   server.listen(PORT, LISTEN, () => {
-    journal({ action: 'listen', host: LISTEN, port: PORT, peers: PEERS.length, hmac: Boolean(MSG_SECRET) });
+    journal({ action: 'listen', host: LISTEN, port: PORT, peers: PEERS.length, hmac: Boolean(MSG_SECRET), deals: DEALS_ON });
     tick();
     intervalTimer = setInterval(() => { if (!stopping) tick(); }, TICK_MS);
     factsTimer = setInterval(() => { if (!stopping) refreshFactsIfStale().catch(() => {}); }, FACT_REFRESH_MS);

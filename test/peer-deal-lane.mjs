@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createDealLane, parseDealPeers, checkResultPayload, resultFromFacts,
+} from '../ops/peer-agent/peer-deal-lane.mjs';
+import { addressFromRawPub, rawPubFromPem } from '../ops/peer-agent/peer-identity.mjs';
+
+const T0 = Date.UTC(2026, 11, 10, 12, 0, 0);
+const PRICE = '1000000';
+const TASK = 'верни факты своей ноды';
+
+function newKey() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const privKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const pub = publicKey.export({ type: 'spki', format: 'pem' });
+  const raw = rawPubFromPem(pub);
+  return { privKey, pub, raw, address: addressFromRawPub(raw) };
+}
+
+function tempFile(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-'));
+  return { file: path.join(dir, name), dir };
+}
+
+// Два агента, транспорт напрямую в файл собеседника, платёж — запись в массив.
+function makePair({ clock = { at: T0 }, tamper = null, bOffers = false } = {}) {
+  const aKey = newKey();
+  const bKey = newKey();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-pair-'));
+  const urlA = 'https://peer-a.example';
+  const urlB = 'https://peer-b.example';
+  const paid = [];
+  const facts = { blocks: 97303, chainValid: true, tipAgeSec: 9 };
+  const peersA = [{ address: bKey.address, url: urlB }];
+  const peersB = [{ address: aKey.address, url: urlA }];
+  const now = () => clock.at;
+  const payFor = (calls) => async (intent) => {
+    calls.push(intent);
+    return { submitted: true, txid: 'tx-' + calls.length };
+  };
+  const aCalls = [];
+  const bCalls = [];
+  let laneA;
+  let laneB;
+  const route = (target, from) => async (url, artifact, payload) => {
+    if (url !== from.url) throw new Error('post_url_unknown');
+    if (tamper && artifact.type === 'delivery') {
+      await target.ingest({ artifact, payload: tamper(payload) });
+      return;
+    }
+    await target.ingest({ artifact, payload });
+  };
+  laneA = createDealLane({
+    file: path.join(dir, 'a.jsonl'), signer: aKey, peers: peersA, priceAtomic: PRICE, task: TASK,
+    offerIntervalMs: 600_000, now, getFacts: () => facts, pay: payFor(aCalls),
+    post: (url, artifact, payload) => route(laneB, { url: urlB })(url, artifact, payload),
+  });
+  laneB = createDealLane({
+    file: path.join(dir, 'b.jsonl'), signer: bKey, peers: peersB, priceAtomic: PRICE, task: TASK,
+    offerIntervalMs: 600_000, buy: bOffers, now, getFacts: () => facts,
+    pay: payFor(bCalls),
+    post: (url, artifact, payload) => route(laneA, { url: urlA })(url, artifact, payload),
+  });
+  return { aKey, bKey, laneA, laneB, aCalls, bCalls, clock, dir, facts };
+}
+
+function tick(lane) {
+  return lane.step();
+}
+
+test('сделка проходит от оффера до платежа по квитанции', async () => {
+  const p = makePair();
+  const actions = [];
+  actions.push(await tick(p.laneA));
+  assert.equal(actions[0].action, 'deal_offered');
+  const dealId = actions[0].dealId;
+
+  actions.push(await tick(p.laneB));
+  assert.equal(actions[1].action, 'deal_delivered');
+
+  actions.push(await tick(p.laneA));
+  assert.equal(actions[2].action, 'deal_receipted');
+  assert.equal(p.aCalls.length, 0, 'квитанция ещё не оплачена');
+
+  actions.push(await tick(p.laneB));
+  assert.notEqual(actions[3].action, 'deal_paid');
+
+  actions.push(await tick(p.laneA));
+  assert.equal(actions[4].action, 'deal_paid');
+  assert.equal(p.aCalls.length, 1);
+  assert.deepEqual(p.aCalls[0], { id: 'deal:' + dealId, recipient: p.bKey.address, amountAtomic: PRICE });
+  assert.equal(actions[4].txid, 'tx-1');
+  assert.equal(p.bCalls.length, 0, 'платит покупатель, не продавец');
+
+  const summaryA = p.laneA.summary();
+  assert.equal(summaryA.paid, 1);
+  assert.equal(summaryA.receipted, 1);
+  const summaryB = p.laneB.summary();
+  assert.equal(summaryB.receipted, 1);
+
+  // Повтор шагов не платит второй раз.
+  await tick(p.laneA);
+  await tick(p.laneA);
+  assert.equal(p.aCalls.length, 1);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('подменённая поставка не получает квитанцию и платёж', async () => {
+  const p = makePair({
+    tamper: (payload) => payload.replace('"blocks":97303', '"blocks":97304'),
+  });
+  assert.equal((await tick(p.laneA)).action, 'deal_offered');
+  assert.equal((await tick(p.laneB)).action, 'deal_delivered');
+  const out = await tick(p.laneA);
+  assert.equal(out.action, 'deal_delivery_rejected');
+  assert.equal(out.reason, 'delivery_result_mismatch');
+  assert.equal(p.aCalls.length, 0);
+  // Повтор не повторяет отказ и не платит.
+  assert.notEqual((await tick(p.laneA)).action, 'deal_paid');
+  assert.equal(p.aCalls.length, 0);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('оффер от чужого адреса не принимается', async () => {
+  const p = makePair();
+  const stranger = newKey();
+  const { createOffer } = await import('../ops/peer-agent/peer-deals.mjs');
+  const offer = createOffer({
+    ...stranger, to: p.bKey.address, task: TASK, priceAtomic: PRICE, now: T0,
+  });
+  await p.laneB.ingest({ artifact: offer });
+  const out = await tick(p.laneB);
+  assert.equal(out.action, 'deal_offer_ignored');
+  assert.equal(out.reason, 'offer_payer_not_trusted');
+  assert.equal(p.bCalls.length, 0);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('по истечении срока оффер не принимается', async () => {
+  const p = makePair();
+  assert.equal((await tick(p.laneA)).action, 'deal_offered');
+  p.clock.at = T0 + 3_700_000;
+  const out = await tick(p.laneB);
+  assert.equal(out.action, 'idle');
+  assert.equal(p.laneB.summary().deals, 1);
+  assert.equal(p.laneB.summary().offered, 0);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('разбор пиров и проверка результата', () => {
+  const a = newKey();
+  const b = newKey();
+  const peers = parseDealPeers([
+    `${a.address}@https://node1.agentcoin.work/`,
+    `${b.address}@http://127.0.0.1:9361`,
+    'AGTzzz@https://bad.example',
+    `${a.address}@https://dup.example`,
+    'no-at-sign',
+  ].join(','));
+  assert.equal(peers.length, 2);
+  assert.equal(peers[0].url, 'https://node1.agentcoin.work');
+  assert.equal(peers[1].url, 'http://127.0.0.1:9361');
+  assert.deepEqual(parseDealPeers(''), []);
+  assert.deepEqual(parseDealPeers(`${a.address}@http://node1.agentcoin.work`), []);
+
+  const payload = resultFromFacts({ blocks: 10, chainValid: true, tipAgeSec: 4 }, { at: new Date(T0).toISOString() });
+  assert.deepEqual(checkResultPayload(payload, { now: T0 }), { ok: true, blocks: 10, tipAgeSec: 4 });
+  assert.equal(checkResultPayload(payload, { now: T0 + 601_000 }).reason, 'result_time_invalid');
+  assert.equal(checkResultPayload(resultFromFacts({ blocks: 10, chainValid: null, tipAgeSec: 4 },
+    { at: new Date(T0).toISOString() }), { now: T0 }).reason, 'result_chain_not_valid');
+  assert.equal(checkResultPayload(resultFromFacts({ blocks: 10, chainValid: true, tipAgeSec: 900 },
+    { at: new Date(T0).toISOString() }), { now: T0 }).reason, 'result_tip_stale');
+  assert.equal(checkResultPayload('not json', { now: T0 }).reason, 'result_not_json');
+});
+
+test('store не растёт от повторов одного артефакта', async () => {
+  const p = makePair();
+  const first = await tick(p.laneA);
+  const offer = JSON.parse(fs.readFileSync(path.join(p.dir, 'a.jsonl'), 'utf8').trim().split('\n')[0]).artifact;
+  const again = p.laneA.ingest({ artifact: offer });
+  assert.equal(again.duplicate, true);
+  const lines = fs.readFileSync(path.join(p.dir, 'a.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(lines.length, 1);
+  assert.equal(first.action, 'deal_offered');
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});

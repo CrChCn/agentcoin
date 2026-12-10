@@ -1,0 +1,401 @@
+/* peer-deals.mjs — проверяемая сделка между двумя агентами.
+
+   Четыре подписанных артефакта образуют цепочку:
+
+     offer    — покупатель просит работу и называет цену;
+     accept   — продавец соглашается, связан с оффером;
+     delivery — продавец отдаёт результат, хеш результата внутри;
+     receipt  — покупатель подтверждает результат и разрешает платёж.
+
+   Каждый артефакт подписан ключом ed25519. Адрес выводится из того же ключа
+   формулой core.mjs, поэтому from в артефакте — не обещание, а проверка.
+   Связь идёт по хешу: accept → offer, delivery → accept, receipt → delivery.
+   Подменить цену, результат или адресата нельзя, не сломав подпись или связь.
+
+   Платёж делает только покупатель и только по своей квитанции: receiptIntent
+   проверяет всю цепочку и отдаёт готовое намерение платежа для
+   executeAutonomousPayment.
+
+   Модуль чистый: без сети, без состояния, файлов не читает.
+*/
+'use strict';
+
+import crypto from 'node:crypto';
+import { addressFromRawPub, rawPubFromPem, rawPubKeyObject, fingerprint } from './peer-identity.mjs';
+
+export const DEAL_VERSION = 1;
+export const MAX_TTL_SEC = 7 * 24 * 3600;
+export const CLOCK_SKEW_SEC = 300;
+export const MAX_TASK_CHARS = 500;
+export const MAX_RESULT_BYTES = 4096;
+// Больше 10 000 000 AGT в одной сделке не бывает; ограничение ловит опечатку.
+export const MAX_AMOUNT_ATOMIC = 10n ** 15n;
+// Квитанция даёт время доехать до платежа, но не отменяет срок сделки.
+export const RECEIPT_PAY_GRACE_SEC = 600;
+
+const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
+const RAW_PUB_RE = /^[0-9a-f]{64}$/;
+const SIG_RE = /^[0-9a-f]{128}$/;
+const HASH_RE = /^[0-9a-f]{64}$/;
+const DEAL_ID_RE = /^[0-9a-f]{32}$/;
+const AMOUNT_RE = /^[1-9][0-9]*$/;
+
+// Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON,
+// который прислал другой агент.
+const SIGNED_FIELDS = {
+  offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce'],
+  accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt'],
+  delivery: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'acceptHash', 'resultHash', 'resultSize', 'issuedAt'],
+  receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt'],
+};
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function hashPayload(payload) {
+  const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload ?? ''), 'utf8');
+  return sha256Hex(bytes);
+}
+
+export function artifactPayload(artifact) {
+  const type = String(artifact?.type || '');
+  const fields = SIGNED_FIELDS[type];
+  if (!fields) throw new Error('artifact_type_unknown');
+  return Buffer.from(JSON.stringify(fields.map((k) => (artifact[k] === undefined ? null : artifact[k]))), 'utf8');
+}
+
+// Хеш содержания артефакта без подписи: им связываются шаги сделки.
+export function artifactHash(artifact) {
+  return sha256Hex(artifactPayload(artifact));
+}
+
+export function dealIdFor({ from, to, task, priceAtomic, issuedAt, nonce }) {
+  const payload = JSON.stringify([DEAL_VERSION, 'deal', from, to, task, priceAtomic, issuedAt, nonce]);
+  return sha256Hex(Buffer.from(payload, 'utf8')).slice(0, 32);
+}
+
+export function signerFromWallet(wallet) {
+  if (!wallet || typeof wallet.privKey !== 'string' || !wallet.privKey) {
+    throw new Error('wallet_private_key_missing');
+  }
+  let pubHex;
+  if (wallet.pub) {
+    pubHex = String(wallet.pub).length === 64 && RAW_PUB_RE.test(String(wallet.pub))
+      ? String(wallet.pub)
+      : rawPubFromPem(wallet.pub);
+  } else {
+    const pem = crypto.createPublicKey(wallet.privKey).export({ type: 'spki', format: 'pem' });
+    pubHex = rawPubFromPem(pem);
+  }
+  const address = addressFromRawPub(pubHex);
+  // Если кошелёк говорит один адрес, а ключ даёт другой — сделки не начинаем.
+  if (wallet.address && wallet.address !== address) throw new Error('wallet_address_key_mismatch');
+  return { privKey: wallet.privKey, pub: pubHex, address };
+}
+
+function resolveSigner({ privKey, pub, address }) {
+  if (!privKey) throw new Error('private_key_missing');
+  let pubHex;
+  if (!pub) {
+    const pem = crypto.createPublicKey(privKey).export({ type: 'spki', format: 'pem' });
+    pubHex = rawPubFromPem(pem);
+  } else {
+    pubHex = String(pub).length === 64 && RAW_PUB_RE.test(String(pub)) ? String(pub) : rawPubFromPem(pub);
+  }
+  const derived = addressFromRawPub(pubHex);
+  if (address && address !== derived) throw new Error('address_key_mismatch');
+  return { privKey, pub: pubHex, address: derived };
+}
+
+function signArtifact(type, fields, signer) {
+  const artifact = { v: DEAL_VERSION, type, ...fields };
+  artifact.sig = crypto.sign(null, artifactPayload(artifact), crypto.createPrivateKey(signer.privKey)).toString('hex');
+  return artifact;
+}
+
+function checkAmount(value) {
+  if (typeof value !== 'string' || !AMOUNT_RE.test(value)) return 'amount_invalid';
+  if (BigInt(value) > MAX_AMOUNT_ATOMIC) return 'amount_too_large';
+  return null;
+}
+
+function normalizeTask(task) {
+  const text = String(task ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) throw new Error('task_required');
+  if (text.length > MAX_TASK_CHARS) throw new Error('task_too_long');
+  return text;
+}
+
+function checkTime(artifact, nowSec) {
+  if (!Number.isSafeInteger(artifact.issuedAt)) return 'artifact_issued_at_invalid';
+  if (artifact.issuedAt > nowSec + CLOCK_SKEW_SEC) return 'artifact_issued_in_future';
+  if (artifact.expiresAt !== undefined) {
+    if (!Number.isSafeInteger(artifact.expiresAt)) return 'artifact_expires_at_invalid';
+    if (artifact.expiresAt <= artifact.issuedAt) return 'artifact_time_invalid';
+    if (artifact.expiresAt - artifact.issuedAt > MAX_TTL_SEC) return 'artifact_ttl_too_long';
+  }
+  return null;
+}
+
+// Общие проверки: тип, адреса, ключ, подпись. Дальше — проверки связей.
+function verifyCommon(artifact, kind, { now = Date.now(), expiredReason = '' } = {}) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!artifact || typeof artifact !== 'object') return fail('artifact_missing');
+  if (artifact.v !== DEAL_VERSION) return fail('artifact_version_unsupported');
+  if (artifact.type !== kind) return fail('artifact_type_mismatch');
+  if (!ADDRESS_RE.test(String(artifact.from || ''))) return fail('artifact_from_invalid');
+  if (!ADDRESS_RE.test(String(artifact.to || ''))) return fail('artifact_to_invalid');
+  if (artifact.from === artifact.to) return fail('artifact_self_deal');
+  if (!DEAL_ID_RE.test(String(artifact.dealId || ''))) return fail('artifact_deal_id_invalid');
+  if (!RAW_PUB_RE.test(String(artifact.pub || ''))) return fail('artifact_pub_invalid');
+  if (!SIG_RE.test(String(artifact.sig || ''))) return fail('artifact_signature_invalid');
+  if (addressFromRawPub(artifact.pub) !== artifact.from) return fail('artifact_address_key_mismatch');
+
+  const nowSec = Math.floor(now / 1000);
+  const why = checkTime(artifact, nowSec);
+  if (why) return fail(why);
+
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(null, artifactPayload(artifact), rawPubKeyObject(artifact.pub),
+      Buffer.from(artifact.sig, 'hex'));
+  } catch {
+    return fail('artifact_signature_invalid');
+  }
+  if (!sigOk) return fail('artifact_signature_mismatch');
+
+  if (expiredReason && artifact.expiresAt !== undefined && artifact.expiresAt <= nowSec) {
+    return fail(expiredReason);
+  }
+  return { ok: true, dealId: artifact.dealId, fingerprint: fingerprint(artifact.pub) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Шаги сделки                                                        */
+/* ------------------------------------------------------------------ */
+
+export function createOffer({
+  privKey, pub, address, to, task, priceAtomic, ttlSec = 3600, now = Date.now(), nonce,
+} = {}) {
+  const signer = resolveSigner({ privKey, pub, address });
+  if (!ADDRESS_RE.test(String(to || ''))) throw new Error('offer_to_invalid');
+  if (to === signer.address) throw new Error('artifact_self_deal');
+  const text = normalizeTask(task);
+  const amount = String(priceAtomic ?? '');
+  const amountWhy = checkAmount(amount);
+  if (amountWhy) throw new Error(amountWhy);
+  const ttl = Math.floor(Number(ttlSec));
+  if (!Number.isFinite(ttl) || ttl < 60 || ttl > MAX_TTL_SEC) throw new Error('ttl_out_of_range');
+  const issuedAt = Math.floor(now / 1000);
+  const nonceHex = nonce === undefined ? crypto.randomBytes(16).toString('hex') : String(nonce);
+  if (!/^[0-9a-f]{16,64}$/.test(nonceHex)) throw new Error('offer_nonce_invalid');
+  const dealId = dealIdFor({ from: signer.address, to, task: text, priceAtomic: amount, issuedAt, nonce: nonceHex });
+  return signArtifact('offer', {
+    dealId, from: signer.address, pub: signer.pub, to, task: text, priceAtomic: amount,
+    issuedAt, expiresAt: issuedAt + ttl, nonce: nonceHex,
+  }, signer);
+}
+
+export function verifyOffer(offer, { now = Date.now(), expectFrom = '', expectTo = '' } = {}) {
+  const out = verifyCommon(offer, 'offer', { now, expiredReason: 'offer_expired' });
+  if (!out.ok) return out;
+  const task = String(offer.task ?? '');
+  if (!task || task.length > MAX_TASK_CHARS) return { ok: false, reason: 'offer_task_invalid' };
+  const amountWhy = checkAmount(offer.priceAtomic);
+  if (amountWhy) return { ok: false, reason: amountWhy };
+  if (!/^[0-9a-f]{16,64}$/.test(String(offer.nonce || ''))) return { ok: false, reason: 'offer_nonce_invalid' };
+  if (expectFrom && offer.from !== expectFrom) return { ok: false, reason: 'offer_wrong_payer' };
+  if (expectTo && offer.to !== expectTo) return { ok: false, reason: 'offer_wrong_seller' };
+  // Номер сделки выводится из условий: та же подпись с другой ценой не пройдёт.
+  const expected = dealIdFor(offer);
+  if (expected !== offer.dealId) return { ok: false, reason: 'offer_deal_id_mismatch' };
+  return { ...out, dealId: offer.dealId, payer: offer.from, seller: offer.to, priceAtomic: offer.priceAtomic };
+}
+
+export function createAccept(offer, {
+  privKey, pub, address, ttlSec = 3600, now = Date.now(),
+} = {}) {
+  const signer = resolveSigner({ privKey, pub, address });
+  const check = verifyOffer(offer, { now });
+  if (!check.ok) throw new Error('accept_offer_invalid:' + check.reason);
+  if (signer.address !== offer.to) throw new Error('accept_signer_not_seller');
+  const issuedAt = Math.floor(now / 1000);
+  const ttl = Math.floor(Number(ttlSec));
+  const expiresAt = Math.min(issuedAt + Math.max(60, Number.isFinite(ttl) ? ttl : 3600), offer.expiresAt);
+  return signArtifact('accept', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub, to: offer.from,
+    offerHash: artifactHash(offer), issuedAt, expiresAt,
+  }, signer);
+}
+
+export function verifyAccept(accept, { offer, now = Date.now() } = {}) {
+  const out = verifyCommon(accept, 'accept', { now, expiredReason: 'accept_expired' });
+  if (!out.ok) return out;
+  if (!offer) return { ok: false, reason: 'offer_missing' };
+  const offerOut = verifyOffer(offer, { now });
+  if (!offerOut.ok) return { ok: false, reason: 'offer_invalid:' + offerOut.reason };
+  if (accept.dealId !== offer.dealId) return { ok: false, reason: 'accept_deal_mismatch' };
+  if (accept.offerHash !== artifactHash(offer)) return { ok: false, reason: 'accept_offer_mismatch' };
+  if (accept.from !== offer.to) return { ok: false, reason: 'accept_signer_not_seller' };
+  if (accept.to !== offer.from) return { ok: false, reason: 'accept_payer_mismatch' };
+  if (accept.expiresAt > offer.expiresAt) return { ok: false, reason: 'accept_outlives_offer' };
+  return { ...out, seller: accept.from, payer: accept.to, priceAtomic: offer.priceAtomic };
+}
+
+export function createDelivery(accept, {
+  payload, privKey, pub, address, now = Date.now(),
+} = {}) {
+  const signer = resolveSigner({ privKey, pub, address });
+  const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload ?? ''), 'utf8');
+  if (!bytes.length) throw new Error('delivery_payload_empty');
+  if (bytes.length > MAX_RESULT_BYTES) throw new Error('delivery_payload_too_large');
+  if (signer.address !== accept?.from) throw new Error('delivery_signer_not_seller');
+  return signArtifact('delivery', {
+    dealId: accept.dealId, from: signer.address, pub: signer.pub, to: accept.to,
+    acceptHash: artifactHash(accept), resultHash: hashPayload(bytes), resultSize: bytes.length,
+    issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifyDelivery(delivery, { accept, payload, now = Date.now() } = {}) {
+  const out = verifyCommon(delivery, 'delivery', { now });
+  if (!out.ok) return out;
+  if (!accept) return { ok: false, reason: 'accept_missing' };
+  if (delivery.dealId !== accept.dealId) return { ok: false, reason: 'delivery_deal_mismatch' };
+  if (delivery.acceptHash !== artifactHash(accept)) return { ok: false, reason: 'delivery_accept_mismatch' };
+  if (delivery.from !== accept.from) return { ok: false, reason: 'delivery_signer_not_seller' };
+  if (delivery.to !== accept.to) return { ok: false, reason: 'delivery_payer_mismatch' };
+  // Просроченную поставку не принимаем: срок согласия задаёт дедлайн.
+  if (delivery.issuedAt > accept.expiresAt + CLOCK_SKEW_SEC) return { ok: false, reason: 'delivery_after_deadline' };
+  if (!Number.isSafeInteger(delivery.resultSize) || delivery.resultSize <= 0 ||
+      delivery.resultSize > MAX_RESULT_BYTES) return { ok: false, reason: 'delivery_size_invalid' };
+  if (!HASH_RE.test(String(delivery.resultHash || ''))) return { ok: false, reason: 'delivery_result_hash_invalid' };
+  if (payload !== undefined) {
+    const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload ?? ''), 'utf8');
+    if (bytes.length !== delivery.resultSize) return { ok: false, reason: 'delivery_size_mismatch' };
+    if (hashPayload(bytes) !== delivery.resultHash) return { ok: false, reason: 'delivery_result_mismatch' };
+  }
+  return { ...out, seller: delivery.from, payer: delivery.to };
+}
+
+// Квитанция подписывает ровно ту сумму, что стоит в оффере, и только после
+// проверки поставки: покупатель подтверждает результат, а не обещание.
+export function createReceiptFor(offer, accept, delivery, signerWallet, { payload, now = Date.now() } = {}) {
+  if (!offer || !accept || !delivery) throw new Error('deal_chain_incomplete');
+  const check = verifyDelivery(delivery, { accept, payload, now });
+  if (!check.ok) throw new Error('receipt_delivery_invalid:' + check.reason);
+  if (delivery.to !== offer.from) throw new Error('receipt_payer_mismatch');
+  const signer = resolveSigner(signerWallet || {});
+  if (signer.address !== offer.from) throw new Error('receipt_signer_not_payer');
+  return signArtifact('receipt', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub, to: offer.to,
+    deliveryHash: artifactHash(delivery), amountAtomic: offer.priceAtomic,
+    issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifyReceipt(receipt, { delivery, accept, offer, now = Date.now() } = {}) {
+  const out = verifyCommon(receipt, 'receipt', { now });
+  if (!out.ok) return out;
+  if (!delivery) return { ok: false, reason: 'delivery_missing' };
+  const deliveryOut = verifyDelivery(delivery, { accept, now });
+  if (!deliveryOut.ok) return { ok: false, reason: 'delivery_invalid:' + deliveryOut.reason };
+  if (receipt.dealId !== delivery.dealId) return { ok: false, reason: 'receipt_deal_mismatch' };
+  if (receipt.deliveryHash !== artifactHash(delivery)) return { ok: false, reason: 'receipt_delivery_mismatch' };
+  if (receipt.from !== delivery.to) return { ok: false, reason: 'receipt_signer_not_payer' };
+  if (receipt.to !== delivery.from) return { ok: false, reason: 'receipt_payee_mismatch' };
+  const amountWhy = checkAmount(receipt.amountAtomic);
+  if (amountWhy) return { ok: false, reason: amountWhy };
+  if (offer) {
+    if (receipt.amountAtomic !== offer.priceAtomic) return { ok: false, reason: 'receipt_amount_mismatch' };
+    if (receipt.to !== offer.to) return { ok: false, reason: 'receipt_payee_mismatch' };
+    if (receipt.from !== offer.from) return { ok: false, reason: 'receipt_payer_mismatch' };
+  }
+  if (accept && receipt.issuedAt > accept.expiresAt + CLOCK_SKEW_SEC) {
+    return { ok: false, reason: 'receipt_after_deadline' };
+  }
+  return { ...out, payer: receipt.from, payee: receipt.to, amountAtomic: receipt.amountAtomic };
+}
+
+/* ------------------------------------------------------------------ */
+/* Состояние сделки                                                   */
+/* ------------------------------------------------------------------ */
+
+/* Каждый артефакт проверяем на момент его подписи, а не на "сейчас":
+   подпись была верна тогда, и просрочка сегодня не делает её подделкой.
+   Срок сделки — отдельное состояние, его видно по status. */
+export function dealStatus(events, { now = Date.now() } = {}) {
+  const list = Array.isArray(events) ? events.filter((e) => e && typeof e === 'object') : [];
+  const ofType = (type) => list.filter((e) => e.type === type);
+
+  const offers = ofType('offer');
+  if (offers.length > 1) return { ok: false, reason: 'deal_offer_duplicated' };
+  if (!offers.length) return { ok: false, reason: 'deal_offer_missing' };
+  const offer = offers[0];
+  const offerOut = verifyOffer(offer, { now: Number(offer.issuedAt) * 1000 });
+  if (!offerOut.ok) return { ok: false, reason: offerOut.reason };
+
+  const nowSec = Math.floor(now / 1000);
+  const accepts = ofType('accept');
+  if (accepts.length > 1) return { ok: false, reason: 'deal_accept_duplicated' };
+  const base = { ok: true, offer, dealId: offer.dealId, payer: offer.from, seller: offer.to,
+    priceAtomic: offer.priceAtomic, task: offer.task };
+  if (!accepts.length) {
+    return { ...base, status: nowSec > offer.expiresAt ? 'expired' : 'offered' };
+  }
+  const accept = accepts[0];
+  const acceptOut = verifyAccept(accept, { offer, now: Number(accept.issuedAt) * 1000 });
+  if (!acceptOut.ok) return { ok: false, reason: acceptOut.reason };
+
+  const deliveries = ofType('delivery');
+  if (deliveries.length > 1) return { ok: false, reason: 'deal_delivery_duplicated' };
+  const accepted = { ...base, accept };
+  if (!deliveries.length) {
+    return { ...accepted, status: nowSec > accept.expiresAt ? 'expired' : 'accepted' };
+  }
+  const delivery = deliveries[0];
+  const deliveryOut = verifyDelivery(delivery, { accept, now: Number(delivery.issuedAt) * 1000 });
+  if (!deliveryOut.ok) return { ok: false, reason: deliveryOut.reason };
+  const delivered = { ...accepted, delivery };
+  if (!ofType('receipt').length) {
+    return { ...delivered, status: nowSec > accept.expiresAt ? 'expired' : 'delivered' };
+  }
+  if (ofType('receipt').length > 1) return { ok: false, reason: 'deal_receipt_duplicated' };
+  const receipt = ofType('receipt')[0];
+  const receiptOut = verifyReceipt(receipt, { delivery, accept, offer, now: Number(receipt.issuedAt) * 1000 });
+  if (!receiptOut.ok) return { ok: false, reason: receiptOut.reason };
+  return { ...delivered, receipt, status: 'receipted' };
+}
+
+// Намерение платежа из подписанной квитанции. Платёж разрешён только здесь:
+// цепочка проверена, цена совпадает с оффером, получатель — продавец.
+export function receiptIntent(receipt, { offer, accept, delivery, payload, now = Date.now() } = {}) {
+  if (!offer || !accept || !delivery) return { ok: false, reason: 'deal_chain_incomplete' };
+  if (!Number.isSafeInteger(receipt?.issuedAt)) return { ok: false, reason: 'artifact_issued_at_invalid' };
+  const nowSec = Math.floor(now / 1000);
+  // Квитанция из будущего не разрешает платёж, даже если всё остальное сходится.
+  if (receipt.issuedAt > nowSec + CLOCK_SKEW_SEC) return { ok: false, reason: 'receipt_issued_in_future' };
+  const at = receipt.issuedAt * 1000;
+  const status = dealStatus([offer, accept, delivery, receipt], { now: at });
+  if (!status.ok) return { ok: false, reason: status.reason };
+  if (status.status !== 'receipted') return { ok: false, reason: 'deal_not_receipted' };
+  const out = verifyReceipt(receipt, { delivery, accept, offer, now: at });
+  if (!out.ok) return { ok: false, reason: out.reason };
+  if (payload !== undefined) {
+    const deliveryOut = verifyDelivery(delivery, { accept, payload, now: at });
+    if (!deliveryOut.ok) return { ok: false, reason: deliveryOut.reason };
+  }
+  if (nowSec > accept.expiresAt + RECEIPT_PAY_GRACE_SEC) return { ok: false, reason: 'deal_payment_window_closed' };
+  return {
+    ok: true,
+    intent: { id: 'deal:' + offer.dealId, recipient: offer.to, amountAtomic: offer.priceAtomic },
+    dealId: offer.dealId, payer: offer.from, payee: offer.to, amountAtomic: offer.priceAtomic,
+  };
+}
+
+// Короткая строка для журнала: полный адрес в лог не нужен.
+export function shortDeal(dealId) {
+  const id = String(dealId || '');
+  return id ? id.slice(0, 12) + '…' + id.slice(-4) : 'none';
+}

@@ -1,0 +1,323 @@
+/* peer-deal-lane.mjs — один шаг сделки за тик.
+
+   Модуль держит файл артефактов (deals.jsonl) и решает, что сделать сейчас:
+   оплатить готовую квитанцию, принять оффер и поставить результат, подписать
+   квитанцию на принятую поставку или предложить новую сделку пиру.
+   Один тик — одно действие: так платёж не смешивается с болтовнёй и виден в
+   журнале отдельной строкой.
+
+   Сеть и деньги снаружи: post(url, artifact, payload) и pay(intent) приходят
+   из v5. Здесь нет ключей в логах и нет обращений к модели.
+
+   Подписи и правила — в peer-deals.mjs; тут только порядок шагов и хранение.
+*/
+'use strict';
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  createOffer, createAccept, createDelivery, createReceiptFor, dealStatus, receiptIntent,
+  verifyDelivery, artifactHash, shortDeal,
+} from './peer-deals.mjs';
+import { checkEndpoint } from './peer-identity.mjs';
+
+export const DEFAULT_TASK = 'верни проверяемые факты своей ноды: blocks, chainValid, tipAgeSec, at';
+export const MAX_ROWS = 4000;
+export const MAX_RETRY_ATTEMPTS = 3;
+export const PAYMENT_RETRY_MS = 900_000;
+export const MAX_RESULT_AGE_SEC = 600;
+
+const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
+
+// Пиры для сделок: "AGT…@https://host". Адрес нужен, чтобы платить только
+// своим, URL — чтобы отправить артефакт.
+export function parseDealPeers(spec) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of String(spec || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    const at = raw.indexOf('@');
+    if (at < 0) continue;
+    const address = raw.slice(0, at);
+    const url = raw.slice(at + 1).replace(/\/+$/, '');
+    if (!ADDRESS_RE.test(address) || seen.has(address)) continue;
+    if (checkEndpoint(url)) continue;
+    seen.add(address);
+    out.push({ address, url });
+  }
+  return out.slice(0, 8);
+}
+
+export function resultFromFacts(facts = {}, { at = new Date().toISOString() } = {}) {
+  return JSON.stringify({
+    blocks: Number.isSafeInteger(facts.blocks) ? facts.blocks : null,
+    chainValid: typeof facts.chainValid === 'boolean' ? facts.chainValid : null,
+    tipAgeSec: typeof facts.tipAgeSec === 'number' && Number.isFinite(facts.tipAgeSec) ? Math.round(facts.tipAgeSec) : null,
+    at,
+  });
+}
+
+// Покупатель платит только за то, что может проверить сам.
+export function checkResultPayload(payload, { maxTipAgeSec = 300, now = Date.now() } = {}) {
+  if (typeof payload !== 'string' || !payload) return { ok: false, reason: 'result_missing' };
+  let body;
+  try { body = JSON.parse(payload); } catch { return { ok: false, reason: 'result_not_json' }; }
+  if (!body || typeof body !== 'object') return { ok: false, reason: 'result_not_object' };
+  if (!Number.isSafeInteger(body.blocks) || body.blocks < 0) return { ok: false, reason: 'result_blocks_invalid' };
+  if (body.chainValid !== true) return { ok: false, reason: 'result_chain_not_valid' };
+  if (!Number.isFinite(body.tipAgeSec) || body.tipAgeSec < 0 || body.tipAgeSec > maxTipAgeSec) {
+    return { ok: false, reason: 'result_tip_stale' };
+  }
+  const stamp = Date.parse(String(body.at || ''));
+  if (!Number.isFinite(stamp) || Math.abs(now - stamp) > MAX_RESULT_AGE_SEC * 1000) {
+    return { ok: false, reason: 'result_time_invalid' };
+  }
+  return { ok: true, blocks: body.blocks, tipAgeSec: Math.round(body.tipAgeSec) };
+}
+
+function readJsonl(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+}
+
+export function createDealLane({
+  file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
+  ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, buy = true,
+  post = async () => {}, getFacts = () => ({}),
+  pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
+  journal = () => {}, now = Date.now,
+} = {}) {
+  if (!file || typeof file !== 'string') throw new Error('deal_file_required');
+  if (!signer || !ADDRESS_RE.test(String(signer.address || ''))) throw new Error('deal_signer_required');
+  if (!Array.isArray(peers)) throw new Error('deal_peers_invalid');
+
+  let hashes = null;
+
+  function rows() {
+    return readJsonl(file);
+  }
+
+  function append(row) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(row) + '\n', { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch {}
+  }
+
+  function knownHashes() {
+    if (!hashes) hashes = new Set(rows().filter((r) => r.kind === 'artifact').map((r) => r.hash));
+    return hashes;
+  }
+
+  function artifactsOf(list) {
+    return list.filter((r) => r.kind === 'artifact').map((r) => r.artifact);
+  }
+
+  function group(list) {
+    const map = new Map();
+    for (const row of list) {
+      if (row.kind !== 'artifact' || !row.artifact?.dealId) continue;
+      if (!map.has(row.artifact.dealId)) map.set(row.artifact.dealId, []);
+      map.get(row.artifact.dealId).push(row);
+    }
+    return map;
+  }
+
+  function statusOf(dealId) {
+    return dealStatus(artifactsOf(rows().filter((r) => r.dealId === dealId)), { now: now() });
+  }
+
+  function ingest({ artifact, payload } = {}) {
+    if (!artifact || typeof artifact !== 'object') return { ok: false, reason: 'artifact_missing' };
+    const type = String(artifact.type || '');
+    if (!['offer', 'accept', 'delivery', 'receipt'].includes(type)) {
+      return { ok: false, reason: 'artifact_type_unknown' };
+    }
+    let hash;
+    try { hash = artifactHash(artifact); } catch { return { ok: false, reason: 'artifact_malformed' }; }
+    if (knownHashes().has(hash)) {
+      return { ok: true, duplicate: true, type, dealId: artifact.dealId || null };
+    }
+    if (rows().length >= MAX_ROWS) return { ok: false, reason: 'deal_store_full' };
+    if (payload !== undefined && payload !== null) {
+      if (typeof payload !== 'string' || Buffer.byteLength(payload) > 4096) {
+        return { ok: false, reason: 'deal_payload_invalid' };
+      }
+    }
+    append({
+      kind: 'artifact', at: now(), hash, dealId: String(artifact.dealId || ''), type,
+      artifact, ...(typeof payload === 'string' && payload ? { payload } : {}),
+    });
+    knownHashes().add(hash);
+    const status = statusOf(String(artifact.dealId || ''));
+    return { ok: true, type, dealId: artifact.dealId, status: status.ok ? status.status : status.reason };
+  }
+
+  async function deliverTo(url, artifact, payload) {
+    await post(url, artifact, payload);
+  }
+
+  function skipReason(list, dealId, kind) {
+    return list.some((r) => r.dealId === dealId && r.kind === kind);
+  }
+
+  function openOwnOffer(list) {
+    const own = list.filter((r) => r.kind === 'artifact' && r.type === 'offer' && r.artifact.from === signer.address);
+    if (!own.length) return 0;
+    return Math.max(...own.map((r) => Number(r.artifact.issuedAt) || 0)) * 1000;
+  }
+
+  async function step() {
+    const list = rows();
+    const byDeal = group(list);
+    const entries = [...byDeal.entries()];
+    const statuses = entries.map(([dealId, dealRows]) => ({
+      dealId, dealRows, rows: dealRows, status: dealStatus(artifactsOf(dealRows), { now: now() }),
+    }));
+
+    // 1. Платёж по подписанной квитанции. Только покупатель, только один раз.
+    for (const { dealId, dealRows, status } of statuses) {
+      if (!status.ok || status.status !== 'receipted') continue;
+      if (status.payer !== signer.address) continue;
+      // Отметку об оплате ищем по номеру сделки, а не только среди артефактов:
+      // иначе оплаченная сделка платилась бы каждый тик.
+      const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
+      if (paid.length) continue;
+      const attempts = list.filter((r) => r.dealId === dealId && r.kind === 'payment_blocked');
+      if (attempts.length >= MAX_RETRY_ATTEMPTS) continue;
+      const last = attempts.at(-1);
+      if (last && now() - Number(last.at || 0) < PAYMENT_RETRY_MS) continue;
+      const deliveryRow = dealRows.find((r) => r.kind === 'artifact' && r.type === 'delivery');
+      const out = receiptIntent(status.receipt, {
+        offer: status.offer, accept: status.accept, delivery: status.delivery,
+        payload: deliveryRow?.payload, now: now(),
+      });
+      if (!out.ok) {
+        append({ kind: 'payment_blocked', at: now(), dealId, reason: out.reason });
+        return { action: 'deal_payment_blocked', dealId, reason: out.reason, short: shortDeal(dealId) };
+      }
+      let result;
+      try {
+        result = await pay(out.intent, { dealId });
+      } catch {
+        result = { submitted: false, reason: 'payment_error' };
+      }
+      const row = {
+        kind: result?.submitted ? 'paid' : 'payment_blocked', at: now(), dealId,
+        txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),
+        payee: out.payee, amountAtomic: out.amountAtomic,
+      };
+      append(row);
+      return {
+        action: result?.submitted ? 'deal_paid' : 'deal_payment_blocked', dealId, short: shortDeal(dealId),
+        txid: row.txid, reason: row.reason, payee: out.payee, amountAtomic: out.amountAtomic,
+      };
+    }
+
+    // 2. Оффер нам: принять и поставить проверяемый результат.
+    for (const { dealId, dealRows, status } of statuses) {
+      if (!status.ok || status.status !== 'offered') continue;
+      if (status.seller !== signer.address) continue;
+      if (skipReason(list, dealId, 'offer_ignored')) continue;
+      const payer = peers.find((p) => p.address === status.payer);
+      if (!payer) {
+        append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_payer_not_trusted' });
+        return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId), reason: 'offer_payer_not_trusted' };
+      }
+      let accept;
+      let delivery;
+      const payload = resultFromFacts(getFacts(), { at: new Date(now()).toISOString() });
+      try {
+        accept = createAccept(status.offer, { ...signer, now: now() });
+        delivery = createDelivery(accept, { payload, ...signer, now: now() });
+      } catch (e) {
+        return { action: 'deal_accept_failed', dealId, short: shortDeal(dealId),
+          reason: String(e?.message || 'accept_failed').slice(0, 120) };
+      }
+      try {
+        await deliverTo(payer.url, accept);
+        await deliverTo(payer.url, delivery, payload);
+      } catch (e) {
+        return { action: 'deal_delivery_failed', dealId, short: shortDeal(dealId),
+          reason: String(e?.message || 'post_failed').slice(0, 120) };
+      }
+      ingest({ artifact: accept });
+      ingest({ artifact: delivery, payload });
+      return { action: 'deal_delivered', dealId, short: shortDeal(dealId), payer: status.payer,
+        priceAtomic: status.priceAtomic };
+    }
+
+    // 3. Поставка нам: проверить результат и подписать квитанцию.
+    for (const { dealId, dealRows, status } of statuses) {
+      if (!status.ok || status.status !== 'delivered') continue;
+      if (status.payer !== signer.address) continue;
+      if (skipReason(list, dealId, 'delivery_rejected')) continue;
+      const seller = peers.find((p) => p.address === status.seller);
+      if (!seller) continue;
+      const deliveryRow = dealRows.find((r) => r.kind === 'artifact' && r.type === 'delivery');
+      const payload = deliveryRow?.payload;
+      // Сначала байты против подписи продавца, потом содержимое.
+      const bytes = verifyDelivery(status.delivery, { accept: status.accept, payload, now: now() });
+      const check = bytes.ok ? checkResultPayload(payload, { maxTipAgeSec, now: now() }) : bytes;
+      if (!check.ok) {
+        append({ kind: 'delivery_rejected', at: now(), dealId, reason: check.reason });
+        return { action: 'deal_delivery_rejected', dealId, short: shortDeal(dealId), reason: check.reason };
+      }
+      const receipt = createReceiptFor(status.offer, status.accept, status.delivery, signer, { payload, now: now() });
+      try {
+        await deliverTo(seller.url, receipt);
+      } catch (e) {
+        return { action: 'deal_receipt_failed', dealId, short: shortDeal(dealId),
+          reason: String(e?.message || 'post_failed').slice(0, 120) };
+      }
+      ingest({ artifact: receipt });
+      return { action: 'deal_receipted', dealId, short: shortDeal(dealId), payee: status.seller,
+        amountAtomic: status.priceAtomic, blocks: check.blocks };
+    }
+
+    // 4. Новый оффер: не чаще интервала и только своим пирам.
+    if (!buy) return { action: 'idle', reason: 'deal_buy_disabled' };
+    if (!peers.length) return { action: 'idle', reason: 'deal_peers_not_configured' };
+    const lastOwn = openOwnOffer(list);
+    if (lastOwn && now() - lastOwn < offerIntervalMs) return { action: 'idle', reason: 'deal_offer_wait' };
+    const count = list.filter((r) => r.kind === 'artifact' && r.type === 'offer' && r.artifact.from === signer.address).length;
+    const target = peers[count % peers.length];
+    let offer;
+    try {
+      offer = createOffer({
+        ...signer, to: target.address, task, priceAtomic, ttlSec, now: now(),
+      });
+    } catch (e) {
+      return { action: 'deal_offer_failed', reason: String(e?.message || 'offer_failed').slice(0, 120) };
+    }
+    try {
+      await deliverTo(target.url, offer);
+    } catch (e) {
+      return { action: 'deal_offer_failed', to: target.address,
+        reason: String(e?.message || 'post_failed').slice(0, 120) };
+    }
+    ingest({ artifact: offer });
+    return { action: 'deal_offered', dealId: offer.dealId, short: shortDeal(offer.dealId),
+      to: target.address, priceAtomic };
+  }
+
+  function summary() {
+    const list = rows();
+    const byDeal = group(list);
+    const counts = { deals: byDeal.size, offered: 0, accepted: 0, delivered: 0, receipted: 0, paid: 0, blocked: 0 };
+    for (const [, dealRows] of byDeal) {
+      const status = dealStatus(artifactsOf(dealRows), { now: now() });
+      if (status.ok && counts[status.status] !== undefined) counts[status.status] += 1;
+    }
+    counts.paid = list.filter((r) => r.kind === 'paid').length;
+    counts.blocked = list.filter((r) => r.kind === 'payment_blocked').length;
+    return counts;
+  }
+
+  return { detail: { file, address: signer.address, peers: peers.map((p) => p.address), buy },
+    ingest, step, summary, statusOf };
+}

@@ -25,6 +25,18 @@ export const MAX_GOSSIP_BODY_BYTES = 128 * 1024;
 export const CHALLENGE_MAX_SKEW_MS = 120000;
 export const DEFAULT_INTERVAL_MS = 45000;
 export const DEFAULT_FANOUT = 3;
+export const DEFAULT_MAX_PER_DOMAIN = 8;
+
+/* Грубая защита от одного оператора: группируем записи по домену (две последние
+   метки). Это не Sybil-защита, а ограничитель разнообразия. */
+export function domainOf(url) {
+  try {
+    const host = new URL(String(url)).hostname.toLowerCase();
+    const parts = host.split('.');
+    if (parts.length <= 2) return host;
+    return parts.slice(-2).join('.');
+  } catch { return ''; }
+}
 
 export function endpointChallengeText(nodeId, nonce, ts) {
   return `peer-endpoint|${nodeId}|${nonce}|${ts}`;
@@ -59,11 +71,12 @@ export function verifyEndpointChallenge(msg, { identityPub, nodeId, now = Date.n
 
 /* ---------- хранилище ---------- */
 export class PeerStore {
-  constructor(dataDir, { maxRecords = MAX_STORE_RECORDS, now = () => Date.now() } = {}) {
+  constructor(dataDir, { maxRecords = MAX_STORE_RECORDS, maxPerDomain = DEFAULT_MAX_PER_DOMAIN, now = () => Date.now() } = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.file = path.join(dataDir, 'peer-records.json');
     this.tmp = this.file + '.tmp';
     this.maxRecords = Math.max(1, Number(maxRecords) || MAX_STORE_RECORDS);
+    this.maxPerDomain = Math.max(1, Number(maxPerDomain) || DEFAULT_MAX_PER_DOMAIN);
     this.now = now;
     this.records = new Map(); // nodeId → record
     this.load();
@@ -149,6 +162,12 @@ export class PeerStore {
   upsert(record) {
     const have = this.records.get(record.nodeId);
     if (have && have.seq >= record.seq) return { ok: false, reason: 'stale_seq' };
+    if (!have) {
+      const domain = domainOf(record.url);
+      let same = 0;
+      for (const r of this.records.values()) if (r.nodeId !== record.nodeId && domainOf(r.url) === domain) same++;
+      if (same >= this.maxPerDomain) return { ok: false, reason: 'domain_cap' };
+    }
     this.records.set(record.nodeId, record);
     this.prune();
     this.save();

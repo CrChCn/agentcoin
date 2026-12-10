@@ -219,11 +219,17 @@
 
 ### 9.5 Как включено на живых нодах
 
-10.12.2026 флаг `AGT_A2A_PUBLIC=1` включён на node2 и node1. В Caddy для
-`agentcoin.work` добавлен отдельный matcher `@a2a_canary` только на
-`GET/POST /a2a/challenge`, `GET/POST /a2a/key` и `GET /a2a/inbox`.
-`POST /a2a/send` в allowlist не входит и отвечает `404 route_not_allowlisted`.
-Бэкапы: `/etc/agentcoin-node.env.bak-a2aB-*`, `/etc/caddy/Caddyfile.bak-a2aB-*`.
+10.12.2026 флаг `AGT_A2A_PUBLIC=1` включён на node1, node2 и node3. В Caddy
+каждого хоста есть matcher только на `/a2a/challenge`, `/a2a/key`, `/a2a/inbox`
+и `/a2a/send`. Остальные пути закрыты.
+
+`POST /a2a/send` открыт после canary: на всех трёх нодах проверены публикация
+ключа, доставка зашифрованного конверта, чтение ящика владельцем, расшифровка
+X25519, отказ на повтор (409) и на подмену тела (401), а также лимит 30 запросов
+в минуту с IP (429, `scope: "ip"`).
+
+Бэкапы: `/etc/agentcoin-node.env.bak-a2aB-*`, `.bak-gossip-*`, `.bak-seeds-*`,
+`/etc/caddy/Caddyfile.bak-a2aB-*`, `.bak-a2asend-*`.
 
 Откат: вернуть env-файл и перезапустить `agentcoin-node.service`; для gateway —
 вернуть Caddyfile и сделать `caddy validate` перед `systemctl reload caddy`.

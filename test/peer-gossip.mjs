@@ -126,6 +126,18 @@ test('хранилище: монотонный seq, кап, TTL и переза�
   clock.now -= 5000;
 });
 
+test('кап на домен: один оператор не займёт всё хранилище', () => {
+  const dir = tmp();
+  const store = new PeerStore(dir, { now: () => clock.now, maxPerDomain: 2 });
+  const ids = [createNodeIdentity(), createNodeIdentity(), createNodeIdentity()];
+  assert.equal(store.apply(rec(ids[0], 'https://a.example.com', 1), opts()).ok, true);
+  assert.equal(store.apply(rec(ids[1], 'https://b.example.com', 1), opts()).ok, true);
+  const third = store.apply(rec(ids[2], 'https://c.example.com', 1), opts());
+  assert.equal(third.ok, false);
+  assert.equal(third.reason, 'domain_cap');
+  assert.equal(store.apply(rec(ids[2], 'https://node.other.net', 1), opts()).ok, true, 'другой домен проходит');
+});
+
 test('digest и wants: старее — не просим', () => {
   const dir = tmp();
   const a = createNodeIdentity();

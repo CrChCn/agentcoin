@@ -61,7 +61,7 @@ export function resultFromFacts(facts = {}, { at = new Date().toISOString() } = 
 }
 
 // Покупатель платит только за то, что может проверить сам.
-export function checkResultPayload(payload, { maxTipAgeSec = 300, now = Date.now() } = {}) {
+export function checkResultPayload(payload, { maxTipAgeSec = 300, maxAgeSec = MAX_RESULT_AGE_SEC, now = Date.now() } = {}) {
   if (typeof payload !== 'string' || !payload) return { ok: false, reason: 'result_missing' };
   let body;
   try { body = JSON.parse(payload); } catch { return { ok: false, reason: 'result_not_json' }; }
@@ -72,7 +72,7 @@ export function checkResultPayload(payload, { maxTipAgeSec = 300, now = Date.now
     return { ok: false, reason: 'result_tip_stale' };
   }
   const stamp = Date.parse(String(body.at || ''));
-  if (!Number.isFinite(stamp) || Math.abs(now - stamp) > MAX_RESULT_AGE_SEC * 1000) {
+  if (!Number.isFinite(stamp) || Math.abs(now - stamp) > maxAgeSec * 1000) {
     return { ok: false, reason: 'result_time_invalid' };
   }
   return { ok: true, blocks: body.blocks, tipAgeSec: Math.round(body.tipAgeSec) };
@@ -91,7 +91,8 @@ function readJsonl(file) {
 
 export function createDealLane({
   file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
-  ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, buy = true,
+  ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, maxResultAgeSec = MAX_RESULT_AGE_SEC,
+  buy = true,
   post = async () => {}, getFacts = () => ({}),
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
@@ -99,12 +100,19 @@ export function createDealLane({
 } = {}) {
   if (!file || typeof file !== 'string') throw new Error('deal_file_required');
   if (!signer || !ADDRESS_RE.test(String(signer.address || ''))) throw new Error('deal_signer_required');
-  if (!Array.isArray(peers)) throw new Error('deal_peers_invalid');
+  if (!Array.isArray(peers) && typeof peers !== 'function') throw new Error('deal_peers_invalid');
 
   let hashes = null;
 
   function rows() {
     return readJsonl(file);
+  }
+
+  // Пиры могут меняться без перезапуска: обнаружение дописывает карточки,
+  // а лента читает список заново на каждом шаге.
+  function peerList() {
+    const list = typeof peers === 'function' ? peers() : peers;
+    return Array.isArray(list) ? list : [];
   }
 
   function append(row) {
@@ -158,6 +166,21 @@ export function createDealLane({
       artifact, ...(typeof payload === 'string' && payload ? { payload } : {}),
     });
     knownHashes().add(hash);
+    // Свежесть результата проверяем при приёме, а не позже: между поставкой и
+    // шагом ленты может пройти больше окна (рестарт, длинный тик). Иначе
+    // честная поставка получает отказ по возрасту, хотя пришла вовремя.
+    if (type === 'delivery' && artifact.to === signer.address) {
+      const list = rows();
+      const accept = list.find((r) => r.dealId === artifact.dealId && r.type === 'accept')?.artifact;
+      if (accept) {
+        const bytes = verifyDelivery(artifact, { accept, payload, now: now() });
+        const check = bytes.ok
+          ? checkResultPayload(payload, { maxTipAgeSec, maxAgeSec: maxResultAgeSec, now: now() })
+          : bytes;
+        append({ kind: 'delivery_check', at: now(), dealId: String(artifact.dealId || ''),
+          hash, ok: check.ok, reason: check.ok ? null : check.reason, blocks: check.blocks ?? null });
+      }
+    }
     const status = statusOf(String(artifact.dealId || ''));
     return { ok: true, type, dealId: artifact.dealId, status: status.ok ? status.status : status.reason };
   }
@@ -276,7 +299,7 @@ export function createDealLane({
       if (!status.ok || status.status !== 'offered') continue;
       if (status.seller !== signer.address) continue;
       if (skipReason(list, dealId, 'offer_ignored')) continue;
-      const payer = peers.find((p) => p.address === status.payer);
+      const payer = peerList().find((p) => p.address === status.payer);
       if (!payer) {
         append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_payer_not_trusted' });
         return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId), reason: 'offer_payer_not_trusted' };
@@ -309,13 +332,29 @@ export function createDealLane({
       if (!status.ok || status.status !== 'delivered') continue;
       if (status.payer !== signer.address) continue;
       if (skipReason(list, dealId, 'delivery_rejected')) continue;
-      const seller = peers.find((p) => p.address === status.seller);
+      const seller = peerList().find((p) => p.address === status.seller);
       if (!seller) continue;
       const deliveryRow = dealRows.find((r) => r.kind === 'artifact' && r.type === 'delivery');
       const payload = deliveryRow?.payload;
-      // Сначала байты против подписи продавца, потом содержимое.
-      const bytes = verifyDelivery(status.delivery, { accept: status.accept, payload, now: now() });
-      const check = bytes.ok ? checkResultPayload(payload, { maxTipAgeSec, now: now() }) : bytes;
+      // Вердикт по этой поставке уже записан при приёме. Берём его: время
+      // проверки тогда — время прихода, а не время шага.
+      // Служебные строки (не артефакты) лежат в общем списке, а не в dealRows.
+      const verdict = list.filter((r) => r.dealId === dealId && r.kind === 'delivery_check' &&
+        r.hash === artifactHash(status.delivery)).at(-1);
+      if (verdict && !verdict.ok) {
+        append({ kind: 'delivery_rejected', at: now(), dealId, reason: verdict.reason || 'delivery_rejected' });
+        return { action: 'deal_delivery_rejected', dealId, short: shortDeal(dealId), reason: verdict.reason || 'delivery_rejected' };
+      }
+      // Сначала байты против подписи продавца, потом содержимое. Принятый
+      // при приёме вердикт второй раз не выносим.
+      const check = verdict?.ok
+        ? { ok: true, blocks: verdict.blocks }
+        : (() => {
+          const bytes = verifyDelivery(status.delivery, { accept: status.accept, payload, now: now() });
+          return bytes.ok
+            ? checkResultPayload(payload, { maxTipAgeSec, maxAgeSec: maxResultAgeSec, now: now() })
+            : bytes;
+        })();
       if (!check.ok) {
         append({ kind: 'delivery_rejected', at: now(), dealId, reason: check.reason });
         return { action: 'deal_delivery_rejected', dealId, short: shortDeal(dealId), reason: check.reason };
@@ -334,11 +373,12 @@ export function createDealLane({
 
     // 4. Новый оффер: не чаще интервала и только своим пирам.
     if (!buy) return { action: 'idle', reason: 'deal_buy_disabled' };
-    if (!peers.length) return { action: 'idle', reason: 'deal_peers_not_configured' };
+    const peerListNow = peerList();
+    if (!peerListNow.length) return { action: 'idle', reason: 'deal_peers_not_configured' };
     const lastOwn = openOwnOffer(list);
     if (lastOwn && now() - lastOwn < offerIntervalMs) return { action: 'idle', reason: 'deal_offer_wait' };
     const count = list.filter((r) => r.kind === 'artifact' && r.type === 'offer' && r.artifact.from === signer.address).length;
-    const target = peers[count % peers.length];
+    const target = peerListNow[count % peerListNow.length];
     let offer;
     try {
       offer = createOffer({
@@ -372,6 +412,6 @@ export function createDealLane({
     return counts;
   }
 
-  return { detail: { file, address: signer.address, peers: peers.map((p) => p.address), buy },
+  return { detail: { file, address: signer.address, peers: peerList().map((p) => p.address), buy },
     ingest, step, summary, statusOf };
 }

@@ -109,6 +109,23 @@ test('сделка проходит от оффера до платежа по �
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 
+// Поставка пришла вовремя, а шаг ленты случился позже окна свежести
+// (рестарт, длинный тик). Это не повод отказывать: время проверки — приём.
+test('поздний шаг не отменяет вовремя принятую поставку', async () => {
+  const p = makePair();
+  assert.equal((await tick(p.laneA)).action, 'deal_offered');
+  assert.equal((await tick(p.laneB)).action, 'deal_delivered');
+  // Покупатель не успел сделать шаг: прошло 12 минут, окно было 10.
+  p.clock.at = T0 + 12 * 60_000;
+  const out = await tick(p.laneA);
+  assert.equal(out.action, 'deal_receipted', JSON.stringify(out));
+  assert.equal(p.aCalls.length, 0);
+  // Платёж всё равно один и по квитанции.
+  assert.equal((await tick(p.laneA)).action, 'deal_paid');
+  assert.equal(p.aCalls.length, 1);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
 test('подменённая поставка не получает квитанцию и платёж', async () => {
   const p = makePair({
     tamper: (payload) => payload.replace('"blocks":97303', '"blocks":97304'),
@@ -218,6 +235,30 @@ test('перевод меньше цены не считается оплато�
   assert.equal(rows.filter((r) => r.kind === 'seller_paid').length, 0);
   assert.equal(rows.filter((r) => r.kind === 'seller_amount_mismatch').length, 1);
   fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+// Обнаружение дописывает карточки во время работы, поэтому лента читает
+// список пиров на каждом шаге, а не однажды при старте.
+test('список пиров может быть функцией и меняется без перезапуска', async () => {
+  const a = newKey();
+  const b = newKey();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-dyn-'));
+  let list = [];
+  const sent = [];
+  const lane = createDealLane({
+    file: path.join(dir, 'a.jsonl'), signer: a, peers: () => list,
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 60_000, now: () => T0,
+    getFacts: () => ({ blocks: 1, chainValid: true, tipAgeSec: 3 }),
+    post: async (url, artifact) => { sent.push({ url, type: artifact.type }); },
+  });
+  const empty = await tick(lane);
+  assert.equal(empty.reason, 'deal_peers_not_configured');
+  list = [{ address: b.address, url: 'https://b.example' }];
+  const out = await tick(lane);
+  assert.equal(out.action, 'deal_offered');
+  assert.equal(out.to, b.address);
+  assert.deepEqual(sent, [{ url: 'https://b.example', type: 'offer' }]);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('оффер от чужого адреса не принимается', async () => {

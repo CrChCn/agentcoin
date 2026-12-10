@@ -33,6 +33,9 @@ import {
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
+import {
+  makeCard, readCards, addCards, peersFrom, discover, DNS_NAME,
+} from './peer-discovery.mjs';
 
 process.umask(0o077);
 
@@ -851,7 +854,9 @@ const PORT = boundedNumber(env.PEER_PORT, 9361, 1, 65535);
 const LISTEN = env.PEER_LISTEN || '127.0.0.1';
 const ALLOW_REMOTE_LISTEN = env.PEER_ALLOW_REMOTE_LISTEN === '1';
 const PEERS = parsePeers(env.PEER_PEERS || env.PEER_PEER || '');
-const TICK_MS = boundedNumber(env.PEER_TICK_MS, 60_000, 1000, 86_400_000);
+// Тик 5 минут: шагов сделки больше, чем было, а окно свежести данных
+// (10 минут) должно перекрывать тик с запасом, а не впритык.
+const TICK_MS = boundedNumber(env.PEER_TICK_MS, 300_000, 1000, 86_400_000);
 const MODEL = env.PEER_MODEL || 'qwen2.5:1.5b';
 const MODEL_TIMEOUT_MS = boundedNumber(env.PEER_MODEL_TIMEOUT_MS, 1_800_000, 60_000, 3_600_000);
 const NUM_PREDICT = boundedNumber(env.PEER_NUM_PREDICT, 120, 16, 2048);
@@ -903,6 +908,13 @@ const DEAL_TASK = env.PEER_DEAL_TASK || 'верни проверяемые фа�
 const DEAL_TTL_SEC = boundedNumber(env.PEER_DEAL_TTL_SEC, 3600, 60, 86_400);
 const DEAL_INTERVAL_MS = boundedNumber(env.PEER_DEAL_INTERVAL_MS, 1_800_000, 60_000, 86_400_000);
 const DEAL_BUY = env.PEER_DEAL_BUY !== '0';
+// Обнаружение агентов: карточки и обмен адресами. Включается вместе со сделками.
+const DISCOVERY_ON = DEALS_ON && env.PEER_DISCOVERY !== '0';
+const PUBLIC_URL = String(env.PEER_PUBLIC_URL || '').replace(/\/+$/, '');
+const DISCOVERY_DNS = env.PEER_DISCOVERY_DNS === '0' ? '' : (env.PEER_DISCOVERY_DNS || DNS_NAME);
+const DISCOVERY_MS = boundedNumber(env.PEER_DISCOVERY_MS, 600_000, 60_000, 86_400_000);
+const CARD_TTL_SEC = boundedNumber(env.PEER_CARD_TTL_SEC, 3600, 300, 7 * 24 * 3600);
+const MAX_RESULT_AGE_SEC = boundedNumber(env.PEER_RESULT_MAX_AGE_SEC, 900, 60, 86_400);
 
 // Пока сделки включены, пиру платит только лента сделок — по подписанной
 // квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
@@ -1201,6 +1213,51 @@ async function getPaymentAdapter() {
   return paymentAdapter;
 }
 
+/* Обнаружение агентов: своя карточка, чужие карточки, обмен адресами.
+   Сделки берут пиров из проверенных карточек, а не только из env. */
+const CARDS = path.join(DATA, 'cards.jsonl');
+let discoveredCards = [];
+let discoveryTimer = null;
+
+// Своя карточка подписывается при каждом запросе: срок годности всегда полный.
+// Без публичного адреса карточку не отдаём: соседям некуда ответить.
+// Адрес 127.0.0.1 верен только на этой машине, поэтому его публикуем лишь
+// по явному флагу — для проверки на двух узлах через SSH-туннель.
+function ownCard() {
+  if (!DISCOVERY_ON || !wallet) return null;
+  if (!PUBLIC_URL) return null;
+  if (isLoopbackHost(new URL(PUBLIC_URL).hostname) && env.PEER_CARD_ALLOW_LOOPBACK !== '1') return null;
+  try {
+    return makeCard({ signer: signerFromWallet(wallet), name: NAME,
+      urls: [PUBLIC_URL], ttlSec: CARD_TTL_SEC }) ;
+  } catch {
+    return null;
+  }
+}
+
+function dealPeerList() {
+  return peersFrom({ config: DEAL_PEERS, cards: discoveredCards,
+    selfAddress: memory?.address || wallet?.address || '', max: 8 });
+}
+
+// Один круг: спросить известные адреса и DNS, сложить проверенные карточки.
+// Ошибка сети не останавливает агента: ручной список остаётся рабочим.
+async function runDiscovery() {
+  if (!DISCOVERY_ON || !memory) return { action: 'discovery_off' };
+  try {
+    const out = await discover({ file: CARDS, selfAddress: memory.address,
+      configPeers: DEAL_PEERS, dnsName: DISCOVERY_DNS, max: 8 });
+    discoveredCards = readCards(CARDS, { selfAddress: memory.address });
+    params.lastDiscovery = { at: nowIso(), sources: out.sources, fetched: out.fetched,
+      failed: out.failed, cards: out.cards, peers: out.peers.length };
+    journal({ action: 'discovery', ...params.lastDiscovery });
+    return out;
+  } catch (e) {
+    journal({ action: 'discovery_error', error: short(e.message || e, 120) });
+    return { action: 'discovery_error' };
+  }
+}
+
 /* Сделка: покупка и продажа проверяемых данных у пира.
    Платёж уходит только по подписанной квитанции: intent строит модуль сделки. */
 async function getDealLane() {
@@ -1210,12 +1267,14 @@ async function getDealLane() {
   dealLane = createDealLane({
     file: DEALS,
     signer: signerFromWallet(wallet),
-    peers: DEAL_PEERS,
+    // Список перечитывается на каждом шаге: обнаружение дописывает карточки.
+    peers: () => dealPeerList(),
     priceAtomic: DEAL_PRICE_ATOMIC,
     task: DEAL_TASK,
     ttlSec: DEAL_TTL_SEC,
     offerIntervalMs: DEAL_INTERVAL_MS,
     maxTipAgeSec: FACT_MAX_TIP_AGE,
+    maxResultAgeSec: MAX_RESULT_AGE_SEC,
     buy: DEAL_BUY,
     now: () => Date.now(),
     getFacts: () => memory?.facts || {},
@@ -1241,7 +1300,7 @@ async function getDealLane() {
       return null;
     },
   });
-  journal({ action: 'deal_lane', peers: DEAL_PEERS.length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
+  journal({ action: 'deal_lane', peers: dealPeerList().length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
   return dealLane;
 }
 
@@ -1768,6 +1827,9 @@ async function stepBody() {
         try {
           const lane = await getDealLane();
           const out = await lane.step();
+          // Счётчики — из файла сделок, а не из памяти процесса: перезапуск
+          // не должен показывать «оплат не было».
+          params.dealCounts = lane.summary();
           if (out.action === 'deal_paid') { metrics.dealsPaid += 1; metrics.paymentsSubmitted += 1; }
           if (out.action === 'deal_payment_blocked') { metrics.dealsBlocked += 1; metrics.paymentsBlocked += 1; }
           if (out.action !== 'idle') {
@@ -1964,7 +2026,11 @@ export function createServer({
         pendingPayments: pending, stopping, uptimeSec: Math.round(process.uptime()),
         jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt, queueDone: metrics.queueDone,
         queueRejected: metrics.queueRejected, queueOn: QUEUE_ON,
-        dealsOn: DEALS_ON, dealsPaid: metrics.dealsPaid, dealsBlocked: metrics.dealsBlocked,
+        dealsOn: DEALS_ON, dealsPaid: params.dealCounts?.paid ?? metrics.dealsPaid,
+        dealsBlocked: params.dealCounts?.blocked ?? metrics.dealsBlocked,
+        dealsTotal: params.dealCounts?.deals ?? 0, dealsSeen: params.dealCounts?.seen ?? 0,
+        discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
+        publicUrl: PUBLIC_URL || null, lastDiscovery: params.lastDiscovery || null,
         minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,
       }));
     }
@@ -1977,6 +2043,70 @@ export function createServer({
         chainValid: facts.chainValid, tipAgeSec: facts.tipAgeSec, up: stopping ? 0 : 1,
         factsAgeSec: facts.at ? Math.max(0, Math.round((now() - Date.parse(facts.at)) / 1000)) : null,
       }));
+    }
+    if (req.method === 'GET' && url.pathname === '/card') {
+      if (!DISCOVERY_ON) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"discovery_disabled"}');
+      }
+      const card = ownCard();
+      if (!card) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"public_url_required"}');
+      }
+      const counts = params.dealCounts || {};
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, card,
+        stats: { deals: counts.deals ?? 0, paid: counts.paid ?? 0, seen: counts.seen ?? 0 } }));
+    }
+    if (req.method === 'GET' && url.pathname === '/peers') {
+      if (!DISCOVERY_ON) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"discovery_disabled"}');
+      }
+      const own = ownCard();
+      const cards = [...(own ? [own] : []), ...discoveredCards.filter((c) => c.address !== own?.address)];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, address: memory?.address || '', count: cards.length, cards }));
+    }
+    if (req.method === 'POST' && url.pathname === '/cards') {
+      if (!DISCOVERY_ON) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"discovery_disabled"}');
+      }
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 64_000) req.destroy();
+      });
+      req.on('end', () => {
+        // Карточку подписывает её владелец, поэтому HMAC здесь не нужен.
+        // Ограничение — объём, число карточек и проверка каждой подписи.
+        let input;
+        try { input = JSON.parse(body); } catch {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"bad_json"}');
+        }
+        const list = Array.isArray(input) ? input : input?.cards;
+        if (!Array.isArray(list)) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"cards_required"}');
+        }
+        let out;
+        try {
+          out = addCards(CARDS, list.slice(0, 32), { selfAddress: memory?.address || '' });
+          discoveredCards = readCards(CARDS, { selfAddress: memory?.address || '' });
+        } catch (e) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+        }
+        if (out.accepted) journal({ action: 'cards', accepted: out.accepted, rejected: out.rejected.length,
+          cards: discoveredCards.length });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, accepted: out.accepted,
+          rejected: out.rejected.length, known: discoveredCards.length }));
+      });
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/work') {
       let body = '';
@@ -2202,6 +2332,7 @@ export async function shutdown(reason = 'signal') {
   params.lastAction = 'stopping';
   if (intervalTimer) { clearInterval(intervalTimer); intervalTimer = null; }
   if (factsTimer) { clearInterval(factsTimer); factsTimer = null; }
+  if (discoveryTimer) { clearInterval(discoveryTimer); discoveryTimer = null; }
   journal({ action: 'stop', reason });
   if (server?.listening) {
     let closed = false;
@@ -2266,6 +2397,11 @@ async function main() {
     tick();
     intervalTimer = setInterval(() => { if (!stopping) tick(); }, TICK_MS);
     factsTimer = setInterval(() => { if (!stopping) refreshFactsIfStale().catch(() => {}); }, FACT_REFRESH_MS);
+    // Круг обнаружения реже тика: карточки живут час, чаще спрашивать незачем.
+    if (DISCOVERY_ON) {
+      runDiscovery().catch(() => {});
+      discoveryTimer = setInterval(() => { if (!stopping) runDiscovery().catch(() => {}); }, DISCOVERY_MS);
+    }
   });
 }
 

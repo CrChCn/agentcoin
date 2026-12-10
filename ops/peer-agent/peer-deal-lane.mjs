@@ -188,7 +188,11 @@ export function createDealLane({
       const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
       if (paid.length) continue;
       const attempts = list.filter((r) => r.dealId === dealId && r.kind === 'payment_blocked');
-      if (attempts.length >= MAX_RETRY_ATTEMPTS) continue;
+      // Неясная отправка не тратит попытки: перевод может лежать в мемпуле
+      // десятки минут, и сверять его надо до конца окна квитанции.
+      const hard = attempts.filter((r) => !['submission_uncertain_reconcile_before_retry',
+        'submission_still_uncertain'].includes(r.reason));
+      if (hard.length >= MAX_RETRY_ATTEMPTS) continue;
       const last = attempts.at(-1);
       if (last && now() - Number(last.at || 0) < PAYMENT_RETRY_MS) continue;
       const deliveryRow = dealRows.find((r) => r.kind === 'artifact' && r.type === 'delivery');

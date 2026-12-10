@@ -27,6 +27,10 @@ export const MAX_RETRY_ATTEMPTS = 3;
 export const PAYMENT_RETRY_MS = 900_000;
 export const MAX_RESULT_AGE_SEC = 600;
 
+function utcDay(ts) {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
 
 // Пиры для сделок: "AGT…@https://host". Адрес нужен, чтобы платить только
@@ -90,6 +94,7 @@ export function createDealLane({
   ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, buy = true,
   post = async () => {}, getFacts = () => ({}),
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
+  findPayment = async () => null,
   journal = () => {}, now = Date.now,
 } = {}) {
   if (!file || typeof file !== 'string') throw new Error('deal_file_required');
@@ -178,6 +183,39 @@ export function createDealLane({
     const statuses = entries.map(([dealId, dealRows]) => ({
       dealId, dealRows, rows: dealRows, status: dealStatus(artifactsOf(dealRows), { now: now() }),
     }));
+
+    // 0. Продавец сам смотрит цепь: пришёл ли перевод с memo этой сделки.
+    // Так продавец знает об оплате без сообщения от покупателя.
+    for (const { dealId, status } of statuses) {
+      if (!status.ok) continue;
+      if (status.seller !== signer.address) continue;
+      // Искать перевод имеет смысл только после квитанции.
+      if (status.status !== 'receipted') continue;
+      if (!skipReason(list, dealId, 'seller_paid')) {
+        const days = [utcDay(status.receipt.issuedAt * 1000), utcDay(now())];
+        let found = null;
+        try { found = await findPayment({ dealId, days }); } catch { found = null; }
+        const txid = String(found?.txid || '');
+        if (/^[0-9a-f]{64}$/.test(txid)) {
+          let amountOk = true;
+          if (found.amountAtomic !== undefined && found.amountAtomic !== null) {
+            try { amountOk = BigInt(String(found.amountAtomic)) >= BigInt(String(status.priceAtomic)); }
+            catch { amountOk = false; }
+          }
+          if (!amountOk) {
+            if (!skipReason(list, dealId, 'seller_amount_mismatch')) {
+              append({ kind: 'seller_amount_mismatch', at: now(), dealId, txid,
+                amountAtomic: String(found.amountAtomic), priceAtomic: status.priceAtomic });
+            }
+          } else {
+            append({ kind: 'seller_paid', at: now(), dealId, txid,
+              amountAtomic: String(status.priceAtomic) });
+            return { action: 'deal_payment_seen', dealId, short: shortDeal(dealId), txid,
+              amountAtomic: String(status.priceAtomic) };
+          }
+        }
+      }
+    }
 
     // 1. Платёж по подписанной квитанции. Только покупатель, только один раз.
     for (const { dealId, dealRows, status } of statuses) {
@@ -325,6 +363,7 @@ export function createDealLane({
     }
     counts.paid = list.filter((r) => r.kind === 'paid').length;
     counts.blocked = list.filter((r) => r.kind === 'payment_blocked').length;
+    counts.seen = list.filter((r) => r.kind === 'seller_paid').length;
     return counts;
   }
 

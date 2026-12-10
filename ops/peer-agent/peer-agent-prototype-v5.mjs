@@ -32,7 +32,7 @@ import {
   randomBytes, scryptSync, timingSafeEqual,
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
-import { signerFromWallet } from './peer-deals.mjs';
+import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
 
 process.umask(0o077);
 
@@ -814,6 +814,18 @@ const DEAL_TASK = env.PEER_DEAL_TASK || 'верни проверяемые фа�
 const DEAL_TTL_SEC = boundedNumber(env.PEER_DEAL_TTL_SEC, 3600, 60, 86_400);
 const DEAL_INTERVAL_MS = boundedNumber(env.PEER_DEAL_INTERVAL_MS, 1_800_000, 60_000, 86_400_000);
 const DEAL_BUY = env.PEER_DEAL_BUY !== '0';
+
+// Пока сделки включены, пиру платит только лента сделок — по подписанной
+// квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
+export function modelPaymentAllowed({ recipient, dealsOn = DEALS_ON, dealPeers = DEAL_PEERS } = {}) {
+  if (!dealsOn) return { allowed: true };
+  const payee = String(recipient || '');
+  if (!payee) return { allowed: true };
+  if (dealPeers.some((p) => p.address === payee)) {
+    return { allowed: false, reason: 'deal_payments_require_receipt' };
+  }
+  return { allowed: true };
+}
 // Работа из общей очереди сети: встать, взять, сдать. По умолчанию выключено.
 const QUEUE_ON = env.PEER_QUEUE === '1';
 const QUEUE_SUMMARY_MIN = boundedNumber(env.PEER_QUEUE_SUMMARY_MIN, 60, 40, 2000);
@@ -1122,6 +1134,21 @@ async function getDealLane() {
     pay: (intent) => executeAutonomousPayment({
       intent, policy: PAYMENT_POLICY, adapter, ledgerPath: SPEND_LEDGER,
     }),
+    // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
+    findPayment: async ({ dealId, days }) => {
+      for (const day of days) {
+        let memo;
+        try { memo = paymentMemoFor(dealId, day); } catch { continue; }
+        let found = null;
+        try { found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo }); }
+        catch { found = null; }
+        if (!found) continue;
+        const units = Math.round(Number(found.amountAgt) * 100_000_000);
+        return { txid: found.txid, height: found.height, day,
+          amountAtomic: Number.isFinite(units) ? String(units) : null };
+      }
+      return null;
+    },
   });
   journal({ action: 'deal_lane', peers: DEAL_PEERS.length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
   return dealLane;
@@ -1734,31 +1761,44 @@ async function stepBody() {
           }
         }
       } else if (step.action === 'pay') {
-        try {
-          const adapter = await getPaymentAdapter();
-          const result = await executeAutonomousPayment({
-            intent: {
-              id: String(step.id || `${NAME}-tick-${memory.ticks}`),
-              recipient: String(step.recipient || ''),
-              amountAtomic: String(step.amountAtomic || ''),
-            },
-            policy: PAYMENT_POLICY,
-            adapter,
-            ledgerPath: SPEND_LEDGER,
-          });
-          if (result.submitted) metrics.paymentsSubmitted += 1; else metrics.paymentsBlocked += 1;
-          countBlocked(result.reason);
+        const gate = modelPaymentAllowed({ recipient: step.recipient });
+        if (!gate.allowed) {
+          metrics.paymentsBlocked += 1;
+          countBlocked(gate.reason);
           journal({
-            action: result.submitted ? 'payment_submitted' : 'payment_blocked',
-            reason: result.reason || 'within_policy',
-            txid: result.txid || null,
+            action: 'payment_blocked',
+            reason: gate.reason,
             recipient: String(step.recipient || ''),
             amountAtomic: String(step.amountAtomic || ''),
             ms: Date.now() - t0,
           });
-        } catch (e) {
-          metrics.paymentsBlocked += 1;
-          journal({ action: 'payment_blocked', reason: short(e.message || 'payment_error', 160), ms: Date.now() - t0 });
+        } else {
+          try {
+            const adapter = await getPaymentAdapter();
+            const result = await executeAutonomousPayment({
+              intent: {
+                id: String(step.id || `${NAME}-tick-${memory.ticks}`),
+                recipient: String(step.recipient || ''),
+                amountAtomic: String(step.amountAtomic || ''),
+              },
+              policy: PAYMENT_POLICY,
+              adapter,
+              ledgerPath: SPEND_LEDGER,
+            });
+            if (result.submitted) metrics.paymentsSubmitted += 1; else metrics.paymentsBlocked += 1;
+            countBlocked(result.reason);
+            journal({
+              action: result.submitted ? 'payment_submitted' : 'payment_blocked',
+              reason: result.reason || 'within_policy',
+              txid: result.txid || null,
+              recipient: String(step.recipient || ''),
+              amountAtomic: String(step.amountAtomic || ''),
+              ms: Date.now() - t0,
+            });
+          } catch (e) {
+            metrics.paymentsBlocked += 1;
+            journal({ action: 'payment_blocked', reason: short(e.message || 'payment_error', 160), ms: Date.now() - t0 });
+          }
         }
       } else {
         metrics.idle += 1;

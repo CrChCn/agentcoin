@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import {
   createOffer, verifyOffer, createAccept, verifyAccept, createDelivery, verifyDelivery,
   createReceiptFor, verifyReceipt, dealStatus, receiptIntent, dealIdFor, hashPayload,
-  artifactHash, artifactPayload, signerFromWallet, addressFromPubPem, shortDeal,
+  artifactHash, artifactPayload, signerFromWallet, addressFromPubPem, shortDeal, paymentMemoFor,
 } from '../ops/peer-agent/peer-deals.mjs';
 import { addressFromPub } from '../core.mjs';
 
@@ -31,6 +31,19 @@ function chain({ now = NOW, ttlSec = 3600 } = {}) {
   const receipt = createReceiptFor(offer, accept, delivery, buyer, { payload, now: now + 3_000 });
   return { buyer, seller, offer, accept, delivery, receipt, payload };
 }
+
+// Продавец ищет оплату по тому же memo, что ставит платёжный адаптер:
+// peerpay:<16 hex от sha256("<UTC-день>:deal:<id>")>.
+test('memo оплаты сделки совпадает с memo платёжного адаптера', () => {
+  const { offer } = chain();
+  const day = '2026-12-10';
+  const expected = 'peerpay:' + crypto.createHash('sha256')
+    .update(`${day}:deal:${offer.dealId}`, 'utf8').digest('hex').slice(0, 16);
+  assert.equal(paymentMemoFor(offer.dealId, day), expected);
+  assert.match(paymentMemoFor(offer.dealId, day), /^peerpay:[0-9a-f]{16}$/);
+  assert.throws(() => paymentMemoFor('not-a-deal', day), /deal_id_invalid/);
+  assert.throws(() => paymentMemoFor(offer.dealId, '10.12.2026'), /day_invalid/);
+});
 
 test('сделка проходит всю цепочку и даёт намерение платежа', () => {
   const c = chain();

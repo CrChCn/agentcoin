@@ -6,9 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createServer, signMessage } from '../ops/peer-agent/peer-agent-prototype-v5.mjs';
+import { createServer, signMessage, modelPaymentAllowed } from '../ops/peer-agent/peer-agent-prototype-v5.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ops', 'peer-agent', 'peer-agent-prototype-v5.mjs');
+
+test('v5: модель не платит пиру в обход квитанции, пока сделки включены', () => {
+  const peer = 'AGT' + 'a'.repeat(40);
+  const other = 'AGT' + 'b'.repeat(40);
+  const dealPeers = [{ address: peer, url: 'http://127.0.0.1:9361' }];
+  assert.deepEqual(modelPaymentAllowed({ recipient: peer, dealsOn: true, dealPeers }),
+    { allowed: false, reason: 'deal_payments_require_receipt' });
+  assert.deepEqual(modelPaymentAllowed({ recipient: other, dealsOn: true, dealPeers }), { allowed: true });
+  assert.deepEqual(modelPaymentAllowed({ recipient: peer, dealsOn: false, dealPeers }), { allowed: true });
+});
 
 test('v5: встроенная самопроверка проходит без сети', () => {
   const r = spawnSync(process.execPath, [script, '--self-test'], { encoding: 'utf8', timeout: 180_000 });

@@ -26,7 +26,7 @@ function tempFile(name) {
 }
 
 // Два агента, транспорт напрямую в файл собеседника, платёж — запись в массив.
-function makePair({ clock = { at: T0 }, tamper = null, bOffers = false } = {}) {
+function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null } = {}) {
   const aKey = newKey();
   const bKey = newKey();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-pair-'));
@@ -62,6 +62,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false } = {}) {
     file: path.join(dir, 'b.jsonl'), signer: bKey, peers: peersB, priceAtomic: PRICE, task: TASK,
     offerIntervalMs: 600_000, buy: bOffers, now, getFacts: () => facts,
     pay: payFor(bCalls),
+    ...(findPaymentB ? { findPayment: findPaymentB } : {}),
     post: (url, artifact, payload) => route(laneA, { url: urlA })(url, artifact, payload),
   });
   return { aKey, bKey, laneA, laneB, aCalls, bCalls, clock, dir, facts };
@@ -169,6 +170,50 @@ test('повтор после сверки с найденным txid счита
   assert.equal(retry.action, 'deal_paid', JSON.stringify(retry));
   assert.equal(retry.txid, 'tx-reconciled');
   assert.equal(calls, 2);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('продавец сам находит оплату в цепи и не ждёт txid от покупателя', async () => {
+  let asked = 0;
+  const p = makePair({
+    findPaymentB: async ({ dealId, days }) => {
+      asked += 1;
+      assert.match(dealId, /^[0-9a-f]{32}$/);
+      assert.equal(days.length, 2);
+      return { txid: 'c'.repeat(64), amountAtomic: PRICE };
+    },
+  });
+  assert.equal((await tick(p.laneA)).action, 'deal_offered');
+  assert.equal((await tick(p.laneB)).action, 'deal_delivered');
+  assert.equal((await tick(p.laneA)).action, 'deal_receipted');
+  assert.equal(asked, 0, 'до квитанции искать нечего');
+
+  const seen = await tick(p.laneB);
+  assert.equal(seen.action, 'deal_payment_seen');
+  assert.equal(seen.txid, 'c'.repeat(64));
+  assert.equal(asked, 1);
+
+  // Повтор не пишет вторую отметку и не ищет снова.
+  const again = await tick(p.laneB);
+  assert.notEqual(again.action, 'deal_payment_seen');
+  assert.equal(asked, 1);
+  assert.equal(p.laneB.summary().seen, 1);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+
+test('перевод меньше цены не считается оплатой', async () => {
+  const p = makePair({
+    findPaymentB: async () => ({ txid: 'd'.repeat(64), amountAtomic: '1' }),
+  });
+  assert.equal((await tick(p.laneA)).action, 'deal_offered');
+  assert.equal((await tick(p.laneB)).action, 'deal_delivered');
+  assert.equal((await tick(p.laneA)).action, 'deal_receipted');
+  const out = await tick(p.laneB);
+  assert.notEqual(out.action, 'deal_payment_seen');
+  const rows = fs.readFileSync(p.laneB.detail.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.filter((r) => r.kind === 'seller_paid').length, 0);
+  assert.equal(rows.filter((r) => r.kind === 'seller_amount_mismatch').length, 1);
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 

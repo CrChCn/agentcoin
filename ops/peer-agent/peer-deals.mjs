@@ -69,6 +69,17 @@ export function addressFromPubPem(pubPem) {
   return 'AGT' + pubHash.slice(0, 32) + checksum;
 }
 
+// Тот же memo, что ставит payment-adapter-node: peerpay:<16 hex от ключа>.
+// Ключ = sha256("<UTC-день>:deal:<id>"), как idempotencyKey в v5. Продавец по
+// нему сам находит перевод в цепи и не ждёт сообщения от покупателя.
+export function paymentMemoFor(dealId, day) {
+  const id = String(dealId || '');
+  if (!DEAL_ID_RE.test(id)) throw new Error('deal_id_invalid');
+  const d = String(day || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error('day_invalid');
+  return 'peerpay:' + sha256Hex(Buffer.from(d + ':deal:' + id, 'utf8')).slice(0, 16);
+}
+
 function pemFromRaw(pubHex) {
   return crypto.createPublicKey({
     key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pubHex, 'hex')]),

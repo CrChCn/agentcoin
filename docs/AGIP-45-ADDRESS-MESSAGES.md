@@ -268,3 +268,25 @@ const env = signEnvelope({
 openEnvelope(env, { publicKeyPem: sign.publicKeyPem });                       // → ok: true
 openBody(env.sealed, enc.privateKeyPem, { aad: `${env.from}|${env.to}|${env.id}` }); // → { hello: 1 }
 ```
+
+### 9.6 Живое состояние релиза 1.4.0 (10.12.2026)
+
+Квота на IP раскатана подписанным релизом 1.4.0 на node3 → node1 → node2.
+На каждой ноде: `AGT_A2A_CAP_PER_IP` не задан, поэтому действует 250.
+
+Проверка по HTTP на каждой ноде — три подписанных конверта с одного адреса:
+
+```
+0 202 ipQueued=1 ipCap=250 evicted=0
+1 202 ipQueued=2 ipCap=250 evicted=0
+2 202 ipQueued=3 ipCap=250 evicted=0
+```
+
+Все три ноды: `chainValid true`, одинаковый tip, два peer record в store,
+`/a2a/send {}` → 400, `/peer/record` → 200.
+
+Первый заход на node3 уронил сервис на ~35 секунд: в бандл не попал
+`peer-dht.mjs`, а новый `node.mjs` его импортирует (`ERR_MODULE_NOT_FOUND`,
+6 рестартов). Апдейтер вернул файлы и поднял сервис; затем бандл собран из трёх
+файлов и раскатан заново. Вывод: бандл обязан включать все модули, которые
+импортирует заменяемый `node.mjs`, даже если сам модуль не менялся.

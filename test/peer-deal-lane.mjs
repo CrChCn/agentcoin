@@ -99,8 +99,15 @@ test('сделка проходит от оффера до платежа по �
   const summaryA = p.laneA.summary();
   assert.equal(summaryA.paid, 1);
   assert.equal(summaryA.receipted, 1);
+  // История для карточки: покупатель оплатил одну сделку, продаж у него нет.
+  assert.equal(summaryA.bought, 1);
+  assert.equal(summaryA.boughtPaid, 1);
+  assert.equal(summaryA.sold, 0);
+  assert.equal(summaryA.lastPaidTxid, 'tx-1');
   const summaryB = p.laneB.summary();
   assert.equal(summaryB.receipted, 1);
+  assert.equal(summaryB.sold, 1);
+  assert.equal(summaryB.soldPaid, 0, 'без отметки об оплате продажа ещё не оплачена');
 
   // Повтор шагов не платит второй раз.
   await tick(p.laneA);
@@ -258,6 +265,11 @@ test('продавец сам находит оплату в цепи и не ж
   assert.notEqual(again.action, 'deal_payment_seen');
   assert.equal(asked, 1);
   assert.equal(p.laneB.summary().seen, 1);
+  // Найденная оплата делает продажу оплаченной в истории продавца.
+  assert.equal(p.laneB.summary().sold, 1);
+  assert.equal(p.laneB.summary().soldPaid, 1);
+  // Продавец даёт в карточке txid найденной оплаты: его можно проверить в цепи.
+  assert.equal(p.laneB.summary().lastPaidTxid, 'c'.repeat(64));
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 

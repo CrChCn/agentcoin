@@ -1225,13 +1225,28 @@ let discoveryTimer = null;
 // Без публичного адреса карточку не отдаём: соседям некуда ответить.
 // Адрес 127.0.0.1 верен только на этой машине. Такую карточку соседи всё
 // равно отклонят, поэтому свою не отдаём и не публикуем.
+// Счётчики истории из журнала сделок. Они подписываются вместе с карточкой,
+// поэтому покупатель видит, что цифры сказал именно владелец ключа.
+function cardStats() {
+  let counts = params.dealCounts || {};
+  if (dealLane) {
+    try { counts = dealLane.summary(); } catch { /* остаются прежние */ }
+  }
+  return {
+    sold: counts.sold ?? 0, soldPaid: counts.soldPaid ?? 0,
+    bought: counts.bought ?? 0, boughtPaid: counts.boughtPaid ?? 0,
+    paymentsSeen: counts.seen ?? 0,
+    lastDealId: counts.lastDealId || null, lastPaidTxid: counts.lastPaidTxid || null,
+  };
+}
+
 function ownCard() {
   if (!DISCOVERY_ON || !wallet) return null;
   if (!PUBLIC_URL) return null;
   if (hasLoopbackEndpoint({ endpoints: [PUBLIC_URL] })) return null;
   try {
     return makeCard({ signer: signerFromWallet(wallet), name: NAME,
-      urls: [PUBLIC_URL], ttlSec: CARD_TTL_SEC }) ;
+      urls: [PUBLIC_URL], ttlSec: CARD_TTL_SEC, stats: cardStats() });
   } catch {
     return null;
   }

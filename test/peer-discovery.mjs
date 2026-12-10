@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   makeCard, readCards, addCards, peersFrom, discover, fetchPeerCards,
-  parseDnsTxt, shortCard, DNS_NAME, createCardGate, hasLoopbackEndpoint,
+  parseDnsTxt, shortCard, DNS_NAME, createCardGate, hasLoopbackEndpoint, verifyCardStats,
 } from '../ops/peer-agent/peer-discovery.mjs';
 import { addressFromWalletPem, verifyIdentityCard } from '../ops/peer-agent/peer-identity.mjs';
 
@@ -203,4 +203,60 @@ test('короткая подпись карточки не раскрывает
   const text = shortCard(card);
   assert.match(text, /^AGT[0-9a-f]{7}…\/peer-a$/);
   assert.equal(text.includes(card.pub.slice(0, 16)), false);
+});
+
+test('история продавца в карточке подписана и проверяется', () => {
+  const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const a = newKey('a');
+  const b = newKey('b');
+  const stats = { sold: 5, soldPaid: 4, bought: 2, boughtPaid: 2, paymentsSeen: 4,
+    lastDealId: 'a'.repeat(32), lastPaidTxid: 'b'.repeat(64) };
+  const card = makeCard({ signer: a, urls: ['https://a.example'], stats, now: () => now });
+  assert.equal(card.stats.sold, 5);
+  assert.equal(card.stats.address, a.address);
+  const out = verifyCardStats(card, { now: () => now });
+  assert.equal(out.ok, true);
+  assert.equal(out.stats.soldPaid, 4);
+  assert.equal(out.stats.lastPaidTxid, 'b'.repeat(64));
+
+  // подмена числа ловится подписью
+  assert.equal(verifyCardStats({ ...card, stats: { ...card.stats, soldPaid: 5 } }, { now: () => now }).reason,
+    'stats_signature_mismatch');
+  // чужая история не подходит к адресу карточки
+  const other = makeCard({ signer: b, urls: ['https://b.example'], stats, now: () => now });
+  assert.equal(verifyCardStats({ ...card, stats: other.stats, statsSig: other.statsSig }, { now: () => now }).reason,
+    'stats_address_mismatch');
+  // старая история и кривые числа не проходят
+  assert.equal(verifyCardStats(card, { now: () => now + 3_601_000 }).reason, 'stats_stale');
+  assert.equal(verifyCardStats({ ...card, stats: { ...card.stats, soldPaid: 9 } }, { now: () => now }).reason,
+    'stats_paid_exceeds_total');
+  assert.equal(verifyCardStats({ ...card, stats: { ...card.stats, lastPaidTxid: 'zz' } }, { now: () => now }).reason,
+    'stats_txid_invalid');
+  assert.throws(() => makeCard({ signer: a, urls: ['https://a.example'], stats: { sold: 1, soldPaid: 2 } }),
+    /stats_paid_exceeds_total/);
+
+  // карточка без истории остаётся допустимой: старые пиры не ломаются
+  const plain = makeCard({ signer: a, urls: ['https://a.example'] });
+  assert.equal(verifyIdentityCard(plain).ok, true);
+  assert.equal(verifyCardStats(plain).reason, 'stats_missing');
+});
+
+test('битая история не отменяет карточку, но и не сохраняется', async () => {
+  const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const b = newKey('b');
+  const card = makeCard({ signer: b, urls: ['https://b.example'],
+    stats: { sold: 1, soldPaid: 1 }, now: () => now });
+  const tampered = { ...card, stats: { ...card.stats, sold: 100 } };
+  const fetchImpl = async () => json({ ok: true, cards: [tampered] });
+  const out = await fetchPeerCards('https://a.example', { fetchImpl, now: () => now });
+  assert.equal(out.cards.length, 1);
+  assert.equal(out.cards[0].stats, null);
+  assert.equal(verifyIdentityCard(out.cards[0], { now: now }).ok, true);
+
+  const store = tempFile();
+  fs.writeFileSync(store.file, JSON.stringify({ at: now, address: b.address, card: tampered }) + '\n');
+  const read = readCards(store.file, { now: () => now });
+  assert.equal(read.length, 1);
+  assert.equal(read[0].stats, null);
+  fs.rmSync(store.dir, { recursive: true, force: true });
 });

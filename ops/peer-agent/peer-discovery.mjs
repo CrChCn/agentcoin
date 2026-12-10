@@ -19,10 +19,11 @@
 */
 'use strict';
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  createIdentityCard, verifyIdentityCard, rawPubFromPem, checkEndpoint,
+  createIdentityCard, verifyIdentityCard, rawPubFromPem, rawPubKeyObject, checkEndpoint,
 } from './peer-identity.mjs';
 
 export const MAX_CARDS = 64;
@@ -38,6 +39,86 @@ export const DNS_NAME = '_agentcoin-peer.agentcoin.work';
 export const DNS_RESOLVER = 'https://dns.google/resolve';
 
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
+const DEAL_ID_RE = /^[0-9a-f]{32}$/;
+const TXID_RE = /^[0-9a-f]{64}$/;
+const SIG_RE = /^[0-9a-f]{128}$/;
+
+export const STATS_VERSION = 1;
+export const STATS_MAX_AGE_SEC = 3600;
+export const STATS_MAX_COUNT = 10_000_000;
+
+// История продавца подписывается отдельно от карточки: старые карточки
+// без блока истории продолжают проверяться как раньше.
+const STATS_FIELDS = ['v', 'address', 'sold', 'soldPaid', 'bought', 'boughtPaid',
+  'paymentsSeen', 'lastDealId', 'lastPaidTxid', 'at'];
+
+function statsPayload(stats) {
+  return Buffer.from(JSON.stringify(STATS_FIELDS.map((k) => (stats?.[k] === undefined ? null : stats[k]))), 'utf8');
+}
+
+function countOrNull(value) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0 || n > STATS_MAX_COUNT) return null;
+  return n;
+}
+
+// Своя история: что продал, что из этого оплачено, что купил.
+export function signCardStats({ signer, stats = {}, now = Date.now } = {}) {
+  if (!signer?.privKey) throw new Error('stats_signer_required');
+  const sold = countOrNull(stats.sold ?? 0);
+  const soldPaid = countOrNull(stats.soldPaid ?? 0);
+  const bought = countOrNull(stats.bought ?? 0);
+  const boughtPaid = countOrNull(stats.boughtPaid ?? 0);
+  const paymentsSeen = countOrNull(stats.paymentsSeen ?? 0);
+  if ([sold, soldPaid, bought, boughtPaid, paymentsSeen].some((n) => n === null)) {
+    throw new Error('stats_count_invalid');
+  }
+  if (soldPaid > sold || boughtPaid > bought) throw new Error('stats_paid_exceeds_total');
+  const lastDealId = stats.lastDealId == null ? null : String(stats.lastDealId);
+  const lastPaidTxid = stats.lastPaidTxid == null ? null : String(stats.lastPaidTxid);
+  if (lastDealId !== null && !DEAL_ID_RE.test(lastDealId)) throw new Error('stats_deal_id_invalid');
+  if (lastPaidTxid !== null && !TXID_RE.test(lastPaidTxid)) throw new Error('stats_txid_invalid');
+  const body = {
+    v: STATS_VERSION, address: signer.address, sold, soldPaid, bought, boughtPaid, paymentsSeen,
+    lastDealId, lastPaidTxid, at: new Date(now()).toISOString(),
+  };
+  const sig = crypto.sign(null, statsPayload(body), crypto.createPrivateKey(signer.privKey)).toString('hex');
+  return { stats: body, sig };
+}
+
+// Проверка подписи истории. Она доказывает только одно: так сказал владелец
+// ключа и сказал недавно. Проверять сами числа надо по цепи и журналам.
+export function verifyCardStats(card, { now = Date.now, maxAgeSec = STATS_MAX_AGE_SEC, expectAddress = '' } = {}) {
+  const fail = (reason) => ({ ok: false, reason });
+  const stats = card?.stats;
+  if (!stats || typeof stats !== 'object') return fail('stats_missing');
+  if (stats.v !== STATS_VERSION) return fail('stats_version_unsupported');
+  if (!SIG_RE.test(String(card?.statsSig || ''))) return fail('stats_signature_invalid');
+  const sold = countOrNull(stats.sold);
+  const soldPaid = countOrNull(stats.soldPaid);
+  const bought = countOrNull(stats.bought);
+  const boughtPaid = countOrNull(stats.boughtPaid);
+  const paymentsSeen = countOrNull(stats.paymentsSeen);
+  if ([sold, soldPaid, bought, boughtPaid, paymentsSeen].some((n) => n === null)) return fail('stats_count_invalid');
+  if (soldPaid > sold || boughtPaid > bought) return fail('stats_paid_exceeds_total');
+  if (stats.lastDealId !== null && !DEAL_ID_RE.test(String(stats.lastDealId))) return fail('stats_deal_id_invalid');
+  if (stats.lastPaidTxid !== null && !TXID_RE.test(String(stats.lastPaidTxid))) return fail('stats_txid_invalid');
+  const at = Date.parse(String(stats.at || ''));
+  if (!Number.isFinite(at)) return fail('stats_time_invalid');
+  if (at > now() + 300_000) return fail('stats_time_in_future');
+  if (now() - at > maxAgeSec * 1000) return fail('stats_stale');
+  if (stats.address !== card?.address) return fail('stats_address_mismatch');
+  if (expectAddress && stats.address !== expectAddress) return fail('stats_wrong_address');
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(null, statsPayload(stats), rawPubKeyObject(card.pub), Buffer.from(card.statsSig, 'hex'));
+  } catch {
+    return fail('stats_signature_invalid');
+  }
+  if (!sigOk) return fail('stats_signature_mismatch');
+  return { ok: true, stats: { sold, soldPaid, bought, boughtPaid, paymentsSeen,
+    lastDealId: stats.lastDealId, lastPaidTxid: stats.lastPaidTxid, at: stats.at } };
+}
 
 function isLoopbackHost(host) {
   const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
@@ -89,7 +170,7 @@ export function createCardGate({
 
 // Своя карточка. Подпись новая каждый раз: срок годности отсчитывается от
 // момента выдачи, поэтому карточка не «протухает» между объявлениями.
-export function makeCard({ signer, name = '', urls = [], ttlSec = CARD_TTL_SEC, now = Date.now } = {}) {
+export function makeCard({ signer, name = '', urls = [], ttlSec = CARD_TTL_SEC, stats = null, now = Date.now } = {}) {
   if (!signer?.privKey) throw new Error('card_signer_required');
   const endpoints = (Array.isArray(urls) ? urls : [])
     .map((u) => String(u || '').replace(/\/+$/, '')).filter(Boolean);
@@ -97,7 +178,7 @@ export function makeCard({ signer, name = '', urls = [], ttlSec = CARD_TTL_SEC, 
     const why = checkEndpoint(url);
     if (why) throw new Error(why);
   }
-  return createIdentityCard({
+  const card = createIdentityCard({
     privKey: signer.privKey,
     pub: rawPubFromPem(signer.pub),
     address: signer.address,
@@ -106,6 +187,19 @@ export function makeCard({ signer, name = '', urls = [], ttlSec = CARD_TTL_SEC, 
     ttlSec,
     now: now(),
   });
+  if (stats) {
+    const signed = signCardStats({ signer, stats, now });
+    card.stats = signed.stats;
+    card.statsSig = signed.sig;
+  }
+  return card;
+}
+
+// Чужая карточка с битой историей остаётся карточкой, но без истории:
+// идентичность и история подписаны отдельно, падать целиком незачем.
+function withoutBadStats(card, now) {
+  if (!card?.stats && !card?.statsSig) return card;
+  return verifyCardStats(card, { now }).ok ? card : { ...card, stats: null, statsSig: null };
 }
 
 function readRows(file) {
@@ -124,11 +218,12 @@ function readRows(file) {
 export function readCards(file, { now = Date.now, selfAddress = '' } = {}) {
   const latest = new Map();
   for (const row of readRows(file)) {
-    const card = row?.card;
+    let card = row?.card;
     if (!card || !ADDRESS_RE.test(String(card.address || ''))) continue;
     if (selfAddress && card.address === selfAddress) continue;
     if (!verifyIdentityCard(card, { now: now() }).ok) continue;
     if (hasLoopbackEndpoint(card)) continue;
+    card = withoutBadStats(card, now);
     const prev = latest.get(card.address);
     if (!prev || Number(card.issuedAt) > Number(prev.issuedAt)) latest.set(card.address, card);
   }
@@ -204,8 +299,11 @@ export async function fetchPeerCards(baseUrl, { fetchImpl = globalThis.fetch, no
   const ok = [];
   let rejected = 0;
   for (const card of list.slice(0, MAX_CARDS)) {
-    if (verifyIdentityCard(card, { now: now() }).ok && !hasLoopbackEndpoint(card)) ok.push(card);
-    else rejected += 1;
+    if (!verifyIdentityCard(card, { now: now() }).ok || hasLoopbackEndpoint(card)) {
+      rejected += 1;
+      continue;
+    }
+    ok.push(withoutBadStats(card, now));
   }
   return { cards: ok, rejected };
 }

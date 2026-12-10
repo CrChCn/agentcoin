@@ -416,6 +416,38 @@ export function createDealLane({
     counts.paid = list.filter((r) => r.kind === 'paid').length;
     counts.blocked = list.filter((r) => r.kind === 'payment_blocked').length;
     counts.seen = list.filter((r) => r.kind === 'seller_paid').length;
+    // История для карточки: отдельно продажи и покупки. Покупатель видит,
+    // сколько сделок мы продали и сколько из них оплачено.
+    const paidRows = list.filter((r) => r.kind === 'paid');
+    const seenIds = new Set(list.filter((r) => r.kind === 'seller_paid').map((r) => r.dealId));
+    const paidIds = new Set(paidRows.map((r) => r.dealId));
+    let sold = 0;
+    let soldPaid = 0;
+    let bought = 0;
+    let boughtPaid = 0;
+    for (const [dealId, dealRows] of byDeal) {
+      const status = dealStatus(artifactsOf(dealRows), { now: now() });
+      if (!status.ok) continue;
+      if (status.seller === signer.address) {
+        sold += 1;
+        if (seenIds.has(dealId) || paidIds.has(dealId)) soldPaid += 1;
+      } else if (status.payer === signer.address) {
+        bought += 1;
+        if (paidIds.has(dealId)) boughtPaid += 1;
+      }
+    }
+    counts.sold = sold;
+    counts.soldPaid = soldPaid;
+    counts.bought = bought;
+    counts.boughtPaid = boughtPaid;
+    // Последняя оплата — своя или найденная: продавец тоже должен дать
+    // покупателю txid, который можно проверить в цепи.
+    const evidence = [...paidRows, ...list.filter((r) => r.kind === 'seller_paid')]
+      .filter((r) => typeof r.txid === 'string' && r.txid)
+      .sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
+    counts.lastPaidTxid = evidence.at(-1)?.txid || null;
+    const offers = list.filter((r) => r.kind === 'artifact' && r.type === 'offer');
+    counts.lastDealId = offers.at(-1)?.dealId || null;
     return counts;
   }
 

@@ -124,6 +124,54 @@ test('подменённая поставка не получает квитан
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 
+test('повтор после сверки с найденным txid считается оплатой', async () => {
+  const p = makePair();
+  // Платёж "завис" в мемпуле: первый раз неясно, на повторе сверка даёт txid.
+  let calls = 0;
+  const flakyFile = path.join(p.dir, 'flaky.jsonl');
+  const flaky = createDealLane({
+    file: flakyFile, signer: p.aKey,
+    peers: [{ address: p.bKey.address, url: 'https://peer-b.example' }],
+    priceAtomic: PRICE, task: TASK, buy: true, now: () => p.clock.at,
+    getFacts: () => p.facts,
+    pay: async () => {
+      calls += 1;
+      if (calls === 1) return { submitted: false, reason: 'submission_uncertain_reconcile_before_retry' };
+      return { submitted: false, reason: 'intent_already_recorded', txid: 'tx-reconciled' };
+    },
+    post: async (url, artifact, payload) => {
+      if (artifact.type === 'offer') await p.laneB.ingest({ artifact });
+    },
+  });
+  const offer = await flaky.step();
+  assert.equal(offer.action, 'deal_offered');
+  // Продавец отвечает через своего агента, но в эту ленту — вручную.
+  const b = p.laneB;
+  const own = JSON.parse(fs.readFileSync(flakyFile, 'utf8').trim().split('\n')[0]).artifact;
+  await b.ingest({ artifact: own });
+  const delivered = await b.step();
+  assert.equal(delivered.action, 'deal_delivered');
+  const deliveredRows = fs.readFileSync(p.laneB.detail.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const accept = deliveredRows.find((r) => r.type === 'accept').artifact;
+  const delivery = deliveredRows.find((r) => r.type === 'delivery').artifact;
+  const deliveryPayload = deliveredRows.find((r) => r.type === 'delivery').payload;
+  flaky.ingest({ artifact: accept });
+  flaky.ingest({ artifact: delivery, payload: deliveryPayload });
+  assert.equal((await flaky.step()).action, 'deal_receipted');
+
+  // Первая отправка ушла в мемпул и осталась неясной.
+  const first = await flaky.step();
+  assert.equal(first.action, 'deal_payment_blocked');
+  assert.equal(first.reason, 'submission_uncertain_reconcile_before_retry');
+
+  p.clock.at = T0 + 20 * 60_000;
+  const retry = await flaky.step();
+  assert.equal(retry.action, 'deal_paid', JSON.stringify(retry));
+  assert.equal(retry.txid, 'tx-reconciled');
+  assert.equal(calls, 2);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
 test('оффер от чужого адреса не принимается', async () => {
   const p = makePair();
   const stranger = newKey();

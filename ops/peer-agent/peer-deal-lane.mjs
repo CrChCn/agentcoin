@@ -206,6 +206,12 @@ export function createDealLane({
       } catch {
         result = { submitted: false, reason: 'payment_error' };
       }
+      // Первая отправка легла в мемпул и осталась неясной. На повторе сверка
+      // находит txid и платёж уже записан: это оплата, а не отказ.
+      if (!result?.submitted && result?.reason === 'intent_already_recorded' &&
+          typeof result.txid === 'string' && result.txid) {
+        result = { submitted: true, txid: result.txid, alreadyRecorded: true };
+      }
       const row = {
         kind: result?.submitted ? 'paid' : 'payment_blocked', at: now(), dealId,
         txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),

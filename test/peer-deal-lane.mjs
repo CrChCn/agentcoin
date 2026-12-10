@@ -190,6 +190,46 @@ test('повтор после сверки с найденным txid счита
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 
+// Дневной лимит на пира — временный запрет, а не отказ. Если считать его
+// попыткой, сделка умирает через 45 минут и остаётся неоплаченной.
+test('временный лимит не тратит попытки и оплата проходит позже', async () => {
+  const p = makePair();
+  let calls = 0;
+  const file = path.join(p.dir, 'limit.jsonl');
+  const lane = createDealLane({
+    file, signer: p.aKey, peers: [{ address: p.bKey.address, url: 'https://peer-b.example' }],
+    priceAtomic: PRICE, task: TASK, now: () => p.clock.at, getFacts: () => p.facts,
+    pay: async () => {
+      calls += 1;
+      return calls <= 3
+        ? { submitted: false, reason: 'recipient_daily_limit_exceeded' }
+        : { submitted: true, txid: 'tx-after-limit' };
+    },
+    post: async (url, artifact) => { if (artifact.type === 'offer') await p.laneB.ingest({ artifact }); },
+  });
+  assert.equal((await lane.step()).action, 'deal_offered');
+  const own = JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n')[0]).artifact;
+  await p.laneB.ingest({ artifact: own });
+  assert.equal((await p.laneB.step()).action, 'deal_delivered');
+  const rowsB = fs.readFileSync(p.laneB.detail.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  lane.ingest({ artifact: rowsB.find((r) => r.type === 'accept').artifact });
+  const deliveryRow = rowsB.find((r) => r.type === 'delivery');
+  lane.ingest({ artifact: deliveryRow.artifact, payload: deliveryRow.payload });
+  assert.equal((await lane.step()).action, 'deal_receipted');
+
+  for (let i = 0; i < 3; i += 1) {
+    const out = await lane.step();
+    assert.equal(out.action, 'deal_payment_blocked');
+    assert.equal(out.reason, 'recipient_daily_limit_exceeded');
+    p.clock.at = T0 + (i + 1) * 20 * 60_000;
+  }
+  const paid = await lane.step();
+  assert.equal(paid.action, 'deal_paid', JSON.stringify(paid));
+  assert.equal(paid.txid, 'tx-after-limit');
+  assert.equal(calls, 4);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
 test('продавец сам находит оплату в цепи и не ждёт txid от покупателя', async () => {
   let asked = 0;
   const p = makePair({

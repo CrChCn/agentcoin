@@ -25,6 +25,14 @@ export const DEFAULT_TASK = 'верни проверяемые факты сво
 export const MAX_ROWS = 4000;
 export const MAX_RETRY_ATTEMPTS = 3;
 export const PAYMENT_RETRY_MS = 900_000;
+// Временные запреты: лимит дня, интервал, запас, мемпул. Они проходят сами,
+// поэтому не считаются попытками — иначе сделка умирает от чужого лимита.
+export const SOFT_BLOCK_REASONS = new Set([
+  'submission_uncertain_reconcile_before_retry', 'submission_still_uncertain',
+  'payment_too_soon', 'hourly_payment_limit_exceeded', 'daily_limit_exceeded',
+  'recipient_daily_limit_exceeded', 'minimum_reserve_would_be_breached',
+  'insufficient_balance', 'balance_missing_or_stale', 'ledger_locked', 'payment_unavailable',
+]);
 export const MAX_RESULT_AGE_SEC = 600;
 
 function utcDay(ts) {
@@ -254,10 +262,9 @@ export function createDealLane({
       const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
       if (paid.length) continue;
       const attempts = list.filter((r) => r.dealId === dealId && r.kind === 'payment_blocked');
-      // Неясная отправка не тратит попытки: перевод может лежать в мемпуле
-      // десятки минут, и сверять его надо до конца окна квитанции.
-      const hard = attempts.filter((r) => !['submission_uncertain_reconcile_before_retry',
-        'submission_still_uncertain'].includes(r.reason));
+      // Неясная отправка и временные лимиты не тратят попытки: перевод может
+      // лежать в мемпуле, а лимит дня кончается сам.
+      const hard = attempts.filter((r) => !SOFT_BLOCK_REASONS.has(r.reason));
       if (hard.length >= MAX_RETRY_ATTEMPTS) continue;
       const last = attempts.at(-1);
       if (last && now() - Number(last.at || 0) < PAYMENT_RETRY_MS) continue;

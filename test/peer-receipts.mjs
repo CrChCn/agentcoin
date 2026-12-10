@@ -204,3 +204,36 @@ test('суточный потолок карточек закрывает мед
   // Другой адрес не страдает от чужого счётчика.
   assert.equal(gate.admit('203.0.113.8').ok, true);
 });
+
+test('счётчик неоплаченных: квитанция есть, перевода нет, срок вышел', async () => {
+  const aKey = newKey();
+  const bKey = newKey();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-unpaid-'));
+  const clock = { at: T0 };
+  const now = () => clock.at;
+  const facts = { blocks: 98024, chainValid: true, tipAgeSec: 7 };
+  let laneA;
+  let laneB;
+  const route = (target) => async (url, artifact, payload) => { await target.ingest({ artifact, payload }); };
+  laneA = createDealLane({
+    file: path.join(dir, 'a.jsonl'), signer: aKey, peers: [{ address: bKey.address, url: 'https://peer-b.example' }],
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, now, getFacts: () => facts,
+    pay: async () => ({ submitted: false, reason: 'recipient_daily_limit_exceeded' }),
+    post: (url, artifact, payload) => route(laneB)(url, artifact, payload),
+  });
+  laneB = createDealLane({
+    file: path.join(dir, 'b.jsonl'), signer: bKey, peers: [{ address: aKey.address, url: 'https://peer-a.example' }],
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, buy: false, now, getFacts: () => facts,
+    post: (url, artifact, payload) => route(laneA)(url, artifact, payload),
+  });
+  await laneA.step();
+  await laneB.step();
+  assert.equal((await laneA.step()).action, 'deal_receipted');
+  // Пока срок оплаты жив, сделка просто ждёт — это не потеря.
+  assert.equal(laneA.summary().unpaid, 0);
+  clock.at = T0 + 25 * 3600_000;
+  const summary = laneA.summary();
+  assert.equal(summary.unpaid, 1);
+  assert.equal(laneB.summary().unpaid, 1, 'продавец тоже видит потерю');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

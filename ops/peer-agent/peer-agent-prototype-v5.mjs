@@ -1324,7 +1324,7 @@ async function getDealLane() {
     getFacts: () => memory?.facts || {},
     post: postDeal,
     pay: (intent) => executeAutonomousPayment({
-      intent, policy: DEAL_PAYMENT_POLICY, ledgerPath: DEAL_SPEND_LEDGER,
+      intent, policy: DEAL_PAYMENT_POLICY, adapter, ledgerPath: DEAL_SPEND_LEDGER,
     }),
     // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
     // Окно — от квитанции (с запасом на расхождение часов), а не «последние 100 блоков».
@@ -2083,8 +2083,11 @@ export function createServer({
       const dealSpent = (() => {
         try {
           const day = utcDay(now());
-          return readLedger(DEAL_SPEND_LEDGER)
-            .filter((row) => row.day === day && ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status))
+          // Одна строка на ключ: иначе started и uncertain считаются дважды.
+          const latest = new Map();
+          for (const row of readLedger(DEAL_SPEND_LEDGER)) if (row.day === day) latest.set(row.idempotencyKey, row);
+          return [...latest.values()]
+            .filter((row) => ['submission_started', 'submitted', 'submission_error', 'submission_uncertain'].includes(row.status))
             .reduce((sum, row) => sum + BigInt(row.amountAtomic), 0n).toString();
         } catch { return null; }
       })();
@@ -2100,6 +2103,7 @@ export function createServer({
         dealsOn: DEALS_ON, dealsPaid: params.dealCounts?.paid ?? metrics.dealsPaid,
         dealsBlocked: params.dealCounts?.blocked ?? metrics.dealsBlocked,
         dealsTotal: params.dealCounts?.deals ?? 0, dealsSeen: params.dealCounts?.seen ?? 0,
+        dealsUnpaid: params.dealCounts?.unpaid ?? 0,
         discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
         dealOpen: DEAL_OPEN, dealDailyLimitAtomic: DEAL_PAYMENT_POLICY.dailyLimitAtomic,
         dealSpentTodayAtomic: dealSpent,

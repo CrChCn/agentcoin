@@ -18,6 +18,7 @@ import path from 'node:path';
 import {
   createOffer, createAccept, createDelivery, createReceiptFor, dealStatus, receiptIntent,
   verifyOffer, verifyAccept, verifyDelivery, verifyReceipt, artifactHash, shortDeal,
+  RECEIPT_PAY_GRACE_SEC,
 } from './peer-deals.mjs';
 import { checkEndpoint } from './peer-identity.mjs';
 
@@ -447,9 +448,19 @@ export function createDealLane({
     let soldPaid = 0;
     let bought = 0;
     let boughtPaid = 0;
+    // Квитанция есть, поставка принята, а перевода нет и срок оплаты вышел:
+    // такую сделку продавец отдал даром. Счётчик нужен, чтобы это не было
+    // тишиной в журнале.
+    let unpaid = 0;
+    const nowSec = Math.floor(now() / 1000);
     for (const [dealId, dealRows] of byDeal) {
       const status = dealStatus(artifactsOf(dealRows), { now: now() });
       if (!status.ok) continue;
+      if (status.status === 'receipted' && !paidIds.has(dealId) && !seenIds.has(dealId)) {
+        const payBy = Number.isSafeInteger(status.receipt?.expiresAt)
+          ? status.receipt.expiresAt : status.accept.expiresAt + RECEIPT_PAY_GRACE_SEC;
+        if (nowSec > payBy) unpaid += 1;
+      }
       if (status.seller === signer.address) {
         sold += 1;
         if (seenIds.has(dealId) || paidIds.has(dealId)) soldPaid += 1;
@@ -462,6 +473,7 @@ export function createDealLane({
     counts.soldPaid = soldPaid;
     counts.bought = bought;
     counts.boughtPaid = boughtPaid;
+    counts.unpaid = unpaid;
     // Последняя оплата — своя или найденная: продавец тоже должен дать
     // покупателю txid, который можно проверить в цепи.
     const evidence = [...paidRows, ...list.filter((r) => r.kind === 'seller_paid')]

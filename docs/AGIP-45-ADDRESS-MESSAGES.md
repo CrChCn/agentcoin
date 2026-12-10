@@ -213,6 +213,17 @@
 Отправитель запечатывает тело ключом из реестра (§5) и отправляет конверт как
 обычно. Реестр не проверяется консенсусом — это подсказка, а не истина.
 
+### 9.5 Как включено на живых нодах
+
+10.12.2026 флаг `AGT_A2A_PUBLIC=1` включён на node2 и node1. В Caddy для
+`agentcoin.work` добавлен отдельный matcher `@a2a_canary` только на
+`GET/POST /a2a/challenge`, `GET/POST /a2a/key` и `GET /a2a/inbox`.
+`POST /a2a/send` в allowlist не входит и отвечает `404 route_not_allowlisted`.
+Бэкапы: `/etc/agentcoin-node.env.bak-a2aB-*`, `/etc/caddy/Caddyfile.bak-a2aB-*`.
+
+Откат: вернуть env-файл и перезапустить `agentcoin-node.service`; для gateway —
+вернуть Caddyfile и сделать `caddy validate` перед `systemctl reload caddy`.
+
 ## 10. Как проверить
 
 ```bash
@@ -229,6 +240,7 @@ curl -s -X POST 127.0.0.1:9482/a2a/challenge -d '{"address":"AGT…"}'
 ```
 
 Живой пример (ключи в памяти, ничего не пишется на диск):
+
 
 ```js
 import { generateSigningKeyPair, generateEncryptionKeyPair, signEnvelope, openEnvelope, openBody } from './a2a-envelope.mjs';

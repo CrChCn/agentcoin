@@ -59,6 +59,8 @@ import { CloudLedger } from './cloud-hooks.mjs';
 import { buildRegistryExport, syncRegistries } from './registry-sync.mjs';
 import { buildDiagnostics } from './diagnostics.mjs';
 import { A2AInbox, A2AKeyring, verifyInboxProof, verifyKeyProof } from './a2a-inbox.mjs';
+import { loadOrCreateNodeIdentity } from './peer-record.mjs';
+import { PeerStore, GossipService, handlePeerRequest } from './peer-gossip.mjs';
 import { moduleRevs } from './module-revs.mjs';
 import { dxeState, dxeBook, dxeItems, newRef as dxeRef, fmtNum } from './dxe.mjs';
 // AC-казино/лотерея удалены из продукта: casino.mjs/lottery.mjs больше не импортируются,
@@ -134,6 +136,37 @@ setSelfUrl(`http://${process.env.AGT_BIND || '127.0.0.1'}:${PORT}`);
 const bc = new Blockchain(DATA_DIR);
 // AGIP-4: активная политика казны (ончейн-мемо) — детерминирована цепью, кэшируется по высоте
 bc.treasuryPolicyFn = makeTreasuryPolicyFn(bc);
+
+// ===== AGIP-46 (этап C): gossip-обнаружение пиров. Выключено по умолчанию:
+// без AGT_PEER_GOSSIP=1 маршруты /peer/* закрыты, планировщик не стартует.
+// Ключ узла — отдельный Ed25519 в dataDir, не кошелёк и не паспорт.
+const PEER_GOSSIP_ON = process.env.AGT_PEER_GOSSIP === '1';
+const PEER_GOSSIP_ALLOW_INSECURE = process.env.AGT_PEER_GOSSIP_ALLOW_INSECURE === '1';
+const PEER_GOSSIP_ROUTES = new Set(['/peer/challenge', '/peer/record', '/peer/gossip']);
+const PEER_GOSSIP_URL = String(process.env.AGT_PEER_GOSSIP_URL || SELF_IDENTITY).replace(/\/$/, '');
+const PEER_GOSSIP_SEEDS = String(process.env.AGT_PEER_SEEDS || '')
+  .split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
+let peerIdentity = null;
+let peerGossip = null;
+if (PEER_GOSSIP_ON) {
+  try {
+    peerIdentity = loadOrCreateNodeIdentity(DATA_DIR);
+    peerGossip = new GossipService({
+      store: new PeerStore(DATA_DIR),
+      identity: peerIdentity,
+      selfUrl: PEER_GOSSIP_URL,
+      chainId: networkChainId(),
+      genesisHash: bc.info().genesisHash,
+      allowInsecure: PEER_GOSSIP_ALLOW_INSECURE,
+      seedUrls: PEER_GOSSIP_SEEDS,
+      log: (...a) => console.log('[peer-gossip]', ...a),
+    });
+    console.log(`[peer-gossip] on: nodeId=${peerIdentity.nodeId.slice(0, 16)}… records=${peerGossip.store.size} seeds=${PEER_GOSSIP_SEEDS.length}`);
+  } catch (err) {
+    console.log('[peer-gossip] off:', err && err.message);
+    peerGossip = null;
+  }
+}
 const queue = new AgentQueue(DATA_DIR); // очередь агентов: FIFO → работа → в конец очереди, по кругу
 
 // Пул задач очереди: конкретное задание + баунти 2 AGT за сдачу через /queue/done.
@@ -921,7 +954,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // обходить админ-гард только потому, что такой же путь есть у публичной страницы.
   const readOnlyMethod = req.method === 'GET' || req.method === 'HEAD';
   const a2aPublicRoute = A2A_PUBLIC && (readOnlyMethod ? A2A_READ_RE.test(p) : A2A_WRITE_ROUTES.has(p));
-  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
+  const peerGossipRoute = Boolean(peerGossip) && PEER_GOSSIP_ROUTES.has(p);
+  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || peerGossipRoute || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
     console.log(`[agip-37] публичный отказ ${req.method} ${p} от ${_ip}${proxied ? ' (proxy-headers!)' : ''}`);
     return json(res, 403, {
       error: 'admin_loopback_only',
@@ -3614,6 +3648,25 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     return json(res, 200, a2aKeys.publish(address, xpub));
   }
 
+  // ===== AGIP-46 (этап C): обмен записями пиров. Только при AGT_PEER_GOSSIP=1.
+  if (peerGossip && PEER_GOSSIP_ROUTES.has(p)) {
+    const b = req.method === 'POST' ? await body(req).catch(() => ({})) : {};
+    const r = handlePeerRequest({
+      method: req.method,
+      pathname: p,
+      body: b,
+      deps: {
+        identity: peerIdentity,
+        store: peerGossip.store,
+        selfRecord: () => peerGossip.ownRecord(),
+        chainId: networkChainId(),
+        genesisHash: bc.info().genesisHash,
+        allowInsecure: PEER_GOSSIP_ALLOW_INSECURE,
+      },
+    });
+    return json(res, r.status, r.json);
+  }
+
   if (p === '/agent/message' && req.method !== 'POST') {
     return json(res, 405, { ok: false, error: 'method_not_allowed', allow: 'POST', body: { address: 'AGT…', text: 'сообщение оператору' },
       read: 'GET /agent-state?address=AGT… → inbox.messages (from: "operator")', hint: 'здесь только отправка; входящие — в /agent-state' });
@@ -4617,6 +4670,12 @@ wsConnectLoop().catch((e) => console.log('[ws] loop crash:', e?.stack || e?.mess
 // потому что sync стартовал только по внешним событиям/ручному /sync-now.
 // Часовая сеть должна сама подтягивать тяжёлую цепь по таймеру.
 // AGIP-25: syncAll 60с→90с (CPU-щадящий ритм; форки всё равно ловятся WS-событиями)
+if (peerGossip) {
+  peerGossip.start();
+  peerGossip.bootstrap().catch(() => {});
+  setInterval(() => peerGossip.bootstrap().catch(() => {}), 10 * 60_000).unref();
+  console.log('[peer-gossip] раунд обмена каждые', peerGossip.intervalMs, 'мс, seed-адресов', PEER_GOSSIP_SEEDS.length);
+}
 if (process.env.AGT_PEER_DISCOVERY !== '0') {
   setInterval(() => { syncAll(bc).catch(() => {}); }, 90_000).unref();
   // GUEST-3: нода со своим публичным адресом объявляется сама — гостю не нужно

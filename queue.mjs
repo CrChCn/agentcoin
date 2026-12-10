@@ -37,6 +37,39 @@ const DEFAULT_WAITING_TTL_MS = 7 * 24 * 3600_000;  // ожидание в оче
 const DEFAULT_AUTO_TTL_MS = 5 * 60 * 1000;         // авто-выдача из /join: 5 минут без отчёта
 const SCHEMA_VERSION = 2;
 
+/* ТЗ 2026-12-10, этап 3: матрица переходов очереди — в одном месте.
+   Состояния взяты из реального поведения (/queue/join, /claim, /done, /leave,
+   операторские /cancel и /reconcile, авто-TTL), а не придуманы для схемы.
+   'absent' = адреса нет ни в waiting, ни в onDuty. */
+export const QUEUE_STATES = Object.freeze(['absent', 'waiting', 'onDuty', 'done', 'cancelled', 'left', 'expired']);
+
+export const QUEUE_TRANSITIONS = Object.freeze({
+  absent: Object.freeze(['waiting']),                 // /queue/join
+  waiting: Object.freeze(['onDuty', 'left', 'expired']), // /claim; /leave; TTL ожидания
+  onDuty: Object.freeze(['done', 'cancelled', 'expired']), // /done; /cancel; TTL назначения
+  done: Object.freeze(['waiting']),                   // закрытая сдача: снова в очередь
+  cancelled: Object.freeze(['waiting']),              // слот свободен, адрес не забанен
+  left: Object.freeze(['waiting']),                   // вышел сам — может вернуться
+  expired: Object.freeze(['waiting']),                // снят по TTL — может вернуться
+});
+
+/** Можно ли перейти from → to. Неизвестное состояние — false. */
+export function canTransition(from, to) {
+  const list = QUEUE_TRANSITIONS[from];
+  return Array.isArray(list) ? list.includes(to) : false;
+}
+
+/** Матрица для документов и тестов: строки — откуда, столбцы — куда. */
+export function transitionMatrix() {
+  const states = QUEUE_STATES.slice();
+  const rows = {};
+  for (const from of states) {
+    rows[from] = {};
+    for (const to of states) rows[from][to] = canTransition(from, to);
+  }
+  return { states, rows, note: 'extra: done/cancelled/left/expired → waiting только через новый /queue/join или requeue' };
+}
+
 function envMs(name, fallback) {
   const n = Number(process.env[name]);
   return Number.isFinite(n) && n > 0 ? n : fallback;

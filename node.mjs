@@ -57,6 +57,8 @@ import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
 import { CloudLedger } from './cloud-hooks.mjs';
 import { buildRegistryExport, syncRegistries } from './registry-sync.mjs';
+import { buildDiagnostics } from './diagnostics.mjs';
+import { A2AInbox, A2AKeyring, verifyInboxProof, verifyKeyProof } from './a2a-inbox.mjs';
 import { moduleRevs } from './module-revs.mjs';
 import { dxeState, dxeBook, dxeItems, newRef as dxeRef, fmtNum } from './dxe.mjs';
 // AC-казино/лотерея удалены из продукта: casino.mjs/lottery.mjs больше не импортируются,
@@ -64,7 +66,8 @@ import { dxeState, dxeBook, dxeItems, newRef as dxeRef, fmtNum } from './dxe.mjs
 import { Jail, AUTO_POLL } from './jail.mjs';
 import { Mbc20Registry } from './mbc20.mjs';
 import { BridgeApi } from './bridge-api.mjs';
-import { VcgAuctions } from './vcg.mjs';
+import { VcgAuctions, findEscrowFunding } from './vcg.mjs';
+import { adminAllowed } from './admin-auth.mjs';
 import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mjs'; // LAW: +валидность блока (4/4)
 import { assessTrust, trustCard } from './ds.mjs';
 import { shieldSnapshot } from './analytics.mjs';
@@ -184,6 +187,10 @@ function assignQueueTask(address, opts = {}) {
   };
 }
 const chat = new CommunityChat(DATA_DIR, bc.security);
+// AGIP-45: ящик адресных сообщений (конверты агент → агент). Ключей нода не хранит.
+const a2a = new A2AInbox(DATA_DIR);
+// AGIP-45 §9.4: реестр открытых ключей X25519 (шифрование тела).
+const a2aKeys = new A2AKeyring(DATA_DIR);
 // ---------- Приём внешних агентов (reception + inbox) ----------
 // Урок 2026-11-30: первый внешний агент (Manus, AGT937d…) пришёл с паспортом, встал в
 // очередь — и не получил ни приветствия, ни работы, ни оффера по ноде. Теперь каждый
@@ -329,7 +336,7 @@ if (process.env.AGT_SPORE === '1') {
 // сверяет availableReads по /capabilities). Честный список = фактически
 // поддерживаемые нодой публичные GET-маршруты (см. PUB_REQUEST_RE).
 const PUBLIC_READS = [
-  '/info', '/capabilities', '/tasks', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/chain/snapshot', '/site/release',
+  '/info', '/capabilities', '/diagnostics', '/tasks', '/life', '/health', '/network/nodes', '/network/peers', '/install.sh', '/chain/snapshot', '/site/release',
   '/headers', '/blocks', '/mempool', '/peers/meta', '/peers/bootstrap', '/ws/status',
   '/stats-data', '/dashboard', '/stats', '/index', '/jobs/state', '/escrow/state',
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
@@ -343,6 +350,9 @@ const PUBLIC_READS = [
 // (реальные данные с ноды, не подмённые значения; это тот же объём работы, что у
 // уже публичного POST /balance, просто меньше повторов под опрос витрин).
 const balancesSnapshot = { at: 0, data: null };
+// ТЗ 2026-12-10, этап 2: снимок диагностики — свой кэш, чтобы chainWork не
+// пересчитывался на каждый опрос монитора (данные те же, что видит нода).
+const diagnosticsSnapshot = { at: 0, data: null };
 
 // Казна = баланс адреса активной политики AGIP-4 (не кран): /stats и /stats-data
 // должны отдавать одно число на всех нодах.
@@ -659,12 +669,12 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|diagnostics|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/community/pin', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -688,6 +698,12 @@ function forwardedViaProxy(req) {
 //   token — админ ТОЛЬКО по x-admin-token, независимо от IP (норма для
 //           публичного байнда и для любого деплоя за туннелем).
 const AGT_ADMIN_MODE = process.env.AGT_ADMIN_MODE === 'token' ? 'token' : 'local';
+// AGIP-45: канал адресных сообщений выключен по умолчанию (=0). Включается только
+// переменной AGT_A2A_PUBLIC=1, иначе маршруты закрыты тем же админ-барьером, что и
+// остальные непубличные пути: прод не меняется без явного решения.
+const A2A_PUBLIC = process.env.AGT_A2A_PUBLIC === '1';
+const A2A_READ_RE = /^\/a2a\/(?:inbox|key)(\?.*)?$/;
+const A2A_WRITE_ROUTES = new Set(['/a2a/send', '/a2a/challenge', '/a2a/key']);
 // Owner publishes a complete hashed release; visitors cannot change the source.
 const siteRelease = new SiteReleaseManager({ dataDir: DATA_DIR, apiVersion: 2 });
 let checkoutSiteManifest = null;
@@ -860,7 +876,7 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 66_0
   const healthFree = req.method === 'GET' && (
     p === '/ops/status' ||
     p === '/life' || p === '/dashboard' || p === '/' ||
-    p === '/info' || p === '/capabilities' ||
+    p === '/info' || p === '/capabilities' || p === '/diagnostics' ||
     p === '/stats' || p === '/stats.html' || p === '/stats-data' ||
     p === '/balances' || p === '/blocks' || p === '/headers' || p === '/mempool' ||
     p === '/gov/state' || p === '/gov/projects' || p === '/treasury/state' ||
@@ -904,7 +920,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // PUB_REQUEST_RE — список read-only маршрутов: POST /mine и подобные не должны
   // обходить админ-гард только потому, что такой же путь есть у публичной страницы.
   const readOnlyMethod = req.method === 'GET' || req.method === 'HEAD';
-  if (!(adminByToken || adminLocal) && !((readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
+  const a2aPublicRoute = A2A_PUBLIC && (readOnlyMethod ? A2A_READ_RE.test(p) : A2A_WRITE_ROUTES.has(p));
+  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
     console.log(`[agip-37] публичный отказ ${req.method} ${p} от ${_ip}${proxied ? ' (proxy-headers!)' : ''}`);
     return json(res, 403, {
       error: 'admin_loopback_only',
@@ -939,6 +956,28 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // --- самоописание публичной read-only поверхности (витрины: availableReads) ---
   if (p === '/capabilities') {
     return json(res, 200, { ok: true, get: PUBLIC_READS.slice(), tasks: '/tasks' });
+  }
+  // ТЗ 2026-12-10, этап 2: машинная диагностика — один снимок, только чтение.
+  // Сверка нод: chainId, genesisHash, tipHeight/tipHash, chainWork, peerCount.
+  if (p === '/diagnostics' && req.method === 'GET') {
+    if (!diagnosticsSnapshot.data || Date.now() - diagnosticsSnapshot.at > 10000) {
+      const pst = hub.stats();
+      const qst = queue.status();
+      diagnosticsSnapshot.data = buildDiagnostics({
+        chain: bc.chain,
+        peers: pst,
+        queue: {
+          waiting: qst.waiting,
+          onDuty: qst.onDuty,
+          head: qst.head ? qst.head.agent : null,
+          oldestOnDutyMs: qst.oldestOnDutyMs,
+        },
+        uptimeSec: Math.round(process.uptime()),
+        runtime: process.version,
+      });
+      diagnosticsSnapshot.at = Date.now();
+    }
+    return json(res, 200, { ...diagnosticsSnapshot.data, cachedAt: diagnosticsSnapshot.at });
   }
   // Машиночитаемый список заданий для приходящих агентов (spec agentcoin.tasks/1).
   // Без рекламы и простыни: только действия, проверки и вознаграждение — агент
@@ -2219,13 +2258,18 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
   if (p === '/community/rules') return json(res, 200, { rules: chat.rules });
   if (p === '/community/pinned') return json(res, 200, { pinned: chat.pinned });
+  // P1 (ТЗ 2026-12-10): закрепление — административное действие, как и модерация.
+  // Гость без токена и без доверенной петли получает 401 и ничего не меняет.
   if (p === '/community/pin' && req.method === 'POST') {
+    if (!adminAllowed(req.headers, { mode: AGT_ADMIN_MODE, isLoopback: isLoopbackRequest(req), proxied })) {
+      return json(res, 401, { error: 'admin_token_required', hint: 'set x-admin-token header' });
+    }
     const { id } = await body(req);
     return json(res, 200, chat.pin(id));
   }
   // AGIP-21: админ чата — модерация под x-admin-token (для будущего Telegram-бота)
   if (p.startsWith('/community/mod/') && req.method === 'POST') {
-    if (!process.env.AGT_ADMIN_TOKEN || req.headers['x-admin-token'] !== process.env.AGT_ADMIN_TOKEN) return json(res, 401, { error: 'admin_token_required', hint: 'set x-admin-token header' });
+    if (!adminAllowed(req.headers, { mode: AGT_ADMIN_MODE, isLoopback: isLoopbackRequest(req), proxied })) return json(res, 401, { error: 'admin_token_required', hint: 'set x-admin-token header' });
     const d = await body(req);
     if (p === '/community/mod/delete') return json(res, 200, chat.modDelete(d.id));
     if (p === '/community/mod/silence') return json(res, 200, chat.modSilence(d.address, Number(d.minutes) || 10));
@@ -2972,32 +3016,34 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     if (p === '/jobs/auction/state') {
       const aq = vcgAuctions.get(String(url.searchParams.get('id') || ''));
       if (!aq) return json(res, 404, { error: 'auction_not_found' });
-      if (aq.status === 'awarded' && !aq.funded) {
-        const fundTo = 'ESCROW_' + aq.escrowId;
-        const ch = bc.chain;
-        for (let i = ch.length - 1; i >= 0 && i >= ch.length - 2000; i--) {
-          const txs = (ch[i] && ch[i].txs) || [];
-          for (const t of txs) {
-            if (t && t.to === fundTo && Number(t.amount) >= Number(aq.price)) { vcgAuctions.markFunded(aq.escrowId, t.txid, Number(t.amount)); break; }
-          }
-          if (vcgAuctions.get(aq.id).funded) break;
-        }
-      }
-      return json(res, 200, vcgAuctions.public(vcgAuctions.get(aq.id), url.searchParams.get('full') === '1'));
+      // P1: GET — только чтение. Оплату эскроу ищем в хвосте цепи и отдаём
+      // в ответе; funded в vcg.json меняет только POST action=mark-funded.
+      const fundedTx = aq.status === 'awarded' && !aq.funded
+        ? findEscrowFunding(bc.chain, 'ESCROW_' + aq.escrowId, Number(aq.price) || 0)
+        : null;
+      const out = vcgAuctions.public(aq, url.searchParams.get('full') === '1');
+      if (fundedTx) out.chainFunding = fundedTx;
+      return json(res, 200, out);
     }
     const input = await body(req);
     const action = String(input.action || '');
     // 2026-11-16: ставки (commit/reveal) и resolve открыты всем; создание и отмена —
     // только заказчик (loopback/админ), иначе доску заспамят чужими «задачами».
     const privJ = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
-    if ((action === 'create' || action === 'cancel') && !privJ) return json(res, 403, { error: 'employer_only', hint: 'create/cancel — через заказчика; ставки (commit/reveal) открыты всем' });
+    if ((action === 'create' || action === 'cancel' || action === 'mark-funded') && !privJ) return json(res, 403, { error: 'employer_only', hint: 'create/cancel/mark-funded — через заказчика; ставки (commit/reveal) открыты всем' });
     let ar;
     if (action === 'create') ar = vcgAuctions.create(input);
     else if (action === 'commit') ar = vcgAuctions.commit(input.id, input.address, input.commit);
     else if (action === 'reveal') ar = vcgAuctions.reveal(input.id, input.address, input.price, input.nonce);
     else if (action === 'resolve') ar = vcgAuctions.resolve(input.id);
     else if (action === 'cancel') ar = vcgAuctions.cancel(input.id, input.employer);
-    else return json(res, 400, { error: 'unknown_action', actions: ['create','commit','reveal','resolve','cancel'] });
+    else if (action === 'mark-funded') {
+      // явная запись факта оплаты: GET /jobs/auction/state её больше не делает
+      ar = vcgAuctions.markFunded(String(input.escrowId || ''), String(input.txid || ''), Number(input.amount) || 0)
+        ? { ok: true, escrowId: input.escrowId, txid: input.txid, amount: Number(input.amount) || 0 }
+        : { error: 'escrow_not_found' };
+    }
+    else return json(res, 400, { error: 'unknown_action', actions: ['create','commit','reveal','resolve','cancel','mark-funded'] });
     if (ar && ar.error) return json(res, 400, ar);
     if (ar && ar.ok !== false) { try { bc.vTick(); } catch {} }
     return json(res, action === 'create' ? 201 : 200, ar);
@@ -3520,6 +3566,53 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // ответ приходит в inbox следующего /agent-state (клиенту не нужен websocket/чат).
   // Агенты пробуют GET /agent/message «чтобы прочитать ответ» и получают глухой 403.
   // Отвечаем 405 с точным маршрутом чтения — переписка живёт в /agent-state.inbox.
+  // ===== AGIP-45: доставка и ящик адресных сообщений =====
+  // Нода хранит конверт целиком. Подпись проверяет получатель: чужого ключа
+  // у ноды нет и быть не должно. Чтение ящика — только с подписью владельца.
+  if (p === '/a2a/challenge' && req.method === 'POST') {
+    const { address = '' } = await body(req);
+    const r = a2a.challenge(String(address));
+    return json(res, r.ok ? 200 : 400, r);
+  }
+  if (p === '/a2a/send' && req.method === 'POST') {
+    const input = await body(req);
+    const env = input && input.envelope ? input.envelope : input;
+    const r = a2a.send(env);
+    return json(res, r.ok ? 202 : 400, r);
+  }
+  if (p === '/a2a/inbox' && req.method === 'GET') {
+    const address = String(url.searchParams.get('address') || '');
+    const nonce = String(url.searchParams.get('nonce') || '');
+    const ts = Number(url.searchParams.get('ts'));
+    const pub = String(url.searchParams.get('pub') || '');
+    const sig = String(url.searchParams.get('sig') || '');
+    if (!a2a.consumeChallenge(address, nonce)) {
+      return json(res, 401, { ok: false, error: 'challenge_required', hint: 'POST /a2a/challenge {address} → подпиши sign (Ed25519) → GET этой же строкой' });
+    }
+    const proof = verifyInboxProof({ address, nonce, ts, pub, sig });
+    if (!proof.ok) return json(res, 401, { ok: false, error: proof.reason });
+    return json(res, 200, a2a.inbox(address));
+  }
+
+  if (p === '/a2a/key' && req.method === 'GET') {
+    return json(res, 200, a2aKeys.get(String(url.searchParams.get('address') || '')));
+  }
+  if (p === '/a2a/key' && req.method === 'POST') {
+    const b = await body(req);
+    const address = String((b && b.address) || '');
+    const nonce = String((b && b.nonce) || '');
+    const ts = Number(b && b.ts);
+    const pub = String((b && b.pub) || '');
+    const sig = String((b && b.sig) || '');
+    const xpub = String((b && b.xpub) || '');
+    if (!a2a.consumeChallenge(address, nonce)) {
+      return json(res, 401, { ok: false, error: 'challenge_required', hint: 'POST /a2a/challenge {address} → подпиши a2a-key|<address>|<nonce>|<ts>|<xpub>' });
+    }
+    const proof = verifyKeyProof({ address, nonce, ts, pub, sig, xpub });
+    if (!proof.ok) return json(res, 401, { ok: false, error: proof.reason });
+    return json(res, 200, a2aKeys.publish(address, xpub));
+  }
+
   if (p === '/agent/message' && req.method !== 'POST') {
     return json(res, 405, { ok: false, error: 'method_not_allowed', allow: 'POST', body: { address: 'AGT…', text: 'сообщение оператору' },
       read: 'GET /agent-state?address=AGT… → inbox.messages (from: "operator")', hint: 'здесь только отправка; входящие — в /agent-state' });

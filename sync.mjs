@@ -16,6 +16,7 @@
    ============================================================ */
 'use strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -68,6 +69,35 @@ function ipv4Private(host) {
   if (a >= 224) return true;                        // multicast/reserved
   return false;
 }
+// P1 (ТЗ 2026-12-10): IPv6 разбирает штатный парсер node:net. Раньше проверялись
+// только префиксы строк, поэтому ::ffff:7f00:1 (loopback), ::ffff:a9fe:a9fe
+// (link-local / 169.254.169.254) и ::ffff:c0a8:101 (192.168.1.1) проходили как
+// «публичные». IPv4-mapped снова проверяется тем же ipv4Private.
+function ipv6Groups(host) {
+  let h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(h) !== 6) return null;               // невалидный IPv6 — не пир
+  const tail = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(h); // ::ffff:127.0.0.1
+  if (tail) {
+    const o = tail[2].split('.').map(Number);
+    h = tail[1] + (((o[0] << 8) | o[1]).toString(16)) + ':' + (((o[2] << 8) | o[3]).toString(16));
+  }
+  const [left, right] = h.split('::');
+  const L = left ? left.split(':') : [];
+  const R = right === undefined ? null : (right ? right.split(':') : []);
+  if (R === null) {
+    if (L.length !== 8) return null;
+    return L.map(g => parseInt(g, 16));
+  }
+  const fill = 8 - L.length - R.length;
+  if (fill < 0) return null;
+  return [...L, ...new Array(fill).fill('0'), ...R].map(g => parseInt(g, 16));
+}
+function mappedV4(groups) {
+  if (!groups || groups.length !== 8) return null;
+  const zeroUpper = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0;
+  if (!zeroUpper || groups[5] !== 0xffff) return null;
+  return [(groups[6] >> 8) & 255, groups[6] & 255, (groups[7] >> 8) & 255, groups[7] & 255].join('.');
+}
 export function isPublicPeerHost(host) {
   const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return false;
@@ -77,10 +107,19 @@ export function isPublicPeerHost(host) {
   if (h === 'localhost' || h === '::1' || h === '::' || h === '0.0.0.0') return false;
   if (PRIVATE_HOST_SUFFIXES.some(sfx => h.endsWith(sfx))) return false;
   if (/^[0-9.]+$/.test(h)) return !ipv4Private(h);
-  if (h.includes(':')) { // IPv6: loopback/ULA/link-local
-    if (h === '::1') return false;
-    if (/^f[cd]/.test(h)) return false;             // fc00::/7 ULA
-    if (/^fe[89ab]/.test(h)) return false;          // fe80::/10 link-local
+  if (h.includes(':')) { // IPv6: loopback/ULA/link-local/mapped IPv4
+    const g = ipv6Groups(h);
+    if (!g) return false;                                            // мусорный IPv6 не сохраняется
+    if (g.every(x => x === 0)) return false;                         // ::
+    if (g.slice(0, 7).every(x => x === 0) && g[7] === 1) return false; // ::1
+    const v4 = mappedV4(g);
+    if (v4) {                                                        // ::ffff:x:x — те же правила, что IPv4
+      if (process.env.AGT_PEER_ALLOW_LOOPBACK === '1' && /^127\./.test(v4)) return true;
+      return !ipv4Private(v4);
+    }
+    if ((g[0] & 0xfe00) === 0xfc00) return false;                    // fc00::/7 ULA
+    if ((g[0] & 0xffc0) === 0xfe80) return false;                    // fe80::/10 link-local
+    if ((g[0] & 0xff00) === 0xff00) return false;                    // ff00::/8 multicast
     return true;
   }
   // безточечное имя машины (ключи vclock, ярлыки): laptop/localhost/tailscale — не публичное.

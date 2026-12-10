@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasLivePeerLink } from '../ws.mjs';
-import { setSelfUrl, isSelfPeerUrl, sanitizePeers, addPeer, loadPeers } from '../sync.mjs';
+import { setSelfUrl, isSelfPeerUrl, sanitizePeers, addPeer, loadPeers, normalizePeerUrl, isPublicPeerHost } from '../sync.mjs';
 
 // Изолируем состояние: свои данные в tmp, loopback разрешён только этому процессу.
 const _selfUrl = process.env.AGT_SELF_URL, _nodePort = process.env.AGT_NODE_PORT;
@@ -72,6 +72,43 @@ test('пустой набор, null и битые записи — звонок 
   assert.equal(hasLivePeerLink(new Set(), PEER), false);
   assert.equal(hasLivePeerLink(undefined, PEER), false);
   assert.equal(hasLivePeerLink(new Set([null, undefined, {}]), PEER), false);
+});
+
+// P1 (ТЗ 2026-12-10): IPv4-mapped IPv6 не обходит запрет частных адресов.
+test('IPv4-mapped IPv6: частные и служебные адреса — не пиры', () => {
+  const bad = [
+    'http://[::ffff:a00:5]',      // 10.0.0.5
+    'http://[::ffff:a9fe:a9fe]',  // 169.254.169.254
+    'http://[::ffff:ac10:1]',     // 172.16.0.1
+    'http://[::ffff:c0a8:101]',   // 192.168.1.1
+    'http://[::ffff:6440:1]',     // 100.64.0.1 CGNAT
+    'http://[::ffff:0:0]',        // 0.0.0.0
+  ];
+  for (const u of bad) assert.equal(normalizePeerUrl(u), null, u);
+  assert.deepEqual(sanitizePeers(bad), []);
+  for (const u of bad) addPeer(u);
+  assert.deepEqual(loadPeers(), [PEER]);
+});
+
+test('IPv4-mapped IPv6: публичный IPv4 проходит ту же проверку', () => {
+  assert.equal(normalizePeerUrl('http://[::ffff:808:808]:9335'), 'http://[::ffff:808:808]:9335');
+  assert.equal(isPublicPeerHost('::ffff:808:808'), isPublicPeerHost('8.8.8.8'));
+});
+
+test('IPv4-mapped loopback: только явный тестовый режим', () => {
+  const u = 'http://[::ffff:7f00:1]:9335';
+  const prev = process.env.AGT_PEER_ALLOW_LOOPBACK;
+  process.env.AGT_PEER_ALLOW_LOOPBACK = '1';
+  assert.equal(normalizePeerUrl(u), 'http://[::ffff:7f00:1]:9335');
+  process.env.AGT_PEER_ALLOW_LOOPBACK = '0';
+  assert.equal(normalizePeerUrl(u), null);
+  process.env.AGT_PEER_ALLOW_LOOPBACK = prev;
+});
+
+test('Ошибочная IPv6-строка отвергается', () => {
+  for (const u of ['http://[:::1]:9335', 'http://[zzzz::1]', 'http://[1:2:3]', 'http://[]']) {
+    assert.equal(normalizePeerUrl(u), null, u);
+  }
 });
 
 test.after(() => {

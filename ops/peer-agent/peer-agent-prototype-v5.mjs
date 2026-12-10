@@ -911,6 +911,7 @@ export function renderMetrics(extra = {}) {
   lines.push('# TYPE agentcoin_peer_up gauge', `agentcoin_peer_up ${extra.up ?? 1}`);
   if (extra.chainValid != null) lines.push('# TYPE agentcoin_peer_chain_valid gauge', `agentcoin_peer_chain_valid ${extra.chainValid ? 1 : 0}`);
   if (extra.tipAgeSec != null) lines.push('# TYPE agentcoin_peer_tip_age_seconds gauge', `agentcoin_peer_tip_age_seconds ${Number(extra.tipAgeSec) || 0}`);
+  if (extra.factsAgeSec != null) lines.push('# TYPE agentcoin_peer_facts_age_seconds gauge', `agentcoin_peer_facts_age_seconds ${Number(extra.factsAgeSec) || 0}`);
   return lines.join('\n') + '\n';
 }
 
@@ -1528,7 +1529,10 @@ async function stepBody() {
     try {
       memory.ticks += 1;
       metrics.ticks = memory.ticks;
-      if (memory.ticks % 10 === 1) memory.facts = await loadFacts();
+      // Факты пересчитываем по возрасту, а не только по номеру тика: при
+      // тике 3 минуты «каждый десятый» давал в /health высоту на полчаса назад.
+      const factsAgeSec = memory.facts?.at ? (Date.now() - Date.parse(memory.facts.at)) / 1000 : Infinity;
+      if (memory.ticks % 10 === 1 || !(factsAgeSec <= FACT_MAX_TIP_AGE)) memory.facts = await loadFacts();
       if (PAYMENT_ADAPTER_PATH) {
         try {
           const adapter = await getPaymentAdapter();
@@ -1727,6 +1731,7 @@ export function createServer({
         ok: true, name, ticks: mem.ticks || 0, address: mem.address || '',
         chainValid: facts.chainValid ?? null, tipAgeSec: facts.tipAgeSec ?? null,
         blocks: facts.blocks ?? null, lastAction: params.lastAction || '',
+        factsAgeSec: facts.at ? Math.max(0, Math.round((now() - Date.parse(facts.at)) / 1000)) : null,
         pendingPayments: pending, stopping, uptimeSec: Math.round(process.uptime()),
         jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt, queueDone: metrics.queueDone,
         queueRejected: metrics.queueRejected, queueOn: QUEUE_ON,
@@ -1737,9 +1742,10 @@ export function createServer({
       if (!adminAuthorized(req, res, adminToken)) return;
       const facts = getFacts() || {};
       res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
-      return res.end(renderMetrics({
+      return       res.end(renderMetrics({
         ticks: getMemory()?.ticks, steps: metrics.steps,
         chainValid: facts.chainValid, tipAgeSec: facts.tipAgeSec, up: stopping ? 0 : 1,
+        factsAgeSec: facts.at ? Math.max(0, Math.round((now() - Date.parse(facts.at)) / 1000)) : null,
       }));
     }
     if (req.method === 'POST' && url.pathname === '/work') {
@@ -2073,8 +2079,11 @@ export async function selfTest() {
     // приватные атомарные JSON и durable dedupe
     const privateJson = path.join(dir, 'private', 'state.json');
     writePrivateJson(privateJson, { ok: true });
-    assert.equal(fs.statSync(privateJson).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(path.dirname(privateJson)).mode & 0o777, 0o700);
+    // На Windows POSIX-права не действуют: проверяем их только на POSIX.
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(privateJson).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.dirname(privateJson)).mode & 0o777, 0o700);
+    }
     const idsPath = path.join(dir, 'received-ids.jsonl');
     const savedIds = receivedMessageIds;
     receivedMessageIds = loadReceivedMessageIds(idsPath);

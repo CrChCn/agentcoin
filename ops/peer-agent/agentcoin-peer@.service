@@ -1,7 +1,8 @@
 [Unit]
 Description=Agentcoin peer agent v5 (%i)
-After=network-online.target agentcoin-node.service
-Wants=network-online.target
+# ollama нужна раньше агента: без неё первый шаг падает с ECONNREFUSED.
+After=network-online.target agentcoin-node.service ollama.service
+Wants=network-online.target ollama.service
 StartLimitIntervalSec=900
 StartLimitBurst=5
 

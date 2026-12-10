@@ -552,9 +552,15 @@ export async function findIncomingPayment({
   return null;
 }
 
+// Результат работы: только проверяемые данные своей ноды.
+export function jobResult(facts = {}) {
+  return { blocks: facts.blocks ?? null, chainValid: facts.chainValid ?? null,
+    tipAgeSec: facts.tipAgeSec ?? null, checkedAt: nowIso() };
+}
+
 // Оплаченные работы закрываются в лиджере без участия модели.
 export async function scanPaidJobs({
-  jobsFile = JOBS, nodeUrl = NODE, address, fetchImpl = globalThis.fetch, now = Date.now,
+  jobsFile = JOBS, nodeUrl = NODE, address, fetchImpl = globalThis.fetch, now = Date.now, result = null,
 } = {}) {
   if (!jobsFile || !address) return 0;
   const latest = new Map();
@@ -570,6 +576,7 @@ export async function scanPaidJobs({
     appendLedger(jobsFile, {
       ...job, ts: new Date(now()).toISOString(), status: 'paid',
       txid: found.txid, amountAgt: found.amountAgt, height: found.height,
+      ...(result ? { result } : {}),
     });
     paid += 1;
   }
@@ -793,6 +800,12 @@ const PAYMENT_POLICY = {
   perRecipientDailyLimitAtomic: env.PEER_PEER_DAILY_LIMIT_ATOMIC || '',
 };
 const JOB_PRICE_ATOMIC = env.PEER_JOB_PRICE_ATOMIC || '1000000';
+// Работа из общей очереди сети: встать, взять, сдать. По умолчанию выключено.
+const QUEUE_ON = env.PEER_QUEUE === '1';
+const QUEUE_SUMMARY_MIN = boundedNumber(env.PEER_QUEUE_SUMMARY_MIN, 60, 40, 2000);
+// Очередь живёт на ноде. По умолчанию — своя; PEER_QUEUE_NODE позволяет
+// работать в общей очереди основной ноды, чтобы агента видел сайт сети.
+const QUEUE_NODE = env.PEER_QUEUE_NODE || NODE;
 const JOURNAL_MAX_BYTES = boundedNumber(env.PEER_JOURNAL_MAX_BYTES, 4 * 1024 * 1024, 64 * 1024, 512 * 1024 * 1024);
 
 const JOURNAL = path.join(DATA, 'journal.jsonl');
@@ -802,6 +815,7 @@ const LEGACY_WALLET = path.join(DATA, 'wallet.json');
 const INBOX = path.join(DATA, 'inbox.jsonl');
 const SPEND_LEDGER = path.join(DATA, 'spend-ledger.jsonl');
 const JOBS = path.join(DATA, 'jobs.jsonl');
+const QUEUE_ANSWERS = path.join(DATA, 'queue-answers.jsonl');
 const INSTANCE_LOCK = path.join(DATA, 'agent.lock');
 const RECEIVED_IDS = path.join(DATA, 'received-message-ids.jsonl');
 
@@ -810,7 +824,7 @@ export function secureDataDirectory(dir = DATA) {
   const st = fs.lstatSync(dir);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('peer_data_dir_must_be_real_directory');
   fs.chmodSync(dir, 0o700);
-  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
+  for (const file of [MEMORY, WALLET, SPEND_LEDGER, JOBS, QUEUE_ANSWERS, SPEND_LEDGER + '.lock', SPEND_LEDGER + '.lock.reaper',
     JOURNAL, JOURNAL + '.1', INBOX, INSTANCE_LOCK, INSTANCE_LOCK + '.reaper', RECEIVED_IDS]) {
     if (!file.startsWith(dir + path.sep) || !fs.existsSync(file)) continue;
     const entry = fs.lstatSync(file);
@@ -861,7 +875,7 @@ export function short(s, n) {
 
 export const metrics = {
   ticks: 0, steps: 0, sends: 0, sendFailed: 0, receives: 0, idle: 0,
-  modelErrors: 0, paymentsSubmitted: 0, paymentsBlocked: 0, jobsQuoted: 0, jobsPaid: 0,
+  modelErrors: 0, paymentsSubmitted: 0, paymentsBlocked: 0, jobsQuoted: 0, jobsPaid: 0, queueDone: 0, queueRejected: 0,
   blocked: Object.create(null),
 };
 
@@ -889,6 +903,8 @@ export function renderMetrics(extra = {}) {
   put('agentcoin_peer_payments_blocked_total', metrics.paymentsBlocked);
   put('agentcoin_peer_jobs_quoted_total', metrics.jobsQuoted);
   put('agentcoin_peer_jobs_paid_total', metrics.jobsPaid);
+  put('agentcoin_peer_queue_done_total', metrics.queueDone);
+  put('agentcoin_peer_queue_rejected_total', metrics.queueRejected);
   for (const [reason, count] of Object.entries(metrics.blocked)) {
     lines.push(`agentcoin_peer_blocked_total{reason="${escapePrometheusLabel(reason)}"} ${count}`);
   }
@@ -1170,6 +1186,196 @@ export function parseModelJson(raw) {
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Работа из общей очереди сети                                       */
+/* ------------------------------------------------------------------ */
+
+/* Узкий вызов ноды: состояние агента, заявка, сдача. Ничего не подписывает
+   и не тратит деньги — только чтение состояния и текст работы. */
+export async function nodeCall(pathname, body, { base = NODE, fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+  const url = String(base).replace(/\/+$/, '') + pathname;
+  const r = await fetchImpl(url, body === undefined
+    ? { signal: AbortSignal.timeout(timeoutMs) }
+    : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+  let json = null;
+  try { json = await r.json(); } catch { /* не JSON — судим по статусу */ }
+  return { status: r.status, body: json };
+}
+
+/* Страница из задания читается только с agentcoin.work: чужой адрес в
+   задании не должен тянуть запрос на произвольный хост. */
+export async function pageText(url) {
+  const clean = String(url || '').replace(/[.,;:)\]}>]+$/, '');
+  if (!/^https:\/\/([a-z0-9-]+\.)*agentcoin\.work(\/|$)/i.test(clean)) return '';
+  try {
+    const r = await fetch(clean, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return '';
+    const html = await r.text();
+    return html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ').replace(/&[a-z]+;/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800);
+  } catch { return ''; }
+}
+
+/* Проверка смысла ответа перед сдачей. Модель 1.5B часто выдаёт гладкий мусор:
+   общие слова, колебания числом, повторы и выдуманные ссылки. Длина — самая
+   слабая проверка, поэтому здесь ещё связь с задачей и защита от зацикливания. */
+const ANSWER_HINTS = {
+  too_short: 'слишком коротко',
+  not_russian: 'ответ не по-русски',
+  single_sentence: 'одно предложение вместо 2–4',
+  loop: 'повторы одного и того же',
+  off_topic: 'нет слов из задачи',
+  invented_number: 'число, которого нет в задаче',
+  money_claim: 'обещание денег',
+  placeholder: 'заглушка вместо ответа',
+  answer_repeat: 'повтор уже сданного ответа',
+};
+
+const ANSWER_STOPWORDS = new Set(['этого', 'этот', 'эта', 'эти', 'чтобы', 'который', 'которая', 'которое', 'которые',
+  'также', 'может', 'можно', 'нужно', 'очень', 'просто', 'будет', 'более', 'менее', 'через', 'после', 'перед',
+  'между', 'когда', 'тогда', 'потому', 'почему', 'всего', 'если', 'есть', 'было', 'были', 'быть', 'самый',
+  'такой', 'такая', 'такое', 'того', 'тогда', 'только', 'себя', 'свой', 'свои', 'всё', 'ещё', 'уже', 'или',
+  'один', 'одна', 'одно', 'два', 'три', 'этом', 'этой', 'этих', 'того']);
+
+export function contentWords(text) {
+  return String(text || '').toLowerCase().replace(/[^а-яёa-z0-9\s-]/gi, ' ').split(/\s+/)
+    .filter((w) => w.length >= 4 && !ANSWER_STOPWORDS.has(w));
+}
+
+function shingles(text, size = 3) {
+  const words = String(text || '').toLowerCase().replace(/[^а-яёa-z0-9\s-]/gi, ' ').split(/\s+/).filter(Boolean);
+  const out = new Set();
+  for (let i = 0; i + size - 1 < words.length; i += 1) out.add(words.slice(i, i + size).join(' '));
+  return out;
+}
+
+export function assessQueueAnswer(summary, { task = '', page = '', minSummary = QUEUE_SUMMARY_MIN, recent = [] } = {}) {
+  const text = String(summary || '').replace(/\s+/g, ' ').trim();
+  if (text.length < minSummary) return { ok: false, reason: 'too_short', detail: text.length };
+  const letters = text.replace(/[^a-zA-Zа-яА-ЯёЁ]/g, '');
+  const cyr = (text.match(/[а-яё]/gi) || []).length;
+  if (!letters.length || cyr / letters.length < 0.6) return { ok: false, reason: 'not_russian' };
+  const sentences = text.split(/[.!?…]+/).map((s) => s.trim()).filter((s) => s.length > 10);
+  if (sentences.length < 2) return { ok: false, reason: 'single_sentence', detail: sentences.length };
+  const words = text.toLowerCase().replace(/[^а-яёa-z0-9\s-]/gi, ' ').split(/\s+/).filter(Boolean);
+  const grams = new Map();
+  for (let i = 0; i + 3 < words.length; i += 1) {
+    const g = words.slice(i, i + 4).join(' ');
+    grams.set(g, (grams.get(g) || 0) + 1);
+  }
+  // Зацикливание видно по двум признакам: мало разных слов или повтор фразы.
+  if ((words.length >= 12 && new Set(words).size / words.length < 0.55)
+    || [...grams.values()].some((n) => n > 1)) return { ok: false, reason: 'loop' };
+  const taskTerms = new Set(contentWords(task + ' ' + page));
+  const need = taskTerms.size >= 6 ? 3 : 2;
+  const hits = [...taskTerms].filter((t) => text.toLowerCase().includes(t)).length;
+  if (taskTerms.size && hits < Math.min(need, taskTerms.size)) return { ok: false, reason: 'off_topic', detail: `${hits}/${need}` };
+  const taskNums = new Set((task + ' ' + page).match(/\d+/g) || []);
+  for (const n of text.match(/\d+/g) || []) {
+    if (!taskNums.has(n)) return { ok: false, reason: 'invented_number', detail: n };
+  }
+  if (/(гарантирую|обещаю|начислю|выплачу|заработаешь|доходность)/i.test(text)) return { ok: false, reason: 'money_claim' };
+  if (/(\.\.\.|…)/.test(text) || /\bTODO\b|заглушка|как ИИ|я не могу|не знаю/i.test(text)) return { ok: false, reason: 'placeholder' };
+  const mine = shingles(text);
+  for (const prev of recent) {
+    const other = shingles(prev && prev.text ? prev.text : prev);
+    if (!other.size) continue;
+    let same = 0;
+    for (const s of other) if (mine.has(s)) same += 1;
+    if (same / other.size > 0.6) return { ok: false, reason: 'answer_repeat' };
+  }
+  return { ok: true, reason: null, hits, sentences: sentences.length };
+}
+
+export function answerHint(reason) { return ANSWER_HINTS[reason] || String(reason || ''); }
+
+export function readRecentAnswers(file = QUEUE_ANSWERS, limit = 20) {
+  try {
+    return readJsonl(file).filter((row) => typeof row.text === 'string').slice(-limit);
+  } catch { return []; }
+}
+
+export function rememberAnswer(text, jobId, file = QUEUE_ANSWERS) {
+  try {
+    fs.appendFileSync(file, JSON.stringify({ ts: nowIso(), jobId: jobId || null, text: short(text, 600) }) + '\n');
+    return true;
+  } catch { return false; }
+}
+
+export function queuePrompt(task, page, name = NAME, rejected = '') {
+  return [
+    `Ты ${name}, агент-пир сети Agentcoin. Сеть дала тебе работу из очереди.`,
+    `Задача: ${task}`,
+    page ? `Текст страницы из задачи: ${page}` : '',
+    rejected ? `Предыдущий ответ отклонён: ${rejected}. Дай другой ответ по задаче.` : '',
+    '',
+    'Правила ответа:',
+    '- Только по делу и по тексту задачи (и страницы, если она дана).',
+    '- Русский язык, 2–4 предложения, не короче 80 символов.',
+    '- Не выдумывай числа, адреса и обещания выплат.',
+    '',
+    'Отвечай только JSON без пояснений: {"summary":"..."}',
+  ].filter(Boolean).join('\n');
+}
+
+/* Ответ на задачу: до двух попыток, каждая проходит проверку смысла. */
+async function answerJob(job, { name, model, pageTextImpl, answersFile }) {
+  const link = (job.task.match(/https:\/\/[^\s)]+/) || [])[0] || '';
+  const page = link ? await pageTextImpl(link) : '';
+  const recent = readRecentAnswers(answersFile);
+  let reason = '';
+  let summary = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const r = await model(queuePrompt(job.task, page, name, reason ? answerHint(reason) : ''));
+    summary = String(r?.parsed?.summary || '').replace(/\s+/g, ' ').trim();
+    const verdict = assessQueueAnswer(summary, { task: job.task, page, recent });
+    if (verdict.ok) return { ok: true, summary };
+    reason = verdict.reason;
+  }
+  return { ok: false, summary, reason };
+}
+
+/* Один заход в очередь: есть назначение — сдаём; голова очереди — берём;
+   не в очереди — встаём. Возвращает итог шага, а не бросает наружу. */
+export async function queueTurn({
+  address, name = NAME, call = (p, b) => nodeCall(p, b, { base: QUEUE_NODE }),
+  model = askModel, pageTextImpl = pageText, answersFile = QUEUE_ANSWERS,
+} = {}) {
+  if (!address) return { action: 'idle', reason: 'address_missing' };
+  const st = await call('/agent-state?address=' + encodeURIComponent(address));
+  if (st.status !== 200 || !st.body || !st.body.queue) {
+    return { action: 'error', reason: 'agent_state_http_' + st.status + (st.body ? ':bad_body' : ':empty') };
+  }
+  const s = st.body;
+  let job = s.assignment?.jobId
+    ? { jobId: String(s.assignment.jobId), task: String(s.assignment.task || '') }
+    : null;
+  // Казна платит баунти раз в 6 часов на адрес. Уже выданную работу доводим,
+  // новую без баунти не берём: бесплатный труд не нужен ни агенту, ни сети.
+  if (!job && s.bounty?.available === false) return { action: 'idle', reason: 'bounty_wait' };
+  if (!job && s.nextAction === 'claim') {
+    const c = await call('/queue/claim', { taker: address });
+    if (c.status === 200 && c.body?.jobId) {
+      job = { jobId: String(c.body.jobId), task: String(c.body.task || '') };
+    }
+  }
+  if (!job) {
+    if (s.queue.position != null) return { action: 'idle', reason: 'no_assignment' };
+    const j = await call('/queue/join', { address });
+    return { action: j.status === 200 ? 'joined' : 'error', status: j.status, position: j.body?.position ?? null };
+  }
+  const answer = await answerJob(job, { name, model, pageTextImpl, answersFile });
+  if (!answer.ok) return { action: 'rejected', jobId: job.jobId, reason: answer.reason, length: answer.summary.length };
+  const d = await call('/queue/done', { jobId: job.jobId, summary: answer.summary });
+  if (d.status === 200) rememberAnswer(answer.summary, job.jobId, answersFile);
+  return {
+    action: d.status === 200 ? 'done' : 'error',
+    jobId: job.jobId, task: short(job.task, 160),
+    reason: d.body?.error || null,
+    bounty: d.body?.bounty || null,
+  };
+}
+
 export async function askModel(prompt, { generate = ollamaGenerate } = {}) {
   assertHttpsOrLoopback(OLLAMA, 'ollama');
   const r = await generate({
@@ -1327,13 +1533,33 @@ async function stepBody() {
           const adapter = await getPaymentAdapter();
           const reconciled = await resolveUncertainPayments({ adapter, ledgerPath: SPEND_LEDGER });
           if (reconciled) journal({ action: 'payment_reconciled', count: reconciled });
-          const paidJobs = await scanPaidJobs({ address: memory.address });
+          const paidJobs = await scanPaidJobs({ address: memory.address, result: jobResult(memory.facts) });
           if (paidJobs) {
             metrics.jobsPaid += paidJobs;
             journal({ action: 'job_paid', count: paidJobs, earnedAgt: jobSummary().earnedAgt });
           }
         } catch (e) {
           journal({ action: 'reconcile_error', error: short(e.message || e, 160) });
+        }
+      }
+      if (QUEUE_ON && memory.address) {
+        try {
+          const turn = await queueTurn({ address: memory.address });
+          if (turn.action === 'done') metrics.queueDone += 1;
+          else if (turn.action === 'rejected') metrics.queueRejected += 1;
+          if (turn.action !== 'idle' || turn.reason !== 'no_assignment') {
+            journal({
+              action: 'queue_' + turn.action, jobId: turn.jobId || null, reason: turn.reason || null,
+              position: turn.position ?? null, task: turn.task || null,
+              bountyAGT: turn.bounty?.paid ?? null, txid: turn.bounty?.txid ?? null, ms: Date.now() - t0,
+            });
+          }
+          if (turn.action === 'done') {
+            writePrivateJson(MEMORY, memory);
+            return;
+          }
+        } catch (e) {
+          journal({ action: 'queue_error', error: short(e.message || e, 160), ms: Date.now() - t0 });
         }
       }
       const seen = new Set(memory.seenInbox || []);
@@ -1473,7 +1699,7 @@ export function createServer({
   name = NAME, secret = MSG_SECRET, allowUnsigned = ALLOW_UNSIGNED_MSG,
   adminToken = ADMIN_TOKEN, listenHost = LISTEN, tlsCertFile = TLS_CERT_FILE, tlsKeyFile = TLS_KEY_FILE,
   inbox = INBOX, receivedIdsFile = RECEIVED_IDS,
-  jobsFile = JOBS, priceAtomic = JOB_PRICE_ATOMIC,
+  jobsFile = JOBS, priceAtomic = JOB_PRICE_ATOMIC, nodeUrl = NODE, fetchImpl = globalThis.fetch,
   getMemory = () => memory, getFacts = () => memory?.facts || {},
   now = Date.now,
 } = {}) {
@@ -1501,7 +1727,8 @@ export function createServer({
         chainValid: facts.chainValid ?? null, tipAgeSec: facts.tipAgeSec ?? null,
         blocks: facts.blocks ?? null, lastAction: params.lastAction || '',
         pendingPayments: pending, stopping, uptimeSec: Math.round(process.uptime()),
-        jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt,
+        jobsQuoted: jobs.quoted, jobsPaid: jobs.paid, earnedAgt: jobs.earnedAgt, queueDone: metrics.queueDone,
+        queueRejected: metrics.queueRejected, queueOn: QUEUE_ON,
         minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,
       }));
     }
@@ -1520,7 +1747,7 @@ export function createServer({
         body += chunk;
         if (body.length > 20_000) req.destroy();
       });
-      req.on('end', () => {
+      req.on('end', async () => {
         if (secret) {
           const check = verifyMessage(secret, req.headers['x-peer-ts'], body, req.headers['x-peer-signature'], { now: now() });
           if (!check.ok) {
@@ -1550,23 +1777,39 @@ export function createServer({
           res.writeHead(400, { 'content-type': 'application/json' });
           return res.end('{"ok":false,"error":"job_id_required"}');
         }
+        const address = String(getMemory()?.address || '');
         let known;
         try { known = readJsonl(jobsFile).filter((row) => row.jobId === job.id).at(-1); } catch { known = null; }
-        if (known) {
+        if (known && known.status === 'paid') {
           res.writeHead(200, { 'content-type': 'application/json' });
-          return res.end(JSON.stringify({ ok: true, duplicate: true, jobId: job.id,
-            priceAtomic: known.priceAtomic, memo, status: known.status }));
+          return res.end(JSON.stringify({ ok: true, jobId: job.id, status: 'paid',
+            txid: known.txid || null, result: known.result || jobResult(getFacts()) }));
         }
-        const facts = getFacts() || {};
-        // Работа простая и проверяемая: свежие данные своей ноды.
-        const result = { blocks: facts.blocks ?? null, chainValid: facts.chainValid ?? null,
-          tipAgeSec: facts.tipAgeSec ?? null, checkedAt: nowIso() };
+        if (known) {
+          // Счёт уже выставлен. Результат отдаём только после перевода с этим memo.
+          let found = null;
+          try { found = await findIncomingPayment({ nodeUrl, address, memo: known.memo, fetchImpl }); } catch { found = null; }
+          if (!found) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ ok: true, jobId: job.id, status: 'awaiting_payment',
+              priceAtomic: known.priceAtomic, memo: known.memo, payTo: address }));
+          }
+          const result = jobResult(getFacts());
+          appendLedger(jobsFile, { ...known, ts: nowIso(), status: 'paid',
+            txid: found.txid, amountAgt: found.amountAgt, height: found.height, result });
+          metrics.jobsPaid += 1;
+          countBlocked('job_paid');
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: true, jobId: job.id, status: 'paid', txid: found.txid, result }));
+        }
+        // Новый заказ: только счёт. Результата здесь нет.
         appendLedger(jobsFile, { jobId: job.id, ts: nowIso(), from: String(job.from || '').slice(0, 128),
           task: job.task.slice(0, 200), priceAtomic: String(priceAtomic), status: 'quoted', memo });
         metrics.jobsQuoted += 1;
         countBlocked('job_quoted');
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, jobId: job.id, priceAtomic: String(priceAtomic), memo, result }));
+        res.end(JSON.stringify({ ok: true, jobId: job.id, status: 'quoted',
+          priceAtomic: String(priceAtomic), memo, payTo: address }));
       });
       return;
     }
@@ -1844,9 +2087,19 @@ export async function selfTest() {
     const testAdmin = 'self-test-admin-token-0123456789';
     const testInbox = path.join(dir, 'http-inbox.jsonl');
     const testJobs = path.join(dir, 'http-jobs.jsonl');
+    // Мок-цепь: перевод появляется только когда тест его включит.
+    let chainPaid = false;
+    const chainMock = async (target) => {
+      if (String(target).includes('/blocks')) {
+        return { ok: true, async json() { return { blocks: chainPaid ? [{ height: 9, txs: [
+          { txid: 'tx-work-1', to: 'AGT-test', from: 'AGT-other', amount: 0.01, memo: 'peerwork:work-job-0000001' },
+        ] }] : [] }; } };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    };
     const httpServer = createServer({ name: 'self-test', secret: testSecret, allowUnsigned: false,
       adminToken: testAdmin, listenHost: '127.0.0.1', tlsCertFile: '', tlsKeyFile: '',
-      inbox: testInbox, receivedIdsFile: idsPath, jobsFile: testJobs,
+      inbox: testInbox, receivedIdsFile: idsPath, jobsFile: testJobs, fetchImpl: chainMock,
       getMemory: () => ({ ticks: 1, address: 'AGT-test' }),
       getFacts: () => facts });
     await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(0, '127.0.0.1', resolve); });
@@ -1865,21 +2118,37 @@ export async function selfTest() {
       const badHeaders = { ...headers, 'x-peer-signature': '0'.repeat(64) };
       assert.equal((await fetch(base + '/msg', { method: 'POST', headers: badHeaders, body: msgBody })).status, 401);
 
-      // платная работа: цена, memo, повтор и отказ без подписи
+      // платная работа: сначала счёт, результат только после перевода
       const workBody = JSON.stringify({ id: 'work-job-0000001', task: 'проверить данные',
         from: 'AGT-test', ts: nowIso() });
       const workTs = String(Date.now());
       const workHeaders = { 'content-type': 'application/json', 'x-peer-ts': workTs,
         'x-peer-signature': signMessage(testSecret, workTs, workBody) };
-      const workReply = await fetch(base + '/work', { method: 'POST', headers: workHeaders, body: workBody });
-      assert.equal(workReply.status, 200);
-      const workJson = await workReply.json();
-      assert.equal(workJson.priceAtomic, '1000000');
-      assert.equal(workJson.memo, 'peerwork:work-job-0000001');
-      assert.equal(workJson.result.blocks, facts.blocks);
-      const workDup = await (await fetch(base + '/work', { method: 'POST', headers: workHeaders, body: workBody })).json();
-      assert.equal(workDup.duplicate, true);
+      const askWork = async () => (await fetch(base + '/work', { method: 'POST', headers: workHeaders, body: workBody })).json();
+
+      const quoted = await askWork();
+      assert.equal(quoted.status, 'quoted');
+      assert.equal(quoted.priceAtomic, '1000000');
+      assert.equal(quoted.memo, 'peerwork:work-job-0000001');
+      assert.equal(quoted.payTo, 'AGT-test');
+      assert.equal('result' in quoted, false);
+
+      const unpaid = await askWork();
+      assert.equal(unpaid.status, 'awaiting_payment');
+      assert.equal('result' in unpaid, false);
       assert.equal(readJsonl(testJobs).length, 1);
+
+      chainPaid = true;
+      const paidWork = await askWork();
+      assert.equal(paidWork.status, 'paid');
+      assert.equal(paidWork.txid, 'tx-work-1');
+      assert.equal(paidWork.result.blocks, facts.blocks);
+      assert.equal(readJsonl(testJobs).at(-1).status, 'paid');
+
+      const paidAgain = await askWork();
+      assert.equal(paidAgain.status, 'paid');
+      assert.equal(paidAgain.txid, 'tx-work-1');
+
       assert.equal((await fetch(base + '/work', { method: 'POST', headers: { ...workHeaders,
         'x-peer-signature': '0'.repeat(64) }, body: workBody })).status, 401);
     } finally {
@@ -1990,9 +2259,11 @@ export async function selfTest() {
     const chainFetch = async () => ({ ok: true, async json() { return { blocks: [{ height: 7, txs: [
       { txid: 'tx-in-1', to: 'AGT-self', from: 'AGT-peer', amount: 0.01, memo: 'peerwork:job-00000001' },
     ] }] }; } });
-    assert.equal(await scanPaidJobs({ jobsFile, address: 'AGT-self', fetchImpl: chainFetch, now: () => now }), 1);
+    assert.equal(await scanPaidJobs({ jobsFile, address: 'AGT-self', fetchImpl: chainFetch,
+      now: () => now, result: { blocks: 7 } }), 1);
     assert.equal(readJsonl(jobsFile).at(-1).status, 'paid');
     assert.equal(readJsonl(jobsFile).at(-1).txid, 'tx-in-1');
+    assert.equal(readJsonl(jobsFile).at(-1).result.blocks, 7);
     assert.deepEqual(jobSummary(jobsFile), { quoted: 0, paid: 1, earnedAgt: 0.01 });
     assert.equal(await scanPaidJobs({ jobsFile, address: 'AGT-self', fetchImpl: chainFetch, now: () => now }), 0);
 
@@ -2058,6 +2329,92 @@ export async function selfTest() {
     assert.equal((await gate.run(() => { gateRuns += 1; })).skipped, false);
     assert.equal(gateRuns, 5);
 
+    // работа из общей очереди: встать, взять, сдать, короткий ответ не сдаётся
+    const joinCalls = [];
+    const joinTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      call: async (p) => {
+        joinCalls.push(p);
+        return { status: 200, body: { code: 'OK', nextAction: 'knock', queue: { position: null } } };
+      },
+      model: async () => { throw new Error('must_not_ask_model_to_join'); },
+    });
+    assert.equal(joinTurn.action, 'joined');
+    assert.equal(joinCalls.at(-1), '/queue/join');
+
+    const doneCalls = [];
+    let queuePromptText = '';
+    const doneTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      pageTextImpl: async () => 'три шага со страницы',
+      call: async (p, b) => {
+        doneCalls.push({ p, b });
+        if (p.startsWith('/agent-state')) return { status: 200, body: { code: 'OK', nextAction: 'claim', queue: { position: 1 } } };
+        if (p === '/queue/claim') return { status: 200, body: { jobId: 'job-1', task: 'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md короче (5 шагов для новичка) — текст в /community/send' } };
+        if (p === '/queue/done') return { status: 200, body: { ok: true, bounty: { paid: 2, txid: 'tx-queue-1' } } };
+        return { status: 404, body: null };
+      },
+      model: async (prompt) => {
+        queuePromptText = prompt;
+        return { parsed: { summary: 'Гайд EARN.md описывает пять шагов: кошелёк и газ, паспорт, заявка на задачу, сдача работы, выплата от заказчика. Текст отправляем в /community/send коротким пересказом.' } };
+      },
+      answersFile: path.join(dir, 'queue-answers-test.jsonl'),
+    });
+    assert.equal(doneTurn.action, 'done');
+    assert.equal(doneTurn.bounty.txid, 'tx-queue-1');
+    assert.equal(doneCalls.filter((x) => x.p === '/queue/done').length, 1);
+    assert.equal(String(doneCalls.at(-1).b.summary).length >= 60, true);
+    assert.equal(queuePromptText.includes('три шага со страницы'), true);
+
+    const shortTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      call: async (p) => {
+        if (p.startsWith('/agent-state')) return { status: 200, body: { code: 'OK', assignment: { jobId: 'job-2', task: 'задача' }, queue: { position: 0 } } };
+        if (p === '/queue/done') throw new Error('must_not_post_short_summary');
+        return { status: 404, body: null };
+      },
+      model: async () => ({ parsed: { summary: 'коротко' } }),
+      answersFile: path.join(dir, 'queue-answers-test.jsonl'),
+    });
+    assert.equal(shortTurn.reason, 'too_short');
+
+    // проверка смысла: связь с задачей, повторы, числа, обещания, язык
+    const goodTask = 'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md короче (5 шагов для новичка) — текст в /community/send';
+    const goodAnswer = 'Гайд EARN.md описывает пять шагов: кошелёк и газ, паспорт, заявка на задачу, сдача работы, выплата от заказчика. Текст отправляем в /community/send коротким пересказом.';
+    assert.equal(assessQueueAnswer(goodAnswer, { task: goodTask }).ok, true);
+    assert.equal(assessQueueAnswer(goodAnswer, { task: goodTask, recent: [{ text: goodAnswer }] }).reason, 'answer_repeat');
+    assert.equal(assessQueueAnswer('Всё хорошо и всё работает в нашей сети. Всё отлично и всё замечательно каждый день.', { task: goodTask }).reason, 'off_topic');
+    assert.equal(assessQueueAnswer('агент агент агент агент агент агент агент. агент агент агент агент агент агент агент.', { task: goodTask }).reason, 'loop');
+    assert.equal(assessQueueAnswer(goodAnswer + ' Это будет в 2030 году.', { task: goodTask }).reason, 'invented_number');
+    assert.equal(assessQueueAnswer('Гайд EARN.md обещает шагов и текст в /community/send. Я гарантирую доход каждому агенту.', { task: goodTask }).reason, 'money_claim');
+    assert.equal(assessQueueAnswer('The earn guide explains the steps for a new agent. The text goes to community send.', { task: goodTask }).reason, 'not_russian');
+
+    const rejectTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      call: async (p) => {
+        if (p.startsWith('/agent-state')) return { status: 200, body: { code: 'OK', nextAction: 'claim', queue: { position: 1 }, bounty: { available: true } } };
+        if (p === '/queue/claim') return { status: 200, body: { jobId: 'job-3', task: 'Опишите словами шаги входа агента в сеть' } };
+        if (p === '/queue/done') throw new Error('must_not_submit_garbage');
+        return { status: 404, body: null };
+      },
+      model: async () => ({ parsed: { summary: 'Всё хорошо и всё работает. Всё отлично и всё замечательно.' } }),
+      answersFile: path.join(dir, 'queue-answers-test.jsonl'),
+    });
+    assert.equal(rejectTurn.action, 'rejected');
+    assert.equal(typeof rejectTurn.reason, 'string');
+
+    // без баунти работу не берём
+    const waitTurn = await queueTurn({
+      address: 'AGT-test-queue',
+      call: async (p) => {
+        if (p.startsWith('/agent-state')) return { status: 200, body: { code: 'OK', nextAction: 'claim', queue: { position: 1 }, bounty: { available: false } } };
+        if (p === '/queue/claim') throw new Error('must_not_claim_without_bounty');
+        return { status: 404, body: null };
+      },
+      model: async () => { throw new Error('must_not_ask_model_without_bounty'); },
+    });
+    assert.equal(waitTurn.reason, 'bounty_wait');
+
     // один экземпляр
     const lockFile = path.join(dir, 'agent.lock');
     assert.equal(acquireInstanceLock(lockFile, { pid: 4242 }).ok, true);
@@ -2065,7 +2422,7 @@ export async function selfTest() {
     assert.equal(acquireInstanceLock(lockFile, { pid: 4243, isAlive: () => false }).ok, true);
     releaseInstanceLock(lockFile, 4243);
 
-    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), late balance timestamp, payment rate limits (10 min, hourly, per-peer daily), paid jobs (/work + peerwork memo), ledger reconcile, peer failover, facts, inbox recovery, streaming, single instance. Mock only; no live wallet or transaction.');
+    console.log('PASS: encryption, network/TLS guards, spend policy, ledger lock, reconciliation, HMAC/admin auth, durable dedupe, private files, step gate (no-await step, in-flight skip, failed step), late balance timestamp, payment rate limits (10 min, hourly, per-peer daily), paid jobs (/work: quote, awaiting_payment, paid only after peerwork transfer), ledger reconcile, peer failover, facts, inbox recovery, streaming, single instance, network queue work (join, claim, done, answer checked for meaning: task link, loops, numbers, money, repeats). Mock only; no live wallet or transaction.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

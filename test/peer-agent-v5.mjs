@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createHttpServer } from 'node:http';
 import {
   createServer, signMessage, modelPaymentAllowed, findIncomingPayment, scanBlocksForPayment, heightForTime,
+  loadFacts,
 } from '../ops/peer-agent/peer-agent-prototype-v5.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ops', 'peer-agent', 'peer-agent-prototype-v5.mjs');
@@ -174,4 +175,39 @@ test('v5: продавец находит оплату глубже 100 блок
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('v5: пустой chainValid в /health добирается из /life', async () => {
+  const calls = [];
+  const mock = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.endsWith('/health')) return mock({ ok: true, service: 'agt-node', blocks: 12, tipAgeSec: 4, chainValid: null });
+    if (url.endsWith('/life')) return mock({ ok: true, blocks: 12, tipAgeSec: 4, chainValid: true });
+    return { ok: false, status: 404, async json() { return {}; } };
+  };
+  const facts = await loadFacts({ nodeUrl: 'http://node', fetchImpl });
+  assert.equal(facts.chainValid, true);
+  assert.equal(facts.blocks, 12);
+  assert.equal(facts.tipAgeSec, 4);
+  assert.equal(calls.filter((u) => u.endsWith('/life')).length, 1);
+
+  // /health уже дал булев ответ: лишний /life не нужен
+  const calls2 = [];
+  const fetch2 = async (url) => {
+    calls2.push(url);
+    if (url.endsWith('/health')) return mock({ blocks: 12, tipAgeSec: 4, chainValid: false });
+    return { ok: false, status: 404, async json() { return {}; } };
+  };
+  const second = await loadFacts({ nodeUrl: 'http://node', fetchImpl: fetch2 });
+  assert.equal(second.chainValid, false);
+  assert.equal(calls2.some((u) => u.endsWith('/life')), false);
+
+  // /life молчит: остаётся null, без выдумки и без падения
+  const fetch3 = async (url) => {
+    if (url.endsWith('/health')) return mock({ blocks: 12, chainValid: null });
+    throw new Error('node_down');
+  };
+  const third = await loadFacts({ nodeUrl: 'http://node', fetchImpl: fetch3 });
+  assert.equal(third.chainValid, null);
 });

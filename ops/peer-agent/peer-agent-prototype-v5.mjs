@@ -1343,7 +1343,7 @@ export function factsAgeSeconds(facts, nowMs = Date.now()) {
 }
 
 export async function loadFacts({
-  nodeUrl = NODE, model = MODEL, fetchImpl = globalThis.fetch, timeoutMs = 8000,
+  nodeUrl = NODE, model = MODEL, fetchImpl = globalThis.fetch, timeoutMs = 8000, lifeTimeoutMs = 15_000,
 } = {}) {
   const out = { blocks: null, service: '', node: '', model, chainValid: null, tipAgeSec: null, at: nowIso() };
   try {
@@ -1358,6 +1358,25 @@ export async function loadFacts({
       if (typeof j.tipAgeSec === 'number' && Number.isFinite(j.tipAgeSec) && j.tipAgeSec >= 0) out.tipAgeSec = j.tipAgeSec;
     }
   } catch { /* нет связи — фактов нет */ }
+  // /health — дешёвый ответ: chainValid в нём есть, только если полная
+  // проверка цепи прошла меньше 30 секунд назад. Иначе там null, и агент
+  // не может продать данные. /life запускает проверку и отдаёт честный
+  // булев ответ; без него оставляем null, а не догадку.
+  if (out.chainValid === null) {
+    try {
+      const r = await fetchImpl(nodeUrl + '/life', { signal: AbortSignal.timeout(lifeTimeoutMs) });
+      if (r.ok) {
+        const j = await r.json();
+        if (typeof j.chainValid === 'boolean') out.chainValid = j.chainValid;
+        if (out.blocks == null && Number.isSafeInteger(Number(j.blocks)) && Number(j.blocks) >= 0) {
+          out.blocks = Number(j.blocks);
+        }
+        if (out.tipAgeSec == null && Number.isFinite(Number(j.tipAgeSec)) && Number(j.tipAgeSec) >= 0) {
+          out.tipAgeSec = Number(j.tipAgeSec);
+        }
+      }
+    } catch { /* нет /life — остаётся null */ }
+  }
   try {
     const r = await fetchImpl(nodeUrl + '/hornes/health', { signal: AbortSignal.timeout(timeoutMs) });
     if (r.ok) {

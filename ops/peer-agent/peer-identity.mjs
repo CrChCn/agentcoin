@@ -1,9 +1,9 @@
 /* peer-identity.mjs — подписанная карточка пира вместо общего секрета.
 
-   Карточка связывает AGT-адрес с ключом ed25519. Адрес считается из того же
-   ключа той же формулой, что в core.mjs (addressFromRawPub): подменить ключ,
-   оставив адрес, нельзя. Карточку подписывает владелец ключа, поэтому поле
-   from в сообщении больше не является обещанием.
+   Карточка связывает AGT-адрес с ключом ed25519. Адрес считается из текста
+   SPKI PEM той же формулой, что в core.mjs createWallet: подменить ключ,
+   оставив адрес, нельзя, и на этот адрес можно заплатить. Карточку подписывает
+   владелец ключа, поэтому поле from в сообщении больше не является обещанием.
 
    Здесь нет сети и нет состояния: только чистые функции. Так карточку можно
    проверить в тесте и на любом пире.
@@ -55,6 +55,24 @@ export function rawPubKeyObject(pubHex) {
 }
 
 // Та же формула, что core.mjs: addressFromRawPub (консенсус адресов).
+// PEM кошелька из сырых 32 байт ключа. Форма та же, что отдаёт
+// publicKey.export({ type: 'spki', format: 'pem' }).
+export function pemFromRawPub(pubHex) {
+  return rawPubKeyObject(pubHex).export({ type: 'spki', format: 'pem' });
+}
+
+// Адрес кошелька сети: хеш ТЕКСТА SPKI PEM, как core.mjs createWallet.
+// Только на такой адрес нода принимает платёж.
+export function addressFromWalletPem(pubPem) {
+  const text = String(pubPem || '');
+  // sha256d, как core.mjs: хеш текста PEM, затем хеш его hex-строки.
+  const pubHash = sha256(sha256(Buffer.from(text, 'utf8'))).toString('hex');
+  const checksum = sha256(sha256(Buffer.from(pubHash, 'utf8'))).toString('hex').slice(0, 8);
+  return 'AGT' + pubHash.slice(0, 32) + checksum;
+}
+
+// Старая сырая схема: оставлена для чтения прежних карточек, но не для
+// адреса кошелька — на него платить нельзя.
 export function addressFromRawPub(pubHex) {
   const raw = Buffer.from(String(pubHex || ''), 'hex');
   if (!RAW_PUB_RE.test(String(pubHex || ''))) throw new Error('pub_hex_invalid');
@@ -91,7 +109,7 @@ export function createIdentityCard({
 } = {}) {
   if (!privKey) throw new Error('private_key_missing');
   const pubHex = String(pub).length === 64 && RAW_PUB_RE.test(String(pub)) ? String(pub) : rawPubFromPem(pub);
-  const derived = addressFromRawPub(pubHex);
+  const derived = addressFromWalletPem(pemFromRawPub(pubHex));
   if (address && address !== derived) throw new Error('address_key_mismatch');
   const list = [...new Set((Array.isArray(endpoints) ? endpoints : []).map((x) => String(x).replace(/\/+$/, '')))];
   if (list.length > MAX_ENDPOINTS) throw new Error('endpoints_too_many');
@@ -128,7 +146,7 @@ export function verifyIdentityCard(card, { now = Date.now(), expectAddress = '' 
   if (card.issuedAt > nowSec + CLOCK_SKEW_SEC) return fail('card_issued_in_future');
   if (card.expiresAt <= nowSec) return fail('card_expired');
   if (!(card.expiresAt > card.issuedAt)) return fail('card_time_invalid');
-  const derived = addressFromRawPub(card.pub);
+  const derived = addressFromWalletPem(pemFromRawPub(card.pub));
   if (derived !== card.address) return fail('card_address_key_mismatch');
   if (expectAddress && expectAddress !== card.address) return fail('card_wrong_address');
   for (const endpoint of card.endpoints) {

@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
-  createIdentityCard, verifyIdentityCard, addressFromRawPub, rawPubFromPem,
+  createIdentityCard, verifyIdentityCard, addressFromWalletPem, pemFromRawPub, rawPubFromPem,
   signingPayload, checkEndpoint, fingerprint,
 } from '../ops/peer-agent/peer-identity.mjs';
+import { createWallet } from '../core.mjs';
 
 function newKey() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   const privKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
   const pub = publicKey.export({ type: 'spki', format: 'pem' });
-  return { privKey, pub, address: addressFromRawPub(rawPubFromPem(pub)) };
+  return { privKey, pub, address: addressFromWalletPem(pub) };
 }
 
 test('карточка привязывает ключ к адресу и проверяется', () => {
@@ -77,8 +78,18 @@ test('адреса пиров: наружу только https, loopback мож�
 test('сырой ключ и PEM дают одинаковый адрес', () => {
   const key = newKey();
   const raw = rawPubFromPem(key.pub);
-  assert.equal(addressFromRawPub(raw), key.address);
+  assert.equal(pemFromRawPub(raw), key.pub);
   const card = createIdentityCard({ privKey: key.privKey, pub: raw, endpoints: [] });
+  assert.equal(card.address, key.address);
   assert.equal(verifyIdentityCard(card).ok, true);
   assert.throws(() => rawPubFromPem('not a pem'), /pub_pem_invalid/);
+});
+
+// Адрес карточки должен совпадать с адресом кошелька: иначе платёж по сделке
+// уходит на адрес, которого нода не знает.
+test('адрес карточки равен адресу кошелька сети', () => {
+  const wallet = createWallet('peer-test');
+  const card = createIdentityCard({ privKey: wallet.privKey, pub: wallet.pub, endpoints: [] });
+  assert.equal(card.address, wallet.address);
+  assert.equal(verifyIdentityCard(card, { expectAddress: wallet.address }).ok, true);
 });

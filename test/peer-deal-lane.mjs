@@ -176,11 +176,13 @@ test('повтор после сверки с найденным txid счита
 test('продавец сам находит оплату в цепи и не ждёт txid от покупателя', async () => {
   let asked = 0;
   const p = makePair({
-    findPaymentB: async ({ dealId, days }) => {
+    findPaymentB: async ({ dealId, days, sinceMs }) => {
       asked += 1;
       assert.match(dealId, /^[0-9a-f]{32}$/);
       assert.equal(days.length, 2);
-      return { txid: 'c'.repeat(64), amountAtomic: PRICE };
+      // Нижняя граница поиска — время квитанции: так оплата не выпадает из окна.
+      assert.ok(Number.isFinite(sinceMs) && sinceMs > 0, `sinceMs=${sinceMs}`);
+      return { txid: 'c'.repeat(64), amountAtomic: PRICE, height: 97759 };
     },
   });
   assert.equal((await tick(p.laneA)).action, 'deal_offered');
@@ -191,6 +193,7 @@ test('продавец сам находит оплату в цепи и не ж
   const seen = await tick(p.laneB);
   assert.equal(seen.action, 'deal_payment_seen');
   assert.equal(seen.txid, 'c'.repeat(64));
+  assert.equal(seen.height, 97759);
   assert.equal(asked, 1);
 
   // Повтор не пишет вторую отметку и не ищет снова.

@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createServer, signMessage, modelPaymentAllowed } from '../ops/peer-agent/peer-agent-prototype-v5.mjs';
+import { createServer as createHttpServer } from 'node:http';
+import {
+  createServer, signMessage, modelPaymentAllowed, findIncomingPayment, scanBlocksForPayment, heightForTime,
+} from '../ops/peer-agent/peer-agent-prototype-v5.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ops', 'peer-agent', 'peer-agent-prototype-v5.mjs');
 
@@ -114,5 +117,61 @@ test('v5: /deal закрыт без флага и без подписи', async 
   } finally {
     await stop(on.server);
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v5: продавец находит оплату глубже 100 блоков — поиск по высоте, не по хвосту', async () => {
+  const T0 = 1_796_900_000; // секунды эпохи, база часов цепи
+  const STEP = 30;          // блок раз в 30 с
+  const HEIGHT = 4000;
+  const PAY_HEIGHT = 2000;  // оплата ~16.5 часов назад: вне потолка /blocks?n=100
+  const address = 'AGT' + 'f'.repeat(40);
+  const memo = 'peerpay:0123456789abcdef';
+  const chain = [];
+  for (let h = 0; h <= HEIGHT; h++) {
+    chain.push({
+      height: h,
+      header: { timestamp: T0 + h * STEP },
+      txs: h === PAY_HEIGHT
+        ? [{ txid: 'a'.repeat(64), to: address, memo, amount: '0.01' }]
+        : [],
+    });
+  }
+  const server = createHttpServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    res.setHeader('content-type', 'application/json');
+    if (url.pathname !== '/blocks') { res.statusCode = 404; return res.end('{"error":"not_found"}'); }
+    if (url.searchParams.has('from')) {
+      const from = Number(url.searchParams.get('from'));
+      const limit = Math.min(Number(url.searchParams.get('limit') || 200), 1000);
+      const page = chain.slice(from, from + limit);
+      const next = from + page.length;
+      res.end(JSON.stringify({ blocks: page, height: chain.length, from, count: page.length, next, more: next < chain.length }));
+      return;
+    }
+    const n = Math.min(Number(url.searchParams.get('n') || 10), 100);
+    res.end(JSON.stringify({ blocks: chain.slice(-n).reverse() }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const nodeUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // Старый путь: потолок 100 блоков — оплату не видит.
+    assert.equal(await findIncomingPayment({ nodeUrl, address, memo }), null);
+
+    // Высота по времени находится бинарным поиском по header.timestamp.
+    const sinceSec = T0 + PAY_HEIGHT * STEP;
+    assert.equal(await heightForTime({ nodeUrl, tsSec: sinceSec }), PAY_HEIGHT);
+
+    // Новый путь: окно от времени оплаты, а не от вершины.
+    const found = await findIncomingPayment({ nodeUrl, address, memo, sinceSec });
+    assert.ok(found, 'перевод глубже 100 блоков обязан находиться');
+    assert.equal(found.height, PAY_HEIGHT);
+    assert.equal(found.txid, 'a'.repeat(64));
+
+    // Потолок самого скана работает: при бюджете меньше глубины поиск честно пуст.
+    assert.equal(await scanBlocksForPayment({ nodeUrl, address, memo, from: 0, maxBlocks: 1000 }), null);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
   }
 });

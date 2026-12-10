@@ -537,10 +537,99 @@ export function jobMemo(jobId) {
   return 'peerwork:' + safe;
 }
 
-export async function findIncomingPayment({
-  nodeUrl = NODE, address, memo, blocks = 200, fetchImpl = globalThis.fetch,
+/* Поиск перевода в цепи.
+   /blocks?n= отдаёт максимум 100 блоков (~50 минут при блоке 30 с) — на этом
+   потолке продавец терял старую оплату. Поэтому есть второй режим: искать по
+   высоте, от времени события до вершины, страницами /blocks?from=<h>&limit=1000.
+   Окно поиска задаёт время, а не потолок ответа ноды. */
+export const PAYMENT_SCAN_PAGE = 1000;
+export const PAYMENT_SCAN_MAX_BLOCKS = 20_000;
+
+async function fetchJsonOrNull(fetchImpl, url, timeoutMs = 20_000) {
+  const r = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) return null;
+  return r.json().catch(() => null);
+}
+
+// Время блока — header.timestamp, секунды эпохи.
+export function blockTimeSec(block) {
+  const ts = Number(block?.header?.timestamp ?? block?.ts ?? NaN);
+  return Number.isFinite(ts) ? ts : null;
+}
+
+// Высота первого блока с временем >= tsSec: бинарный поиск по одному блоку.
+export async function heightForTime({ nodeUrl = NODE, tsSec, fetchImpl = globalThis.fetch } = {}) {
+  if (!Number.isFinite(tsSec)) return null;
+  const tipBody = await fetchJsonOrNull(fetchImpl, nodeUrl + '/blocks?n=1');
+  const tip = tipBody?.blocks?.[0];
+  if (!tip) return null;
+  const tipHeight = Number(tip.height);
+  const tipTs = blockTimeSec(tip);
+  if (!Number.isSafeInteger(tipHeight) || tipHeight < 0 || tipTs === null) return null;
+  // Всё, что могло попасть в окно, уже позже искомого времени.
+  if (tipTs < tsSec) return tipHeight;
+  let lo = 0;
+  let hi = tipHeight;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const body = await fetchJsonOrNull(fetchImpl, nodeUrl + '/blocks?from=' + mid + '&limit=1');
+    const block = body?.blocks?.[0];
+    if (!block) return null;
+    const ts = blockTimeSec(block);
+    if (ts === null) return null;
+    if (ts >= tsSec) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+
+// Страницы тел от высоты from до вершины: ищем tx на address с нужным memo.
+export async function scanBlocksForPayment({
+  nodeUrl = NODE, address, memo, from = 0,
+  pageSize = PAYMENT_SCAN_PAGE, maxBlocks = PAYMENT_SCAN_MAX_BLOCKS,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!address || !memo) return null;
+  const limit = Math.min(Math.max(1, Number(pageSize) || PAYMENT_SCAN_PAGE), 1000);
+  const cap = Math.max(1, Number(maxBlocks) || PAYMENT_SCAN_MAX_BLOCKS);
+  const maxPages = Math.max(1, Math.ceil(cap / limit));
+  let cursor = Math.max(0, Number(from) || 0);
+  let scanned = 0;
+  for (let page = 0; page < maxPages && scanned < cap; page++) {
+    const body = await fetchJsonOrNull(fetchImpl, nodeUrl + '/blocks?from=' + cursor + '&limit=' + limit);
+    if (!body) return null;
+    for (const block of body.blocks || []) {
+      scanned += 1;
+      for (const tx of block.txs || []) {
+        if (tx && tx.to === address && tx.memo === memo) {
+          return { txid: String(tx.txid || ''), amountAgt: String(tx.amount ?? ''), height: block.height };
+        }
+      }
+    }
+    if (!body.more) return null;
+    const next = Number(body.next);
+    if (!Number.isSafeInteger(next) || next <= cursor) return null;
+    cursor = next;
+  }
+  return null;
+}
+
+// Поиск перевода от времени sinceSec до вершины (окно не зависит от /blocks?n=).
+export async function findPaymentSince({ nodeUrl = NODE, address, memo, sinceSec, fetchImpl = globalThis.fetch } = {}) {
+  if (!address || !memo || !Number.isFinite(sinceSec)) return null;
+  const from = await heightForTime({ nodeUrl, tsSec: sinceSec, fetchImpl });
+  if (from === null) return null;
+  return scanBlocksForPayment({ nodeUrl, address, memo, from, fetchImpl });
+}
+
+// Без sinceSec — быстрый путь по последним блокам (как раньше).
+export async function findIncomingPayment({
+  nodeUrl = NODE, address, memo, blocks = 200, sinceSec = null, fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!address || !memo) return null;
+  if (Number.isFinite(sinceSec)) {
+    const found = await findPaymentSince({ nodeUrl, address, memo, sinceSec, fetchImpl });
+    if (found) return found;
+  }
   const r = await fetchImpl(nodeUrl + '/blocks?n=' + blocks, { signal: AbortSignal.timeout(20_000) });
   if (!r.ok) return null;
   const body = await r.json();
@@ -1135,12 +1224,14 @@ async function getDealLane() {
       intent, policy: PAYMENT_POLICY, adapter, ledgerPath: SPEND_LEDGER,
     }),
     // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
-    findPayment: async ({ dealId, days }) => {
+    // Окно — от квитанции (с запасом на расхождение часов), а не «последние 100 блоков».
+    findPayment: async ({ dealId, days, sinceMs }) => {
+      const sinceSec = Number.isFinite(sinceMs) ? Math.floor(sinceMs / 1000) - 900 : null;
       for (const day of days) {
         let memo;
         try { memo = paymentMemoFor(dealId, day); } catch { continue; }
         let found = null;
-        try { found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo }); }
+        try { found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo, ...(sinceSec === null ? {} : { sinceSec }) }); }
         catch { found = null; }
         if (!found) continue;
         const units = Math.round(Number(found.amountAgt) * 100_000_000);

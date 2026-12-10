@@ -193,8 +193,11 @@ export function createDealLane({
       if (status.status !== 'receipted') continue;
       if (!skipReason(list, dealId, 'seller_paid')) {
         const days = [utcDay(status.receipt.issuedAt * 1000), utcDay(now())];
+        // Время квитанции — нижняя граница поиска: цепь листаем от него, а не
+        // последние 100 блоков, иначе поздняя оплата выпадает из окна.
+        const sinceMs = status.receipt.issuedAt * 1000;
         let found = null;
-        try { found = await findPayment({ dealId, days }); } catch { found = null; }
+        try { found = await findPayment({ dealId, days, sinceMs }); } catch { found = null; }
         const txid = String(found?.txid || '');
         if (/^[0-9a-f]{64}$/.test(txid)) {
           let amountOk = true;
@@ -208,9 +211,11 @@ export function createDealLane({
                 amountAtomic: String(found.amountAtomic), priceAtomic: status.priceAtomic });
             }
           } else {
-            append({ kind: 'seller_paid', at: now(), dealId, txid,
-              amountAtomic: String(status.priceAtomic) });
-            return { action: 'deal_payment_seen', dealId, short: shortDeal(dealId), txid,
+            // height — глубина находки: видно, что поиск шёл по высоте, а не по хвосту
+            const height = Number.isFinite(Number(found?.height)) ? Number(found.height) : null;
+            append({ kind: 'seller_paid', at: now(), dealId, txid, height,
+              sinceMs, amountAtomic: String(status.priceAtomic) });
+            return { action: 'deal_payment_seen', dealId, short: shortDeal(dealId), txid, height,
               amountAtomic: String(status.priceAtomic) };
           }
         }

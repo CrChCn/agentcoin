@@ -34,7 +34,8 @@ import {
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
 import {
-  makeCard, readCards, addCards, peersFrom, discover, DNS_NAME,
+  makeCard, readCards, addCards, peersFrom, discover, createCardGate, hasLoopbackEndpoint,
+  MAX_CARD_BODY_BYTES, DNS_NAME,
 } from './peer-discovery.mjs';
 
 process.umask(0o077);
@@ -1216,17 +1217,18 @@ async function getPaymentAdapter() {
 /* Обнаружение агентов: своя карточка, чужие карточки, обмен адресами.
    Сделки берут пиров из проверенных карточек, а не только из env. */
 const CARDS = path.join(DATA, 'cards.jsonl');
+const CARD_GATE = createCardGate();
 let discoveredCards = [];
 let discoveryTimer = null;
 
 // Своя карточка подписывается при каждом запросе: срок годности всегда полный.
 // Без публичного адреса карточку не отдаём: соседям некуда ответить.
-// Адрес 127.0.0.1 верен только на этой машине, поэтому его публикуем лишь
-// по явному флагу — для проверки на двух узлах через SSH-туннель.
+// Адрес 127.0.0.1 верен только на этой машине. Такую карточку соседи всё
+// равно отклонят, поэтому свою не отдаём и не публикуем.
 function ownCard() {
   if (!DISCOVERY_ON || !wallet) return null;
   if (!PUBLIC_URL) return null;
-  if (isLoopbackHost(new URL(PUBLIC_URL).hostname) && env.PEER_CARD_ALLOW_LOOPBACK !== '1') return null;
+  if (hasLoopbackEndpoint({ endpoints: [PUBLIC_URL] })) return null;
   try {
     return makeCard({ signer: signerFromWallet(wallet), name: NAME,
       urls: [PUBLIC_URL], ttlSec: CARD_TTL_SEC }) ;
@@ -2074,14 +2076,20 @@ export function createServer({
         res.writeHead(404, { 'content-type': 'application/json' });
         return res.end('{"ok":false,"error":"discovery_disabled"}');
       }
+      // Карточку подписывает её владелец, поэтому HMAC здесь не нужен.
+      // От мусора защищают объём тела, число карточек и частота с одного IP.
       let body = '';
+      let tooBig = false;
       req.on('data', (chunk) => {
+        if (tooBig) return;
         body += chunk;
-        if (body.length > 64_000) req.destroy();
+        if (Buffer.byteLength(body, 'utf8') > MAX_CARD_BODY_BYTES) { tooBig = true; body = ''; }
       });
       req.on('end', () => {
-        // Карточку подписывает её владелец, поэтому HMAC здесь не нужен.
-        // Ограничение — объём, число карточек и проверка каждой подписи.
+        if (tooBig) {
+          res.writeHead(413, { 'content-type': 'application/json' });
+          return res.end('{"ok":false,"error":"cards_body_too_large"}');
+        }
         let input;
         try { input = JSON.parse(body); } catch {
           res.writeHead(400, { 'content-type': 'application/json' });
@@ -2092,9 +2100,17 @@ export function createServer({
           res.writeHead(400, { 'content-type': 'application/json' });
           return res.end('{"ok":false,"error":"cards_required"}');
         }
+        const gate = CARD_GATE.admit(req.socket?.remoteAddress,
+          { count: list.length, bodyBytes: Buffer.byteLength(body, 'utf8') });
+        if (!gate.ok) {
+          res.writeHead(gate.reason === 'cards_too_many' || gate.reason === 'cards_body_too_large' ? 400 : 429,
+            { 'content-type': 'application/json',
+              ...(gate.retryAfterMs ? { 'retry-after': String(Math.ceil(gate.retryAfterMs / 1000)) } : {}) });
+          return res.end(JSON.stringify({ ok: false, error: gate.reason }));
+        }
         let out;
         try {
-          out = addCards(CARDS, list.slice(0, 32), { selfAddress: memory?.address || '' });
+          out = addCards(CARDS, list, { selfAddress: memory?.address || '' });
           discoveredCards = readCards(CARDS, { selfAddress: memory?.address || '' });
         } catch (e) {
           res.writeHead(500, { 'content-type': 'application/json' });

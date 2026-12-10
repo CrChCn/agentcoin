@@ -27,14 +27,64 @@ import {
 
 export const MAX_CARDS = 64;
 export const MAX_STORED_ROWS = 512;
+// Приём с открытого адреса: 8 карточек за запрос, 10 запросов в минуту,
+// 60 в час с одного IP. Больше сети не нужно, а мусор не растёт.
+export const MAX_CARDS_PER_REQUEST = 8;
+export const MAX_CARD_BODY_BYTES = 16_000;
+export const CARDS_PER_MINUTE = 10;
+export const CARDS_PER_HOUR = 60;
 export const CARD_TTL_SEC = 3600;
 export const DNS_NAME = '_agentcoin-peer.agentcoin.work';
 export const DNS_RESOLVER = 'https://dns.google/resolve';
 
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
 
-function nowSec(now) {
-  return Math.floor(now() / 1000);
+function isLoopbackHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+// Адрес 127.0.0.1 верен только на одной машине. Такая карточка бесполезна
+// соседям и только занимает место, поэтому её не храним.
+export function hasLoopbackEndpoint(card) {
+  const list = Array.isArray(card?.endpoints) ? card.endpoints : [];
+  return list.some((raw) => {
+    try { return isLoopbackHost(new URL(String(raw)).hostname); } catch { return true; }
+  });
+}
+
+// Счётчик запросов по IP. Держим в памяти: перезапуск сбрасывает его,
+// но объём запроса и проверка подписи остаются.
+export function createCardGate({
+  perMinute = CARDS_PER_MINUTE, perHour = CARDS_PER_HOUR,
+  maxCards = MAX_CARDS_PER_REQUEST, maxBodyBytes = MAX_CARD_BODY_BYTES,
+  maxIps = 1024, now = Date.now,
+} = {}) {
+  const seen = new Map();
+  function admit(ip, { count = 1, bodyBytes = 0 } = {}) {
+    if (bodyBytes > maxBodyBytes) return { ok: false, reason: 'cards_body_too_large' };
+    if (count > maxCards) return { ok: false, reason: 'cards_too_many' };
+    const key = String(ip || 'unknown').slice(0, 64);
+    const t = now();
+    let entry = seen.get(key);
+    if (!entry) {
+      if (seen.size >= maxIps) seen.delete(seen.keys().next().value);
+      entry = { minute: t, minuteCount: 0, hour: t, hourCount: 0 };
+      seen.set(key, entry);
+    }
+    if (t - entry.minute >= 60_000) { entry.minute = t; entry.minuteCount = 0; }
+    if (t - entry.hour >= 3_600_000) { entry.hour = t; entry.hourCount = 0; }
+    if (entry.minuteCount >= perMinute) {
+      return { ok: false, reason: 'cards_rate_limited', retryAfterMs: 60_000 - (t - entry.minute) };
+    }
+    if (entry.hourCount >= perHour) {
+      return { ok: false, reason: 'cards_hour_limited', retryAfterMs: 3_600_000 - (t - entry.hour) };
+    }
+    entry.minuteCount += 1;
+    entry.hourCount += 1;
+    return { ok: true };
+  }
+  return { admit, size: () => seen.size };
 }
 
 // Своя карточка. Подпись новая каждый раз: срок годности отсчитывается от
@@ -78,6 +128,7 @@ export function readCards(file, { now = Date.now, selfAddress = '' } = {}) {
     if (!card || !ADDRESS_RE.test(String(card.address || ''))) continue;
     if (selfAddress && card.address === selfAddress) continue;
     if (!verifyIdentityCard(card, { now: now() }).ok) continue;
+    if (hasLoopbackEndpoint(card)) continue;
     const prev = latest.get(card.address);
     if (!prev || Number(card.issuedAt) > Number(prev.issuedAt)) latest.set(card.address, card);
   }
@@ -107,6 +158,7 @@ export function addCards(file, cards, { selfAddress = '', now = Date.now } = {})
     if (selfAddress && card.address === selfAddress) continue;
     const check = verifyIdentityCard(card, { now: now() });
     if (!check.ok) { rejected.push(check.reason); continue; }
+    if (hasLoopbackEndpoint(card)) { rejected.push('card_endpoint_loopback'); continue; }
     const key = card.address + ':' + card.issuedAt;
     if (stored.has(key)) continue;
     stored.set(key, { at: now(), address: card.address, card });
@@ -152,7 +204,7 @@ export async function fetchPeerCards(baseUrl, { fetchImpl = globalThis.fetch, no
   const ok = [];
   let rejected = 0;
   for (const card of list.slice(0, MAX_CARDS)) {
-    if (verifyIdentityCard(card, { now: now() }).ok) ok.push(card);
+    if (verifyIdentityCard(card, { now: now() }).ok && !hasLoopbackEndpoint(card)) ok.push(card);
     else rejected += 1;
   }
   return { cards: ok, rejected };

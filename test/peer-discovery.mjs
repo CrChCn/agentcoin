@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   makeCard, readCards, addCards, peersFrom, discover, fetchPeerCards,
-  parseDnsTxt, shortCard, DNS_NAME,
+  parseDnsTxt, shortCard, DNS_NAME, createCardGate, hasLoopbackEndpoint,
 } from '../ops/peer-agent/peer-discovery.mjs';
 import { addressFromWalletPem, verifyIdentityCard } from '../ops/peer-agent/peer-identity.mjs';
 
@@ -144,6 +144,57 @@ test('DNS TXT: читаем только строки url, мусор пропу
     { data: 'v=1; url=http://node3.agentcoin.work' },
   ]), ['https://node1.agentcoin.work', 'https://node2.agentcoin.work']);
   assert.deepEqual(parseDnsTxt(null), []);
+});
+
+// Адрес 127.0.0.1 верен только на одной машине: такая карточка не помогает
+// соседям и только занимает место в файле.
+test('карточки с loopback-адресом не хранятся и не принимаются', () => {
+  const a = newKey('a');
+  const b = newKey('b');
+  const store = tempFile();
+  const loop = makeCard({ signer: b, urls: ['http://127.0.0.1:9361'] });
+  assert.equal(verifyIdentityCard(loop).ok, true);
+  assert.equal(hasLoopbackEndpoint(loop), true);
+  const out = addCards(store.file, [loop], { selfAddress: a.address });
+  assert.equal(out.accepted, 0);
+  assert.deepEqual(out.rejected, ['card_endpoint_loopback']);
+  assert.equal(readCards(store.file).length, 0);
+  // файл мог быть записан раньше: чтение тоже отбрасывает loopback
+  fs.writeFileSync(store.file, JSON.stringify({ at: Date.now(), address: b.address, card: loop }) + '\n');
+  assert.equal(readCards(store.file).length, 0);
+  assert.equal(hasLoopbackEndpoint({ endpoints: ['https://b.example'] }), false);
+  fs.rmSync(store.dir, { recursive: true, force: true });
+});
+
+test('сосед не отдаёт loopback-карточку как пира', async () => {
+  const b = newKey('b');
+  const loop = makeCard({ signer: b, urls: ['http://127.0.0.1:9372'] });
+  const fetchImpl = async () => json({ ok: true, cards: [loop] });
+  const out = await fetchPeerCards('https://a.example', { fetchImpl });
+  assert.equal(out.cards.length, 0);
+  assert.equal(out.rejected, 1);
+});
+
+test('приём карточек ограничен по частоте, числу и объёму', () => {
+  let t = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const gate = createCardGate({ perMinute: 2, perHour: 3, maxCards: 2, maxBodyBytes: 100, now: () => t });
+  assert.equal(gate.admit('1.2.3.4', { count: 1, bodyBytes: 50 }).ok, true);
+  assert.equal(gate.admit('1.2.3.4', { count: 1, bodyBytes: 50 }).ok, true);
+  const minute = gate.admit('1.2.3.4', { count: 1, bodyBytes: 50 });
+  assert.equal(minute.reason, 'cards_rate_limited');
+  assert.ok(minute.retryAfterMs > 0 && minute.retryAfterMs <= 60_000);
+  // другой адрес не страдает от чужого счётчика
+  assert.equal(gate.admit('5.6.7.8', { count: 1, bodyBytes: 50 }).ok, true);
+  t += 61_000;
+  assert.equal(gate.admit('1.2.3.4', { count: 1, bodyBytes: 50 }).ok, true);
+  t += 61_000;
+  assert.equal(gate.admit('1.2.3.4', { count: 1, bodyBytes: 50 }).reason, 'cards_hour_limited');
+  assert.equal(gate.admit('1.2.3.4', { count: 5, bodyBytes: 50 }).reason, 'cards_too_many');
+  assert.equal(gate.admit('9.9.9.9', { count: 1, bodyBytes: 101 }).reason, 'cards_body_too_large');
+  // таблица IP не растёт без границы
+  const small = createCardGate({ maxIps: 2, now: () => t });
+  small.admit('a'); small.admit('b'); small.admit('c');
+  assert.equal(small.size(), 2);
 });
 
 test('короткая подпись карточки не раскрывает ключ', () => {

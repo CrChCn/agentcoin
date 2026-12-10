@@ -59,8 +59,10 @@ import { CloudLedger } from './cloud-hooks.mjs';
 import { buildRegistryExport, syncRegistries } from './registry-sync.mjs';
 import { buildDiagnostics } from './diagnostics.mjs';
 import { A2AInbox, A2AKeyring, verifyInboxProof, verifyKeyProof } from './a2a-inbox.mjs';
+import dns from 'node:dns/promises';
 import { loadOrCreateNodeIdentity } from './peer-record.mjs';
 import { PeerStore, GossipService, handlePeerRequest } from './peer-gossip.mjs';
+import { DhtService, handleDhtRequest, loadRoutingTable, saveRoutingTable } from './peer-dht.mjs';
 import { moduleRevs } from './module-revs.mjs';
 import { dxeState, dxeBook, dxeItems, newRef as dxeRef, fmtNum } from './dxe.mjs';
 // AC-казино/лотерея удалены из продукта: casino.mjs/lottery.mjs больше не импортируются,
@@ -142,7 +144,9 @@ bc.treasuryPolicyFn = makeTreasuryPolicyFn(bc);
 // Ключ узла — отдельный Ed25519 в dataDir, не кошелёк и не паспорт.
 const PEER_GOSSIP_ON = process.env.AGT_PEER_GOSSIP === '1';
 const PEER_GOSSIP_ALLOW_INSECURE = process.env.AGT_PEER_GOSSIP_ALLOW_INSECURE === '1';
-const PEER_GOSSIP_ROUTES = new Set(['/peer/challenge', '/peer/record', '/peer/gossip']);
+const PEER_GOSSIP_ROUTES = new Set(['/peer/challenge', '/peer/record', '/peer/gossip', '/peer/find', '/peer/store', '/peer/dht']);
+// AGIP-48: DHT-обнаружение без списка seed. Включается отдельно; при выключенном
+// флаге /peer/find и /peer/store отвечают 404, обнаружение работает по seeds.
 const PEER_GOSSIP_URL = String(process.env.AGT_PEER_GOSSIP_URL || SELF_IDENTITY).replace(/\/$/, '');
 const PEER_GOSSIP_SEEDS = String(process.env.AGT_PEER_SEEDS || '')
   .split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
@@ -165,6 +169,37 @@ if (PEER_GOSSIP_ON) {
   } catch (err) {
     console.log('[peer-gossip] off:', err && err.message);
     peerGossip = null;
+  }
+}
+
+// AGIP-48: DHT поверх gossip — обнаружение без списка seed. Свою запись подписывает
+// тот же ключ узла, маршрутная таблица лежит в dataDir и переживает перезапуск.
+const PEER_DHT_ON = process.env.AGT_PEER_DHT === '1';
+const PEER_RENDEZVOUS = String(process.env.AGT_PEER_RENDEZVOUS || '')
+  .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+let peerDht = null;
+if (peerGossip && PEER_DHT_ON) {
+  try {
+    peerDht = new DhtService({
+      store: peerGossip.store,
+      identity: peerIdentity,
+      selfUrl: PEER_GOSSIP_URL,
+      chainId: networkChainId(),
+      genesisHash: bc.info().genesisHash,
+      signOwnRecord: () => peerGossip.ownRecord(),
+      routing: loadRoutingTable(DATA_DIR, { selfId: peerIdentity.nodeId }),
+      rendezvousDomains: PEER_RENDEZVOUS,
+      resolveTxt: (name) => dns.resolveTxt(name),
+      seedUrls: PEER_GOSSIP_SEEDS,
+      allowInsecure: PEER_GOSSIP_ALLOW_INSECURE,
+      log: (...a) => console.log('[peer-dht]', ...a),
+    });
+    peerDht.persist = () => saveRoutingTable(peerDht.routing, DATA_DIR);
+    peerDht.start({ intervalMs: Number(process.env.AGT_PEER_DHT_INTERVAL_MS) || 60000 });
+    console.log(`[peer-dht] on: k=${peerDht.k} routing=${peerDht.routing.size} rendezvous=${PEER_RENDEZVOUS.length}`);
+  } catch (err) {
+    console.log('[peer-dht] off:', err && err.message);
+    peerDht = null;
   }
 }
 const queue = new AgentQueue(DATA_DIR); // очередь агентов: FIFO → работа → в конец очереди, по кругу
@@ -3652,6 +3687,32 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
 
   // ===== AGIP-46 (этап C): обмен записями пиров. Только при AGT_PEER_GOSSIP=1.
+  // AGIP-48: DHT-обнаружение. Без флага AGT_PEER_DHT=1 эти маршруты не отвечают.
+  if (peerDht && (p === '/peer/find' || p === '/peer/store' || p === '/peer/dht')) {
+    if (p === '/peer/dht' && req.method === 'GET') {
+      return json(res, 200, { ok: true, schema: 'agentcoin.peer-dht/1', ...peerDht.stats(), records: peerGossip.store.size });
+    }
+    if (p !== '/peer/dht') {
+      const b = req.method === 'POST' ? await body(req).catch(() => ({})) : {};
+      const r = handleDhtRequest({
+        method: req.method,
+        pathname: p,
+        body: b,
+        deps: {
+          identity: peerIdentity,
+          store: peerGossip.store,
+          routing: peerDht.routing,
+          selfUrl: PEER_GOSSIP_URL,
+          chainId: networkChainId(),
+          genesisHash: bc.info().genesisHash,
+          allowInsecure: PEER_GOSSIP_ALLOW_INSECURE,
+        },
+      });
+      if (r) return json(res, r.status, r.json);
+    }
+    return json(res, 405, { ok: false, error: 'method_not_allowed', allow: 'POST /peer/find, POST /peer/store, GET /peer/dht' });
+  }
+
   if (peerGossip && PEER_GOSSIP_ROUTES.has(p)) {
     const b = req.method === 'POST' ? await body(req).catch(() => ({})) : {};
     const r = handlePeerRequest({

@@ -58,7 +58,7 @@ const PRIVATE_HOST_SUFFIXES = ['.local', '.internal', '.lan', '.home', '.ts.net'
 function ipv4Private(host) {
   const o = host.split('.').map(Number);
   if (o.length !== 4 || o.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = o;
+  const [a, b, c] = o;
   if (a === 10) return true;                        // 10/8
   if (a === 127) return true;                       // loopback
   if (a === 0) return true;                         // 0/8
@@ -66,6 +66,10 @@ function ipv4Private(host) {
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12
   if (a === 192 && b === 168) return true;          // 192.168/16
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64/10 CGNAT (Tailscale)
+  // Диапазоны документации (RFC 5737): реальных нод там нет.
+  if ((a === 192 && b === 0 && c === 2) ||         // 192.0.2/24 TEST-NET-1
+      (a === 198 && b === 51 && c === 100) ||      // 198.51.100/24 TEST-NET-2
+      (a === 203 && b === 0 && c === 113)) return true; // 203.0.113/24 TEST-NET-3
   if (a >= 224) return true;                        // multicast/reserved
   return false;
 }

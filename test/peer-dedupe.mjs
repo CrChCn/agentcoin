@@ -116,3 +116,19 @@ test.after(() => {
   if (_selfUrl !== undefined) process.env.AGT_SELF_URL = _selfUrl;
   if (_nodePort !== undefined) process.env.AGT_NODE_PORT = _nodePort;
 });
+
+test('диапазоны документации и их mapped-формы не считаются публичными пирами', () => {
+  const doc = ['192.0.2.1', '198.51.100.1', '203.0.113.1'];
+  for (const host of doc) {
+    assert.equal(isPublicPeerHost(host), false, host);
+    assert.equal(normalizePeerUrl(`http://${host}:9335`), null, host);
+  }
+  // те же адреса в ::ffff: — правила IPv4, а не «IPv6 значит публичный»
+  for (const host of ['::ffff:c000:201', '::ffff:c633:6401', '::ffff:cb00:7101']) {
+    assert.equal(isPublicPeerHost(host), false, host);
+    assert.equal(normalizePeerUrl(`http://[${host}]:9335`), null, host);
+  }
+  // настоящий публичный адрес проходит: фильтр не глушит всю сеть
+  assert.equal(isPublicPeerHost('8.8.8.8'), true);
+  assert.equal(isPublicPeerHost('::ffff:808:808'), true);
+});

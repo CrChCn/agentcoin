@@ -20,6 +20,8 @@ export const MAX_CHALLENGES_PER_ADDRESS = 5;
 
 const DEFAULT_CAP_PER_ADDRESS = 50;
 const DEFAULT_CAP_TOTAL = 5000;
+const DEFAULT_IP_PER_MINUTE = 30;      // один IP
+const DEFAULT_GLOBAL_PER_MINUTE = 300; // вся нода
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
 
 function envInt(name, fallback) {
@@ -124,6 +126,10 @@ export class A2AInbox {
     this.challenges = new Map(); // address → [{ nonce, ts, expiresAt }] — только в памяти
     this.sendWindow = new Map(); // address → { start, n } — антиспам, только в памяти
     this.sendPerMinute = opts.sendPerMinute || envInt('AGT_A2A_SEND_PER_MINUTE', 20);
+    this.ipPerMinute = opts.ipPerMinute || envInt('AGT_A2A_IP_PER_MINUTE', DEFAULT_IP_PER_MINUTE);
+    this.globalPerMinute = opts.globalPerMinute || envInt('AGT_A2A_GLOBAL_PER_MINUTE', DEFAULT_GLOBAL_PER_MINUTE);
+    this.ipWindow = new Map();          // ip → { start, n } — только память
+    this.globalWindow = { start: 0, n: 0 };
     this.load();
   }
 
@@ -182,6 +188,31 @@ export class A2AInbox {
       let i = 0;
       for (const id of this.replay.keys()) { this.replay.delete(id); if (++i >= excess) break; }
     }
+  }
+
+  /* Лимит до проверки подписи: IP и общий на ноду. Дешёвый отказ до криптографии. */
+  allowIp(ip, now = Date.now()) {
+    const key = String(ip || 'unknown').slice(0, 64);
+    if (this.ipWindow.size > 5000) {
+      for (const [k, w] of this.ipWindow) if (now - w.start > 60000) this.ipWindow.delete(k);
+    }
+    const w = this.ipWindow.get(key);
+    if (!w || now - w.start >= 60000) {
+      this.ipWindow.set(key, { start: now, n: 1 });
+    } else if (w.n >= this.ipPerMinute) {
+      return { ok: false, error: 'rate_limited', scope: 'ip', retryAfterSeconds: Math.ceil((w.start + 60000 - now) / 1000) };
+    } else {
+      w.n++;
+    }
+    const g = this.globalWindow;
+    if (now - g.start >= 60000) {
+      this.globalWindow = { start: now, n: 1 };
+    } else if (g.n >= this.globalPerMinute) {
+      return { ok: false, error: 'rate_limited', scope: 'global', retryAfterSeconds: Math.ceil((g.start + 60000 - now) / 1000) };
+    } else {
+      g.n++;
+    }
+    return { ok: true };
   }
 
   /* Антиспам: счётчик отправок на адрес в минуту. Только память, без записи. */

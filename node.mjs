@@ -3610,6 +3610,9 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     return json(res, r.ok ? 200 : 400, r);
   }
   if (p === '/a2a/send' && req.method === 'POST') {
+    // AGIP-45 §5.2: IP и общий лимит до разбора тела и проверки подписи.
+    const ipGate = a2a.allowIp(_ip);
+    if (!ipGate.ok) return json(res, 429, { ok: false, ...ipGate });
     const input = await body(req);
     const env = input && input.envelope ? input.envelope : input;
     const r = a2a.send(env);

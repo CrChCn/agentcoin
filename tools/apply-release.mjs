@@ -36,6 +36,10 @@ const chainId = arg('chain-id');
 const genesisHash = arg('genesis');
 const updaterVersion = arg('updater-version', '1.0.0');
 const apply = flag('apply');
+const inPlace = flag('in-place');
+const restart = flag('restart');
+const service = arg('service', 'agentcoin-node.service');
+const healthUrl = arg('health-url', 'http://127.0.0.1:9335/life');
 
 if (!manifestFile || !filesDir || !pinnedFile || !target || !chainId || !genesisHash) {
   fail('нужны --manifest --files --pinned --target --chain-id --genesis');
@@ -78,7 +82,54 @@ const currentLink = path.join(target, 'current');
 
 if (!apply) {
   console.log('[release] dry-run: перезапуска нет и записи нет. Добавь --apply.');
-  console.log(`[release] был бы установлен ${versionDir}`);
+  console.log(inPlace ? `[release] был бы установлен in-place в ${path.join(target, 'src')}` : `[release] был бы установлен ${versionDir}`);
+  process.exit(0);
+}
+
+/* in-place: обновление поверх рабочей папки с бэкапом и health-gate.
+   Нужно там, где сервис запущен из src, а не из versions/current. */
+if (inPlace) {
+  const srcDir = path.join(target, 'src');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupDir = path.join(target, 'src-backup-' + stamp);
+  fs.cpSync(srcDir, backupDir, { recursive: true });
+  for (const f of manifest.files) {
+    const src = path.join(filesDir, f.path);
+    const dst = path.join(srcDir, f.path);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  }
+  const restore = (why) => {
+    console.error('[release] health gate: ' + why + ' — возвращаю бэкап');
+    const tmp = path.join(target, 'src-restore-' + stamp);
+    fs.cpSync(backupDir, tmp, { recursive: true });
+    fs.cpSync(tmp, srcDir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+    spawnSync('systemctl', ['restart', service], { encoding: 'utf8' });
+    process.exit(6);
+  };
+  if (!restart) {
+    console.log(JSON.stringify({ ok: true, mode: 'in-place', version: manifest.version, backup: backupDir, restarted: false }, null, 2));
+    process.exit(0);
+  }
+  spawnSync('systemctl', ['restart', service], { encoding: 'utf8' });
+  let health = null;
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(healthUrl, { signal: AbortSignal.timeout(3000) });
+      if (r.ok) { health = await r.json(); break; }
+    } catch { /* сервис ещё поднимается */ }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  if (!health) restore('нет ответа ' + healthUrl);
+  if (health.alive !== true) restore('alive=' + health.alive);
+  if (health.chainValid === false) restore('chainValid=false');
+  console.log(JSON.stringify({
+    ok: true, mode: 'in-place', version: manifest.version, backup: backupDir,
+    restarted: true, health: { alive: health.alive, blocks: health.blocks, chainValid: health.chainValid },
+    rollback: 'systemctl restart ' + service + ' после возврата ' + backupDir,
+  }, null, 2));
   process.exit(0);
 }
 

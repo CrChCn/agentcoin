@@ -203,6 +203,24 @@ test('недоступный диск не выдаёт успешное при�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('лимит IP и общий срабатывает до проверки подписи', () => {
+  const { dir, inbox } = tempInbox({ ipPerMinute: 2, globalPerMinute: 3 });
+  try {
+    const t0 = 1790000000000;
+    assert.equal(inbox.allowIp('1.1.1.1', t0).ok, true);
+    assert.equal(inbox.allowIp('1.1.1.1', t0).ok, true);
+    const third = inbox.allowIp('1.1.1.1', t0);
+    assert.equal(third.ok, false);
+    assert.equal(third.scope, 'ip');
+    assert.ok(third.retryAfterSeconds >= 1 && third.retryAfterSeconds <= 60);
+    assert.equal(inbox.allowIp('2.2.2.2', t0).ok, true, 'другой IP не страдает');
+    const global = inbox.allowIp('3.3.3.3', t0);
+    assert.equal(global.ok, false);
+    assert.equal(global.scope, 'global');
+    assert.equal(inbox.allowIp('1.1.1.1', t0 + 61000).ok, true, 'окно открывается');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('антиспам: лимит отправок на адрес за минуту', () => {
   const { dir, inbox } = tempInbox({ sendPerMinute: 2 });
   try {

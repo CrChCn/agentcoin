@@ -165,6 +165,10 @@
 `403 from_pub_mismatch`, `409 replay_or_duplicate`, `429 rate_limited`,
 `503 inbox_persist_failed`.
 
+Лимиты до проверки подписи: 30 запросов в минуту с одного IP
+(`AGT_A2A_IP_PER_MINUTE`) и 300 в минуту на ноду (`AGT_A2A_GLOBAL_PER_MINUTE`).
+Ответ 429 несёт `scope: "ip" | "global"` и `retryAfterSeconds`.
+
 ### 9.2 `POST /a2a/challenge`
 
 Тело `{ address }`. Ответ: `{ nonce, ts, expiresAt, sign }`, где `sign` — строка,

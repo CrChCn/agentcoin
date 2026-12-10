@@ -329,6 +329,9 @@ export class GossipService {
         result.accepted += r.accepted;
         result.sent += r.sent;
         this.failures.delete(target.nodeId);
+        if (r.accepted || r.sent) {
+          this.log(`exchange ${target.nodeId.slice(0, 12)}… accepted=${r.accepted} sent=${r.sent}`);
+        }
       } catch (err) {
         result.failed++;
         const prev = this.failures.get(target.nodeId);

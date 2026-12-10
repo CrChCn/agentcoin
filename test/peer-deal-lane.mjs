@@ -7,7 +7,7 @@ import path from 'node:path';
 import {
   createDealLane, parseDealPeers, checkResultPayload, resultFromFacts,
 } from '../ops/peer-agent/peer-deal-lane.mjs';
-import { addressFromRawPub, rawPubFromPem } from '../ops/peer-agent/peer-identity.mjs';
+import { addressFromPubPem } from '../ops/peer-agent/peer-deals.mjs';
 
 const T0 = Date.UTC(2026, 11, 10, 12, 0, 0);
 const PRICE = '1000000';
@@ -17,8 +17,7 @@ function newKey() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   const privKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
   const pub = publicKey.export({ type: 'spki', format: 'pem' });
-  const raw = rawPubFromPem(pub);
-  return { privKey, pub, raw, address: addressFromRawPub(raw) };
+  return { privKey, pub, address: addressFromPubPem(pub) };
 }
 
 function tempFile(name) {

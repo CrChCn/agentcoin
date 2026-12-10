@@ -8,7 +8,8 @@
      receipt  — покупатель подтверждает результат и разрешает платёж.
 
    Каждый артефакт подписан ключом ed25519. Адрес выводится из того же ключа
-   формулой core.mjs, поэтому from в артефакте — не обещание, а проверка.
+   той же формулой, что createWallet в core.mjs (хеш текста SPKI PEM), поэтому
+   from в артефакте — не обещание, а проверка: платить некуда больше.
    Связь идёт по хешу: accept → offer, delivery → accept, receipt → delivery.
    Подменить цену, результат или адресата нельзя, не сломав подпись или связь.
 
@@ -21,7 +22,6 @@
 'use strict';
 
 import crypto from 'node:crypto';
-import { addressFromRawPub, rawPubFromPem, rawPubKeyObject, fingerprint } from './peer-identity.mjs';
 
 export const DEAL_VERSION = 1;
 export const MAX_TTL_SEC = 7 * 24 * 3600;
@@ -35,6 +35,7 @@ export const RECEIPT_PAY_GRACE_SEC = 600;
 
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
 const RAW_PUB_RE = /^[0-9a-f]{64}$/;
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const SIG_RE = /^[0-9a-f]{128}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const DEAL_ID_RE = /^[0-9a-f]{32}$/;
@@ -51,6 +52,38 @@ const SIGNED_FIELDS = {
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function sha256dHex(buf) {
+  return crypto.createHash('sha256')
+    .update(crypto.createHash('sha256').update(buf).digest()).digest('hex');
+}
+
+// Адрес кошелька сети: хеш ТЕКСТА SPKI PEM, как в core.mjs createWallet.
+// Это не то же самое, что addressFromRawPub для карточек: там сырые 32 байта.
+// Платёж уходит на адрес кошелька, поэтому сделка считает только так.
+export function addressFromPubPem(pubPem) {
+  const text = String(pubPem || '');
+  const pubHash = sha256dHex(Buffer.from(text, 'utf8'));
+  const checksum = sha256dHex(Buffer.from(pubHash, 'utf8')).slice(0, 8);
+  return 'AGT' + pubHash.slice(0, 32) + checksum;
+}
+
+function pemFromRaw(pubHex) {
+  return crypto.createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pubHex, 'hex')]),
+    format: 'der', type: 'spki',
+  }).export({ type: 'spki', format: 'pem' });
+}
+
+function isPemPub(value) {
+  const text = String(value || '');
+  if (!text.startsWith('-----BEGIN PUBLIC KEY-----')) return false;
+  try { return crypto.createPublicKey(text).asymmetricKeyType === 'ed25519'; } catch { return false; }
+}
+
+function fingerprint(pub) {
+  return sha256Hex(Buffer.from(String(pub || ''), 'utf8')).slice(0, 16);
 }
 
 export function hashPayload(payload) {
@@ -75,37 +108,33 @@ export function dealIdFor({ from, to, task, priceAtomic, issuedAt, nonce }) {
   return sha256Hex(Buffer.from(payload, 'utf8')).slice(0, 32);
 }
 
+function resolveSigner({ privKey, pub, address }) {
+  if (!privKey) throw new Error('private_key_missing');
+  let pem;
+  if (pub) {
+    const text = String(pub);
+    if (text.startsWith('-----BEGIN')) pem = text;
+    else if (RAW_PUB_RE.test(text)) pem = pemFromRaw(text);
+    else throw new Error('pub_key_invalid');
+  } else {
+    pem = crypto.createPublicKey(privKey).export({ type: 'spki', format: 'pem' });
+  }
+  const derived = addressFromPubPem(pem);
+  if (address && address !== derived) throw new Error('address_key_mismatch');
+  return { privKey, pub: pem, address: derived };
+}
+
 export function signerFromWallet(wallet) {
   if (!wallet || typeof wallet.privKey !== 'string' || !wallet.privKey) {
     throw new Error('wallet_private_key_missing');
   }
-  let pubHex;
-  if (wallet.pub) {
-    pubHex = String(wallet.pub).length === 64 && RAW_PUB_RE.test(String(wallet.pub))
-      ? String(wallet.pub)
-      : rawPubFromPem(wallet.pub);
-  } else {
-    const pem = crypto.createPublicKey(wallet.privKey).export({ type: 'spki', format: 'pem' });
-    pubHex = rawPubFromPem(pem);
+  try {
+    return resolveSigner({ privKey: wallet.privKey, pub: wallet.pub, address: wallet.address });
+  } catch (e) {
+    // Кошелёк говорит один адрес, а ключ даёт другой — сделки не начинаем.
+    if (e.message === 'address_key_mismatch') throw new Error('wallet_address_key_mismatch');
+    throw e;
   }
-  const address = addressFromRawPub(pubHex);
-  // Если кошелёк говорит один адрес, а ключ даёт другой — сделки не начинаем.
-  if (wallet.address && wallet.address !== address) throw new Error('wallet_address_key_mismatch');
-  return { privKey: wallet.privKey, pub: pubHex, address };
-}
-
-function resolveSigner({ privKey, pub, address }) {
-  if (!privKey) throw new Error('private_key_missing');
-  let pubHex;
-  if (!pub) {
-    const pem = crypto.createPublicKey(privKey).export({ type: 'spki', format: 'pem' });
-    pubHex = rawPubFromPem(pem);
-  } else {
-    pubHex = String(pub).length === 64 && RAW_PUB_RE.test(String(pub)) ? String(pub) : rawPubFromPem(pub);
-  }
-  const derived = addressFromRawPub(pubHex);
-  if (address && address !== derived) throw new Error('address_key_mismatch');
-  return { privKey, pub: pubHex, address: derived };
 }
 
 function signArtifact(type, fields, signer) {
@@ -148,9 +177,9 @@ function verifyCommon(artifact, kind, { now = Date.now(), expiredReason = '' } =
   if (!ADDRESS_RE.test(String(artifact.to || ''))) return fail('artifact_to_invalid');
   if (artifact.from === artifact.to) return fail('artifact_self_deal');
   if (!DEAL_ID_RE.test(String(artifact.dealId || ''))) return fail('artifact_deal_id_invalid');
-  if (!RAW_PUB_RE.test(String(artifact.pub || ''))) return fail('artifact_pub_invalid');
+  if (!isPemPub(artifact.pub)) return fail('artifact_pub_invalid');
   if (!SIG_RE.test(String(artifact.sig || ''))) return fail('artifact_signature_invalid');
-  if (addressFromRawPub(artifact.pub) !== artifact.from) return fail('artifact_address_key_mismatch');
+  if (addressFromPubPem(artifact.pub) !== artifact.from) return fail('artifact_address_key_mismatch');
 
   const nowSec = Math.floor(now / 1000);
   const why = checkTime(artifact, nowSec);
@@ -158,7 +187,7 @@ function verifyCommon(artifact, kind, { now = Date.now(), expiredReason = '' } =
 
   let sigOk = false;
   try {
-    sigOk = crypto.verify(null, artifactPayload(artifact), rawPubKeyObject(artifact.pub),
+    sigOk = crypto.verify(null, artifactPayload(artifact), artifact.pub,
       Buffer.from(artifact.sig, 'hex'));
   } catch {
     return fail('artifact_signature_invalid');

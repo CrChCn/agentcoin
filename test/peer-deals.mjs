@@ -4,15 +4,15 @@ import crypto from 'node:crypto';
 import {
   createOffer, verifyOffer, createAccept, verifyAccept, createDelivery, verifyDelivery,
   createReceiptFor, verifyReceipt, dealStatus, receiptIntent, dealIdFor, hashPayload,
-  artifactHash, artifactPayload, signerFromWallet, shortDeal,
+  artifactHash, artifactPayload, signerFromWallet, addressFromPubPem, shortDeal,
 } from '../ops/peer-agent/peer-deals.mjs';
-import { addressFromRawPub, rawPubFromPem } from '../ops/peer-agent/peer-identity.mjs';
+import { addressFromPub } from '../core.mjs';
 
 function newKey() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   const privKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
   const pub = publicKey.export({ type: 'spki', format: 'pem' });
-  return { privKey, pub, address: addressFromRawPub(rawPubFromPem(pub)) };
+  return { privKey, pub, address: addressFromPubPem(pub) };
 }
 
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
@@ -126,7 +126,7 @@ test('квитанция на другую сумму не разрешает п
   const c = chain();
   const smaller = {
     v: 1, type: 'receipt', dealId: c.offer.dealId, from: c.buyer.address,
-    pub: rawPubFromPem(c.buyer.pub), to: c.seller.address,
+    pub: c.buyer.pub, to: c.seller.address,
     deliveryHash: artifactHash(c.delivery), amountAtomic: '1', issuedAt: NOW / 1000 + 4,
   };
   smaller.sig = crypto.sign(null, artifactPayload(smaller), crypto.createPrivateKey(c.buyer.privKey)).toString('hex');
@@ -164,9 +164,11 @@ test('сроки: просроченный оффер, поздняя поста
 
 test('кошелёк агента даёт тот же адрес и ключ', () => {
   const k = newKey();
+  // Адрес сделки обязан совпадать с адресом кошелька сети (core.createWallet).
+  assert.equal(addressFromPubPem(k.pub), addressFromPub(k.pub));
   const signer = signerFromWallet({ address: k.address, pub: k.pub, privKey: k.privKey });
   assert.equal(signer.address, k.address);
-  assert.equal(signer.pub.length, 64);
+  assert.match(signer.pub, /^-----BEGIN PUBLIC KEY-----/);
   const derived = signerFromWallet({ address: k.address, privKey: k.privKey });
   assert.equal(derived.address, k.address);
   assert.throws(() => signerFromWallet({ address: newKey().address, privKey: k.privKey, pub: k.pub }),

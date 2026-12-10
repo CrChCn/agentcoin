@@ -19,7 +19,7 @@ const peers = parseDealPeers(process.env.PEER_DEAL_PEERS || '');
 const out = {
   ok: wallet.address === signer.address,
   address: signer.address,
-  pubHexLength: signer.pub.length,
+  pubLength: signer.pub.length,
   dealsOn: process.env.PEER_DEALS === '1',
   buy: process.env.PEER_DEAL_BUY !== '0',
   priceAtomic: process.env.PEER_DEAL_PRICE_ATOMIC || '1000000',

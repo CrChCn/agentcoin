@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDealLane } from '../ops/peer-agent/peer-deal-lane.mjs';
 import {
-  addressFromPubPem, createOffer, createReceiptFor, verifyReceipt, receiptIntent,
+  addressFromPubPem, createOffer, createReceiptFor, verifyReceipt, receiptIntent, verifyIou,
 } from '../ops/peer-agent/peer-deals.mjs';
 import {
   collectReceipts, signReceiptJournal, verifyReceiptJournal, verifyReceiptEntry, journalDigest,
@@ -235,5 +235,68 @@ test('счётчик неоплаченных: квитанция есть, пе
   const summary = laneA.summary();
   assert.equal(summary.unpaid, 1);
   assert.equal(laneB.summary().unpaid, 1, 'продавец тоже видит потерю');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('долг: после срока оплаты покупатель пишет подписанную расписку', async () => {
+  const aKey = newKey();
+  const bKey = newKey();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-iou-'));
+  const clock = { at: T0 };
+  const now = () => clock.at;
+  const facts = { blocks: 98253, chainValid: true, tipAgeSec: 5 };
+  let laneA;
+  let laneB;
+  const route = (target) => async (url, artifact, payload) => { await target.ingest({ artifact, payload }); };
+  laneA = createDealLane({
+    file: path.join(dir, 'a.jsonl'), signer: aKey, peers: [{ address: bKey.address, url: 'https://peer-b.example' }],
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, now, getFacts: () => facts,
+    pay: async () => ({ submitted: false, reason: 'recipient_daily_limit_exceeded' }),
+    post: (url, artifact, payload) => route(laneB)(url, artifact, payload),
+  });
+  laneB = createDealLane({
+    file: path.join(dir, 'b.jsonl'), signer: bKey, peers: [{ address: aKey.address, url: 'https://peer-a.example' }],
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, buy: false, now, getFacts: () => facts,
+    post: (url, artifact, payload) => route(laneA)(url, artifact, payload),
+  });
+  const offered = await laneA.step();
+  await laneB.step();
+  const receipted = await laneA.step();
+  assert.equal(receipted.action, 'deal_receipted');
+  assert.equal(laneA.summary().unpaid, 0, 'пока срок жив, это ожидание');
+
+  // Срок вышел, перевода нет: пишем долг, а не теряем случай.
+  clock.at = T0 + 25 * 3600_000;
+  const debt = await laneA.step();
+  assert.equal(debt.action, 'deal_debt_recorded', JSON.stringify(debt));
+  assert.equal(debt.amountAtomic, PRICE);
+  const summary = laneA.summary();
+  assert.equal(summary.debts, 1);
+  assert.equal(summary.debtAtomic, PRICE);
+  assert.equal(summary.unpaid, 0, 'долг заменил потерю');
+  const sellerSide = laneB.summary();
+  assert.equal(sellerSide.credits, 1);
+  assert.equal(sellerSide.owedAtomic, PRICE);
+
+  // Расписка подписана покупателем и связана с поставкой.
+  const rowsA = fs.readFileSync(path.join(dir, 'a.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const iou = rowsA.find((r) => r.type === 'iou').artifact;
+  const chain = (dirName, id) => {
+    const rows = fs.readFileSync(path.join(dir, dirName), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const one = (t) => rows.find((r) => r.dealId === id && r.type === t)?.artifact;
+    return { offer: one('offer'), accept: one('accept'), delivery: one('delivery'), receipt: one('receipt') };
+  };
+  const c = chain('a.jsonl', iou.dealId);
+  const ok = verifyIou(iou, { offer: c.offer, delivery: c.delivery, now: clock.at });
+  assert.equal(ok.ok, true, ok.reason);
+  assert.equal(ok.payer, aKey.address);
+  assert.equal(ok.payee, bKey.address);
+  assert.equal(verifyIou({ ...iou, amountAtomic: '1' }, { offer: c.offer, delivery: c.delivery, now: clock.at }).ok, false);
+  assert.equal(verifyIou(iou, { offer: c.offer,
+    delivery: { ...c.delivery, issuedAt: c.delivery.issuedAt + 1 }, now: clock.at }).ok, false,
+  'другая поставка не подходит');
+
+  // Повтор шага не пишет вторую расписку.
+  assert.notEqual((await laneA.step()).action, 'deal_debt_recorded');
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -2104,6 +2104,10 @@ export function createServer({
         dealsBlocked: params.dealCounts?.blocked ?? metrics.dealsBlocked,
         dealsTotal: params.dealCounts?.deals ?? 0, dealsSeen: params.dealCounts?.seen ?? 0,
         dealsUnpaid: params.dealCounts?.unpaid ?? 0,
+        debts: params.dealCounts?.debts ?? 0,
+        credits: params.dealCounts?.credits ?? 0,
+        debtAtomic: params.dealCounts?.debtAtomic ?? '0',
+        owedAtomic: params.dealCounts?.owedAtomic ?? '0',
         discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
         dealOpen: DEAL_OPEN, dealDailyLimitAtomic: DEAL_PAYMENT_POLICY.dailyLimitAtomic,
         dealSpentTodayAtomic: dealSpent,
@@ -2152,6 +2156,34 @@ export function createServer({
         return res.end(JSON.stringify({ ok: true, journal, entries }));
       } catch (e) {
         res.writeHead(503, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+      }
+    }
+    if (req.method === 'GET' && url.pathname === '/debts') {
+      if (!dealsOn) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"deals_disabled"}');
+      }
+      // Расписки подписаны покупателем, поэтому отдаём их без пароля:
+      // продавец показывает долг любому, кто может проверить ключ.
+      try {
+        const address = memory?.address || wallet?.address || '';
+        const debts = readJsonl(DEALS)
+          .filter((row) => row.type === 'iou' && row.artifact)
+          .map((row) => row.artifact);
+        let debtAtomic = 0n;
+        let owedAtomic = 0n;
+        for (const iou of debts) {
+          let amount = 0n;
+          try { amount = BigInt(String(iou.amountAtomic)); } catch { amount = 0n; }
+          if (iou.from === address) debtAtomic += amount;
+          else if (iou.to === address) owedAtomic += amount;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ ok: true, address, count: debts.length,
+          debtAtomic: debtAtomic.toString(), owedAtomic: owedAtomic.toString(), debts }));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
       }
     }

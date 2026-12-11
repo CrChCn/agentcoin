@@ -52,7 +52,12 @@ const SIGNED_FIELDS = {
   accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt'],
   delivery: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'acceptHash', 'resultHash', 'resultSize', 'issuedAt'],
   receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt', 'expiresAt'],
+  // Расписка о долге: подписана покупателем, привязана к поставке.
+  iou: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'amountAtomic', 'deliveryHash', 'reason', 'issuedAt'],
 };
+
+// Длина текста причины в расписке.
+export const IOU_REASON_MAX = 200;
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -423,6 +428,12 @@ export function dealStatus(events, { now = Date.now() } = {}) {
   return { ...delivered, receipt, status: 'receipted' };
 }
 
+// Срок оплаты по квитанции. Одно правило для ленты, расписки и проверки.
+export function dealPayBy(receipt, accept) {
+  if (Number.isSafeInteger(receipt?.expiresAt)) return receipt.expiresAt;
+  return (Number(accept?.expiresAt) || 0) + RECEIPT_PAY_GRACE_SEC;
+}
+
 // Намерение платежа из подписанной квитанции. Платёж разрешён только здесь:
 // цепочка проверена, цена совпадает с оффером, получатель — продавец.
 export function receiptIntent(receipt, { offer, accept, delivery, payload, now = Date.now() } = {}) {
@@ -441,17 +452,64 @@ export function receiptIntent(receipt, { offer, accept, delivery, payload, now =
     const deliveryOut = verifyDelivery(delivery, { accept, payload, now: at });
     if (!deliveryOut.ok) return { ok: false, reason: deliveryOut.reason };
   }
-  // Срок оплаты называет сама квитанция; старая квитанция без него живёт
-  // по сроку согласия с запасом.
-  const payBy = Number.isSafeInteger(receipt.expiresAt)
-    ? receipt.expiresAt
-    : accept.expiresAt + RECEIPT_PAY_GRACE_SEC;
+    const payBy = dealPayBy(receipt, accept);
   if (nowSec > payBy) return { ok: false, reason: 'deal_payment_window_closed', payBy };
   return {
     ok: true,
     intent: { id: 'deal:' + offer.dealId, recipient: offer.to, amountAtomic: offer.priceAtomic },
     dealId: offer.dealId, payer: offer.from, payee: offer.to, amountAtomic: offer.priceAtomic, payBy,
   };
+}
+
+/* Расписка о долге. Когда срок квитанции вышел, а перевода нет, продавец
+   отдал данные даром. Платёж без квитанции запрещён, поэтому покупатель
+   подписывает долг: сделка, сумма, хеш поставки, причина и время. Продавец
+   хранит расписку и может показать её любому: сумма и ключ проверяются
+   без доверия к тому, кто её отдал. */
+export function createIou({
+  privKey, pub, address, to, dealId, amountAtomic, deliveryHash,
+  reason = 'payment_window_closed', now = Date.now(),
+} = {}) {
+  const signer = resolveSigner({ privKey, pub, address });
+  if (!ADDRESS_RE.test(String(to || ''))) throw new Error('iou_to_invalid');
+  if (to === signer.address) throw new Error('artifact_self_deal');
+  if (!DEAL_ID_RE.test(String(dealId || ''))) throw new Error('iou_deal_id_invalid');
+  if (!HASH_RE.test(String(deliveryHash || ''))) throw new Error('iou_delivery_hash_invalid');
+  const amountWhy = checkAmount(amountAtomic);
+  if (amountWhy) throw new Error(amountWhy);
+  const text = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, IOU_REASON_MAX) || 'payment_window_closed';
+  return signArtifact('iou', {
+    dealId, from: signer.address, pub: signer.pub, to, amountAtomic: String(amountAtomic),
+    deliveryHash, reason: text, issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+// Проверка расписки. С оффером и поставкой под рукой она ещё и связывает
+// сумму и хеш поставки с той сделкой, о которой говорит.
+export function verifyIou(iou, {
+  offer, delivery, now = Date.now(), expectFrom = '', expectTo = '',
+} = {}) {
+  const out = verifyCommon(iou, 'iou', { now });
+  if (!out.ok) return out;
+  const amountWhy = checkAmount(iou.amountAtomic);
+  if (amountWhy) return { ok: false, reason: amountWhy };
+  if (!HASH_RE.test(String(iou.deliveryHash || ''))) return { ok: false, reason: 'iou_delivery_hash_invalid' };
+  if (typeof iou.reason !== 'string' || !iou.reason || iou.reason.length > IOU_REASON_MAX) {
+    return { ok: false, reason: 'iou_reason_invalid' };
+  }
+  if (expectFrom && iou.from !== expectFrom) return { ok: false, reason: 'iou_wrong_payer' };
+  if (expectTo && iou.to !== expectTo) return { ok: false, reason: 'iou_wrong_payee' };
+  if (offer) {
+    if (iou.dealId !== offer.dealId) return { ok: false, reason: 'iou_deal_mismatch' };
+    if (offer.from !== iou.from) return { ok: false, reason: 'iou_wrong_payer' };
+    if (offer.to !== iou.to) return { ok: false, reason: 'iou_wrong_payee' };
+    if (offer.priceAtomic !== iou.amountAtomic) return { ok: false, reason: 'iou_amount_mismatch' };
+  }
+  if (delivery) {
+    if (delivery.dealId !== iou.dealId) return { ok: false, reason: 'iou_deal_mismatch' };
+    if (artifactHash(delivery) !== iou.deliveryHash) return { ok: false, reason: 'iou_delivery_mismatch' };
+  }
+  return { ...out, dealId: iou.dealId, payer: iou.from, payee: iou.to, amountAtomic: iou.amountAtomic };
 }
 
 // Короткая строка для журнала: полный адрес в лог не нужен.

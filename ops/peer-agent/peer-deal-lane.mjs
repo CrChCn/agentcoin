@@ -17,8 +17,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createOffer, createAccept, createDelivery, createReceiptFor, dealStatus, receiptIntent,
-  verifyOffer, verifyAccept, verifyDelivery, verifyReceipt, artifactHash, shortDeal,
-  RECEIPT_PAY_GRACE_SEC,
+  verifyOffer, verifyAccept, verifyDelivery, verifyReceipt, verifyIou, createIou, dealPayBy,
+  artifactHash, shortDeal, RECEIPT_PAY_GRACE_SEC,
 } from './peer-deals.mjs';
 import { checkEndpoint } from './peer-identity.mjs';
 
@@ -100,6 +100,9 @@ function verifyIncoming(artifact, payload, list, nowMs) {
     return verifyReceipt(artifact, { delivery: ofDeal('delivery'), accept: ofDeal('accept'),
       offer: ofDeal('offer'), now: nowMs });
   }
+  if (type === 'iou') {
+    return verifyIou(artifact, { offer: ofDeal('offer'), delivery: ofDeal('delivery'), now: nowMs });
+  }
   return { ok: false, reason: 'artifact_type_unknown' };
 }
 
@@ -172,7 +175,7 @@ export function createDealLane({
   function ingest({ artifact, payload, strict = false } = {}) {
     if (!artifact || typeof artifact !== 'object') return { ok: false, reason: 'artifact_missing' };
     const type = String(artifact.type || '');
-    if (!['offer', 'accept', 'delivery', 'receipt'].includes(type)) {
+    if (!['offer', 'accept', 'delivery', 'receipt', 'iou'].includes(type)) {
       return { ok: false, reason: 'artifact_type_unknown' };
     }
     let hash;
@@ -284,6 +287,8 @@ export function createDealLane({
       // иначе оплаченная сделка платилась бы каждый тик.
       const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
       if (paid.length) continue;
+      // Срок вышел: платить поздно, этим займётся шаг долга (1.5).
+      if (Math.floor(now() / 1000) > dealPayBy(status.receipt, status.accept)) continue;
       const attempts = list.filter((r) => r.dealId === dealId && r.kind === 'payment_blocked');
       // Неясная отправка и временные лимиты не тратят попытки: перевод может
       // лежать в мемпуле, а лимит дня кончается сам.
@@ -322,6 +327,37 @@ export function createDealLane({
         action: result?.submitted ? 'deal_paid' : 'deal_payment_blocked', dealId, short: shortDeal(dealId),
         txid: row.txid, reason: row.reason, payee: out.payee, amountAtomic: out.amountAtomic,
       };
+    }
+
+    // 1.5. Срок квитанции вышел, а перевода нет: продавец отдал данные
+    // даром. Платёж без квитанции запрещён, поэтому долг пишется
+    // подписанной распиской и уходит продавцу. Так он не теряется.
+    for (const { dealId, status } of statuses) {
+      if (!status.ok || status.status !== 'receipted') continue;
+      if (status.payer !== signer.address) continue;
+      if (list.some((r) => r.dealId === dealId && r.kind === 'paid')) continue;
+      if (list.some((r) => r.dealId === dealId && r.kind === 'seller_paid')) continue;
+      if (list.some((r) => r.dealId === dealId && r.type === 'iou')) continue;
+      if (Math.floor(now() / 1000) <= dealPayBy(status.receipt, status.accept)) continue;
+      const payee = peerList().find((p) => p.address === status.seller);
+      if (!payee) continue;
+      let iou;
+      try {
+        iou = createIou({ ...signer, to: status.seller, dealId, amountAtomic: status.priceAtomic,
+          deliveryHash: artifactHash(status.delivery), reason: 'payment_window_closed', now: now() });
+      } catch (e) {
+        return { action: 'deal_debt_failed', dealId, short: shortDeal(dealId),
+          reason: String(e?.message || 'iou_failed').slice(0, 120) };
+      }
+      try {
+        await deliverTo(payee.url, iou);
+      } catch (e) {
+        return { action: 'deal_debt_failed', dealId, short: shortDeal(dealId),
+          reason: String(e?.message || 'post_failed').slice(0, 120) };
+      }
+      ingest({ artifact: iou });
+      return { action: 'deal_debt_recorded', dealId, short: shortDeal(dealId),
+        to: status.seller, amountAtomic: status.priceAtomic };
     }
 
     // 2. Оффер нам: принять и поставить проверяемый результат.
@@ -453,10 +489,22 @@ export function createDealLane({
     // тишиной в журнале.
     let unpaid = 0;
     const nowSec = Math.floor(now() / 1000);
+    // Расписка превращает потерю в долг: такая сделка больше не «unpaid».
+    const iouIds = new Set(list.filter((r) => r.type === 'iou').map((r) => r.dealId));
+    let debtAtomic = 0n;
+    let owedAtomic = 0n;
+    let debts = 0;
+    let credits = 0;
+    for (const row of list) {
+      if (row.type !== 'iou' || !row.artifact) continue;
+      const amount = (() => { try { return BigInt(String(row.artifact.amountAtomic)); } catch { return 0n; } })();
+      if (row.artifact.from === signer.address) { debts += 1; debtAtomic += amount; }
+      else if (row.artifact.to === signer.address) { credits += 1; owedAtomic += amount; }
+    }
     for (const [dealId, dealRows] of byDeal) {
       const status = dealStatus(artifactsOf(dealRows), { now: now() });
       if (!status.ok) continue;
-      if (status.status === 'receipted' && !paidIds.has(dealId) && !seenIds.has(dealId)) {
+      if (status.status === 'receipted' && !paidIds.has(dealId) && !seenIds.has(dealId) && !iouIds.has(dealId)) {
         const payBy = Number.isSafeInteger(status.receipt?.expiresAt)
           ? status.receipt.expiresAt : status.accept.expiresAt + RECEIPT_PAY_GRACE_SEC;
         if (nowSec > payBy) unpaid += 1;
@@ -474,6 +522,10 @@ export function createDealLane({
     counts.bought = bought;
     counts.boughtPaid = boughtPaid;
     counts.unpaid = unpaid;
+    counts.debts = debts;
+    counts.credits = credits;
+    counts.debtAtomic = debtAtomic.toString();
+    counts.owedAtomic = owedAtomic.toString();
     // Последняя оплата — своя или найденная: продавец тоже должен дать
     // покупателю txid, который можно проверить в цепи.
     const evidence = [...paidRows, ...list.filter((r) => r.kind === 'seller_paid')]

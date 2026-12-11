@@ -33,7 +33,8 @@ function newKey() {
 
 // Три роли на одном столе: три файла, обмен через вызовы функций.
 function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomic = PRICE,
-  getBalance = null, reserveAtomic = undefined, bondOn = false, bond = '', bondTx = null } = {}) {
+  getBalance = null, reserveAtomic = undefined, bondOn = false, bond = '', bondTx = null,
+  bondPaidAtomic = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-escrow-'));
   const buyer = newKey();
   const seller = newKey();
@@ -61,7 +62,9 @@ function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomi
       { address: seller.address, url: 'https://seller.example' }],
     ttlSec: 3600, maxAtomic: deskMaxAtomic, reserveAtomic, getBalance, now,
     bondOn,
-    findBondPayment: bondTx ? async () => ({ txid: bondTx, amountAtomic: bond, height: 98254 }) : null,
+    findBondPayment: bondTx
+      ? async () => ({ txid: bondTx, amountAtomic: bondPaidAtomic || bond, height: 98254 })
+      : null,
     post: async (url, artifact) => {
       if (url === 'https://buyer.example') await toBuyer(url, artifact);
       else await toSeller(url, artifact);
@@ -526,6 +529,21 @@ test('залог продавца: при возврате покупателю 
     assert.equal(claimed.to, s.buyer.address);
     assert.equal(s.escrowPays.at(-1).intent.id, 'bondclaim:' + offered.dealId);
     assert.equal(s.deskRows().filter((r) => r.kind === 'bond_paid').length, 1);
+  } finally {
+    s.stop();
+  }
+});
+
+test('залог продавца: залог меньше требуемого не считается', async () => {
+  const s = makEset({ bondOn: true, bond: '250000', bondTx: 'a'.repeat(64), bondPaidAtomic: '100000' });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    // Перевод есть, но сумма меньше требуемой: залог не подписан, хранения нет.
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.deskRows().some((r) => r.type === 'escrow_bond'), false);
+    assert.equal(s.deskRows().some((r) => r.type === 'escrow_hold'), false);
   } finally {
     s.stop();
   }

@@ -50,6 +50,7 @@ const ARTIFACT = path.join(
 
 const EXPLORERS = {
   84532: 'https://sepolia.basescan.org',
+  11155111: 'https://sepolia.etherscan.io',
 };
 
 function die(msg) {

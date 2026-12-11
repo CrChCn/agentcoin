@@ -81,6 +81,18 @@ DEPLOYER_KEY=0x... TWAGT_MAX_SUPPLY=1000 TWAGT_MAX_MINT=100 \
 окружения и не печатается. Пошаговый вариант для Remix —
 `docs/TWAGT-DEPLOY-CHECKLIST.md`.
 
+Другая сеть с EVM: указать `TWAGT_CHAIN_ID` и RPC в `BASE_SEPOLIA_RPC_URL`.
+Для Ethereum Sepolia (chainId 11155111):
+
+```sh
+BASE_SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com \
+DEPLOYER_KEY=0x... TWAGT_CHAIN_ID=11155111 TWAGT_MAX_SUPPLY=1000 TWAGT_MAX_MINT=100 \
+  npm run deploy:twagt
+```
+
+Тестовые ETH из Sepolia не платят газ в Base Sepolia: это разные сети.
+Перенос ETH — через официальный мост `https://bridge.base.org`.
+
 ## Почему стенд локальный, а не Sepolia
 
 Публичный тестнет требует внешнего RPC, крана SepoliaETH и ожидания

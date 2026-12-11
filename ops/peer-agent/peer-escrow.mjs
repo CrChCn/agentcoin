@@ -1,0 +1,375 @@
+/* peer-escrow.mjs — посредник между покупателем и продавцом.
+
+   Зачем: без эскроу продавец отдаёт данные и ждёт перевода. Долг виден,
+   но денег нет. С посредником деньги лежат у третьей ноды и уходят только
+   по правилу: покупатель подписал «отдай продавцу» — посредник платит;
+   срок вышел, подписи нет — посредник возвращает покупателю.
+
+   Три подписанных артефакта:
+     escrow_hold    — посредник взял деньги по офферу, называет срок возврата;
+     escrow_release — покупатель разрешает платёж: кому и сколько;
+     escrow_settle  — посредник заплатил: txid, кому, вид (release/refund).
+
+   Условных счетов в цепи нет, поэтому это обычные переводы:
+     покупатель → посредник (memo escrowpay:<16 hex сделки>);
+     посредник → продавец   (memo peerpay:<16 hex>, как у прямой оплаты,
+                             поэтому продавец находит платёж без изменений);
+     посредник → покупатель (возврат, memo peerpay:<16 hex> от escrowrefund).
+
+   Модуль держит файл строк сделки (тот же deals.jsonl) и решает, что сделать
+   за шаг. Сеть и деньги снаружи: post() и pay() приходят из v5.
+*/
+'use strict';
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { addressFromPubPem, artifactHash, shortDeal } from './peer-deals.mjs';
+
+export const ESCROW_VERSION = 1;
+export const ESCROW_TTL_SEC = 3600;
+export const ESCROW_MAX_ATOMIC = 1_000_000n; // 0.01 AGT на сделку
+export const ESCROW_MEMO_PREFIX = 'escrowpay:';
+
+// Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON.
+const SIGNED = {
+  escrow_hold: ['v', 'type', 'dealId', 'from', 'pub', 'buyer', 'seller', 'amountAtomic', 'refundAt', 'issuedAt'],
+  escrow_release: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'amountAtomic', 'issuedAt'],
+  escrow_settle: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'amountAtomic', 'txid', 'kind', 'issuedAt'],
+};
+
+const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
+const DEAL_ID_RE = /^[0-9a-f]{32}$/;
+const TXID_RE = /^[0-9a-f]{64}$/;
+const AMOUNT_RE = /^[1-9][0-9]*$/;
+const SIG_RE = /^[0-9a-f]{128}$/;
+const KINDS = new Set(['release', 'refund']);
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+// Memo платежа покупателя в адрес посредника. День не входит: оплата может
+// прийти после полуночи, а сделка та же.
+export function escrowMemoFor(dealId) {
+  const id = String(dealId || '');
+  if (!DEAL_ID_RE.test(id)) throw new Error('escrow_deal_id_invalid');
+  return ESCROW_MEMO_PREFIX + sha256Hex(Buffer.from('escrow:' + id, 'utf8')).slice(0, 16);
+}
+
+// Хеш содержания артефакта без подписи: им лента ловит повторы.
+export function escrowArtifactHash(artifact) {
+  return sha256Hex(payload(artifact));
+}
+
+function payload(artifact) {
+  const fields = SIGNED[String(artifact?.type || '')];
+  if (!fields) throw new Error('escrow_type_unknown');
+  return Buffer.from(JSON.stringify(fields.filter((k) => artifact[k] !== undefined).map((k) => artifact[k])), 'utf8');
+}
+
+function signArtifact(type, fields, signer) {
+  const artifact = { v: ESCROW_VERSION, type, ...fields };
+  artifact.sig = crypto.sign(null, payload(artifact), crypto.createPrivateKey(signer.privKey)).toString('hex');
+  return artifact;
+}
+
+function checkAmount(value) {
+  if (typeof value !== 'string' || !AMOUNT_RE.test(value)) return 'escrow_amount_invalid';
+  if (BigInt(value) > ESCROW_MAX_ATOMIC) return 'escrow_amount_too_large';
+  return null;
+}
+
+function verifyCommon(artifact, type, nowMs) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!artifact || typeof artifact !== 'object') return fail('escrow_artifact_missing');
+  if (artifact.v !== ESCROW_VERSION) return fail('escrow_version_unsupported');
+  if (artifact.type !== type) return fail('escrow_type_mismatch');
+  if (typeof artifact.pub !== 'string' || !artifact.pub.startsWith('-----BEGIN PUBLIC KEY-----')) {
+    return fail('escrow_pub_invalid');
+  }
+  if (!SIG_RE.test(String(artifact.sig || ''))) return fail('escrow_signature_invalid');
+  let derived;
+  try { derived = addressFromPubPem(artifact.pub); } catch { return fail('escrow_pub_invalid'); }
+  if (derived !== artifact.from) return fail('escrow_address_key_mismatch');
+  if (!DEAL_ID_RE.test(String(artifact.dealId || ''))) return fail('escrow_deal_id_invalid');
+  if (!Number.isSafeInteger(artifact.issuedAt)) return fail('escrow_issued_at_invalid');
+  if (artifact.issuedAt > Math.floor(nowMs / 1000) + 300) return fail('escrow_issued_in_future');
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(null, payload(artifact), artifact.pub, Buffer.from(artifact.sig, 'hex'));
+  } catch { return fail('escrow_signature_invalid'); }
+  if (!sigOk) return fail('escrow_signature_mismatch');
+  return { ok: true };
+}
+
+function checkParties(artifact, offer) {
+  if (artifact.dealId !== offer.dealId) return 'escrow_deal_mismatch';
+  if (artifact.amountAtomic !== offer.priceAtomic) return 'escrow_amount_mismatch';
+  return null;
+}
+
+// Посредник взял деньги по офферу и называет срок возврата.
+export function createHold({ signer, offer, refundAt, now = Date.now() } = {}) {
+  if (!signer?.privKey) throw new Error('escrow_signer_required');
+  if (!offer || typeof offer !== 'object') throw new Error('escrow_offer_required');
+  if (offer.escrow !== signer.address) throw new Error('escrow_signer_not_escrow');
+  if (!ADDRESS_RE.test(String(offer.from || '')) || !ADDRESS_RE.test(String(offer.to || ''))) {
+    throw new Error('escrow_offer_parties_invalid');
+  }
+  const amountWhy = checkAmount(offer.priceAtomic);
+  if (amountWhy) throw new Error(amountWhy);
+  const refund = Math.floor(Number(refundAt));
+  if (!Number.isSafeInteger(refund) || refund <= Math.floor(now / 1000)) throw new Error('escrow_refund_at_invalid');
+  return signArtifact('escrow_hold', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub,
+    buyer: offer.from, seller: offer.to, amountAtomic: offer.priceAtomic,
+    refundAt: refund, issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifyHold(hold, { offer, now = Date.now() } = {}) {
+  const out = verifyCommon(hold, 'escrow_hold', now);
+  if (!out.ok) return out;
+  if (!offer) return { ok: false, reason: 'escrow_offer_missing' };
+  const why = checkParties(hold, offer);
+  if (why) return { ok: false, reason: why };
+  if (hold.from !== offer.escrow) return { ok: false, reason: 'escrow_signer_not_escrow' };
+  if (hold.buyer !== offer.from || hold.seller !== offer.to) return { ok: false, reason: 'escrow_parties_mismatch' };
+  if (!Number.isSafeInteger(hold.refundAt) || hold.refundAt <= hold.issuedAt) {
+    return { ok: false, reason: 'escrow_refund_at_invalid' };
+  }
+  return { ok: true, dealId: hold.dealId, amountAtomic: hold.amountAtomic, refundAt: hold.refundAt };
+}
+
+// Покупатель разрешает платёж: продавцу (выпуск) или себе (отмена).
+export function createRelease({ signer, offer, to, now = Date.now() } = {}) {
+  if (!signer?.privKey) throw new Error('escrow_signer_required');
+  if (!offer || typeof offer !== 'object') throw new Error('escrow_offer_required');
+  const payee = String(to || '');
+  if (payee !== offer.to && payee !== offer.from) throw new Error('escrow_release_payee_invalid');
+  if (signer.address !== offer.from) throw new Error('escrow_release_signer_not_buyer');
+  const amountWhy = checkAmount(offer.priceAtomic);
+  if (amountWhy) throw new Error(amountWhy);
+  return signArtifact('escrow_release', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub, to: payee,
+    amountAtomic: offer.priceAtomic, issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifyRelease(release, { offer, now = Date.now() } = {}) {
+  const out = verifyCommon(release, 'escrow_release', now);
+  if (!out.ok) return out;
+  if (!offer) return { ok: false, reason: 'escrow_offer_missing' };
+  const why = checkParties(release, offer);
+  if (why) return { ok: false, reason: why };
+  if (release.from !== offer.from) return { ok: false, reason: 'escrow_release_signer_not_buyer' };
+  if (release.to !== offer.to && release.to !== offer.from) {
+    return { ok: false, reason: 'escrow_release_payee_invalid' };
+  }
+  return { ok: true, dealId: release.dealId, payee: release.to, amountAtomic: release.amountAtomic };
+}
+
+// Посредник заплатил: txid и вид движения. Деньги всегда одни и те же.
+export function createSettle({ signer, offer, to, txid, kind = 'release', now = Date.now() } = {}) {
+  if (!signer?.privKey) throw new Error('escrow_signer_required');
+  if (!offer || typeof offer !== 'object') throw new Error('escrow_offer_required');
+  if (offer.escrow !== signer.address) throw new Error('escrow_signer_not_escrow');
+  if (!KINDS.has(String(kind))) throw new Error('escrow_kind_invalid');
+  if (!TXID_RE.test(String(txid || ''))) throw new Error('escrow_txid_invalid');
+  if (String(to) !== offer.to && String(to) !== offer.from) throw new Error('escrow_settle_payee_invalid');
+  const amountWhy = checkAmount(offer.priceAtomic);
+  if (amountWhy) throw new Error(amountWhy);
+  return signArtifact('escrow_settle', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub, to: String(to),
+    amountAtomic: offer.priceAtomic, txid: String(txid), kind: String(kind),
+    issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifySettle(settle, { offer, now = Date.now() } = {}) {
+  const out = verifyCommon(settle, 'escrow_settle', now);
+  if (!out.ok) return out;
+  if (!offer) return { ok: false, reason: 'escrow_offer_missing' };
+  const why = checkParties(settle, offer);
+  if (why) return { ok: false, reason: why };
+  if (settle.from !== offer.escrow) return { ok: false, reason: 'escrow_signer_not_escrow' };
+  if (!KINDS.has(String(settle.kind))) return { ok: false, reason: 'escrow_kind_invalid' };
+  if (!TXID_RE.test(String(settle.txid || ''))) return { ok: false, reason: 'escrow_txid_invalid' };
+  if (settle.kind === 'release' && settle.to !== offer.to) return { ok: false, reason: 'escrow_settle_payee_invalid' };
+  if (settle.kind === 'refund' && settle.to !== offer.from) return { ok: false, reason: 'escrow_settle_payee_invalid' };
+  return { ok: true, dealId: settle.dealId, to: settle.to, txid: settle.txid, kind: settle.kind };
+}
+
+/* Состояние эскроу по сделке: есть ли хранение, разрешение и расчёт. */
+export function escrowState(artifacts) {
+  const list = Array.isArray(artifacts) ? artifacts.filter((a) => a && typeof a === 'object') : [];
+  const ofType = (t) => list.find((a) => a.type === t);
+  return { hold: ofType('escrow_hold') || null, release: ofType('escrow_release') || null,
+    settle: ofType('escrow_settle') || null };
+}
+
+function readRows(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+}
+
+function appendRow(file, row) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, JSON.stringify(row) + '\n', { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch {}
+}
+
+/* Шаг посредника. Один шаг — одно действие, как у ленты сделок:
+   взять на хранение, выпустить продавцу или вернуть покупателю. */
+export function createEscrowDesk({
+  file, signer, peers = [], post = async () => {},
+  pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
+  findPayment = async () => null,
+  ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, buy = false,
+  now = Date.now, journal = () => {},
+} = {}) {
+  if (!file || typeof file !== 'string') throw new Error('escrow_file_required');
+  if (!signer || !ADDRESS_RE.test(String(signer.address || ''))) throw new Error('escrow_signer_required');
+
+  function rows() {
+    return readRows(file);
+  }
+
+  function peerUrl(address) {
+    const list = typeof peers === 'function' ? peers() : peers;
+    return (Array.isArray(list) ? list : []).find((p) => p.address === address)?.url || '';
+  }
+
+  function append(artifact) {
+    // Офферы и прочие артефакты сделки считаем их же хешем: тип может быть
+    // любой из известных ленте.
+    const hash = SIGNED[String(artifact?.type || '')] ? escrowArtifactHash(artifact) : artifactHash(artifact);
+    appendRow(file, { kind: 'artifact', at: now(), hash, dealId: artifact.dealId, type: artifact.type, artifact });
+  }
+
+  function has(dealId, type) {
+    return rows().some((r) => r.dealId === dealId && r.type === type);
+  }
+
+  function offersMine() {
+    const map = new Map();
+    for (const row of rows()) {
+      if (row.kind !== 'artifact' || row.type !== 'offer') continue;
+      if (row.artifact?.escrow !== signer.address) continue;
+      map.set(row.artifact.dealId, row.artifact);
+    }
+    return map;
+  }
+
+  async function step() {
+    const holdLimit = BigInt(String(maxAtomic));
+    for (const [dealId, offer] of offersMine()) {
+      if (BigInt(offer.priceAtomic) > holdLimit) continue;
+      const { hold, release, settle } = escrowState(rows().filter((r) => r.dealId === dealId).map((r) => r.artifact));
+      if (!hold) {
+        // Ждём деньги от покупателя и только потом берём на хранение.
+        let found = null;
+        try {
+          found = await findPayment({ dealId, sinceMs: Number(offer.issuedAt) * 1000 - 900_000 });
+        } catch { found = null; }
+        if (!found?.txid) continue;
+        if (found.amountAtomic != null) {
+          let enough = false;
+          try { enough = BigInt(String(found.amountAtomic)) >= BigInt(offer.priceAtomic); } catch { enough = false; }
+          if (!enough) continue;
+        }
+        const next = createHold({ signer, offer, refundAt: Math.floor(now() / 1000) + ttlSec, now: now() });
+        for (const address of [offer.from, offer.to]) {
+          const url = peerUrl(address);
+          if (!url) continue;
+          try { await post(url, next); } catch { /* повторим на следующем шаге */ }
+        }
+        append(next);
+        journal({ action: 'escrow_held', dealId, short: shortDeal(dealId), amountAtomic: offer.priceAtomic,
+          txid: found.txid });
+        return { action: 'escrow_held', dealId, short: shortDeal(dealId), amountAtomic: offer.priceAtomic, txid: found.txid };
+      }
+      if (settle) continue;
+      if (release) {
+        const check = verifyRelease(release, { offer, now: now() });
+        if (!check.ok) {
+          journal({ action: 'escrow_release_rejected', dealId, reason: check.reason });
+          continue;
+        }
+        const kind = release.to === offer.to ? 'release' : 'refund';
+        const intentId = kind === 'release' ? 'deal:' + dealId : 'escrowrefund:' + dealId;
+        let result;
+        try {
+          result = await pay({ id: intentId, recipient: release.to, amountAtomic: offer.priceAtomic }, { dealId, kind });
+        } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
+        if (!result?.submitted || !TXID_RE.test(String(result.txid || ''))) {
+          journal({ action: 'escrow_pay_blocked', dealId, reason: result?.reason || 'escrow_pay_failed' });
+          return { action: 'escrow_pay_blocked', dealId, short: shortDeal(dealId), reason: result?.reason || 'escrow_pay_failed' };
+        }
+        const settleArtifact = createSettle({ signer, offer, to: release.to, txid: result.txid, kind, now: now() });
+        for (const address of [offer.from, offer.to]) {
+          const url = peerUrl(address);
+          if (!url) continue;
+          try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
+        }
+        append(settleArtifact);
+        journal({ action: 'escrow_settled', dealId, short: shortDeal(dealId), kind, txid: result.txid });
+        return { action: kind === 'release' ? 'escrow_released' : 'escrow_refunded', dealId,
+          short: shortDeal(dealId), txid: result.txid, to: release.to };
+      }
+      // Разрешения нет, срок хранения вышел — возвращаем деньги покупателю.
+      if (Math.floor(now() / 1000) >= Number(hold.refundAt)) {
+        const offerForRefund = offer;
+        let result;
+        try {
+          result = await pay({ id: 'escrowrefund:' + dealId, recipient: offerForRefund.from, amountAtomic: offerForRefund.priceAtomic },
+            { dealId, kind: 'refund' });
+        } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
+        if (!result?.submitted || !TXID_RE.test(String(result.txid || ''))) {
+          journal({ action: 'escrow_refund_blocked', dealId, reason: result?.reason || 'escrow_refund_failed' });
+          return { action: 'escrow_refund_blocked', dealId, short: shortDeal(dealId), reason: result?.reason || 'escrow_refund_failed' };
+        }
+        const settleArtifact = createSettle({ signer, offer: offerForRefund, to: offerForRefund.from,
+          txid: result.txid, kind: 'refund', now: now() });
+        for (const address of [offerForRefund.from, offerForRefund.to]) {
+          const url = peerUrl(address);
+          if (!url) continue;
+          try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
+        }
+        append(settleArtifact);
+        journal({ action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: result.txid });
+        return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: result.txid, to: offerForRefund.from };
+      }
+    }
+    if (!buy) return { action: 'idle', reason: 'escrow_idle' };
+    return { action: 'idle', reason: 'escrow_idle' };
+  }
+
+  function summary() {
+    const list = rows();
+    const offers = offersMine();
+    let held = 0;
+    let released = 0;
+    let refunded = 0;
+    let heldAtomic = 0n;
+    for (const dealId of offers.keys()) {
+      const { hold, settle } = escrowState(list.filter((r) => r.dealId === dealId).map((r) => r.artifact));
+      if (hold) {
+        held += 1;
+        try { heldAtomic += BigInt(hold.amountAtomic); } catch {}
+      }
+      if (settle?.kind === 'release') released += 1;
+      if (settle?.kind === 'refund') refunded += 1;
+    }
+    return { held, released, refunded, heldAtomic: heldAtomic.toString(), deals: offers.size };
+  }
+
+  return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic) }, step, summary, append };
+}

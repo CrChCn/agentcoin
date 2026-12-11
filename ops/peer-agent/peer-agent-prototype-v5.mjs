@@ -33,6 +33,7 @@ import {
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { collectReceipts, signReceiptJournal } from './peer-receipts.mjs';
+import { createEscrowDesk, escrowMemoFor, ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC } from './peer-escrow.mjs';
 import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
 import {
   makeCard, readCards, addCards, peersFrom, discover, createCardGate, hasLoopbackEndpoint,
@@ -932,6 +933,12 @@ const DEAL_PAYMENT_POLICY = {
   minIntervalMs: boundedNumber(env.PEER_DEAL_MIN_PAY_INTERVAL_MS, 60_000, 0, 86_400_000),
   maxPaymentsPerHour: boundedNumber(env.PEER_DEAL_MAX_PAYMENTS_HOUR, 6, 1, 1000),
 };
+// Эскроу: третья нода держит деньги по офферу. Потолок на одну сделку —
+// 0.01 AGT; выше потолка оффер с эскроу не принимается.
+const ESCROW_AGENT = DEALS_ON && env.PEER_ESCROW === '1';
+const ESCROW_PEER = parseDealPeers(env.PEER_ESCROW_PEER || '')[0] || null;
+const ESCROW_TTL = boundedNumber(env.PEER_ESCROW_TTL_SEC, ESCROW_TTL_SEC, 300, 604_800);
+const ESCROW_MAX = env.PEER_ESCROW_MAX_ATOMIC || String(ESCROW_MAX_ATOMIC);
 
 // Пока сделки включены, пиру платит только лента сделок — по подписанной
 // квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
@@ -1320,9 +1327,15 @@ async function getDealLane() {
     maxTipAgeSec: FACT_MAX_TIP_AGE,
     maxResultAgeSec: MAX_RESULT_AGE_SEC,
     buy: DEAL_BUY,
+    escrowAddress: ESCROW_PEER?.address || '',
     now: () => Date.now(),
     getFacts: () => memory?.facts || {},
     post: postDeal,
+    // Разрешение на платёж уходит посреднику, а не продавцу.
+    postEscrow: async (artifact, address) => {
+      if (!ESCROW_PEER || ESCROW_PEER.address !== address) throw new Error('escrow_peer_not_configured');
+      await postDeal(ESCROW_PEER.url, artifact);
+    },
     pay: (intent) => executeAutonomousPayment({
       intent, policy: DEAL_PAYMENT_POLICY, adapter, ledgerPath: DEAL_SPEND_LEDGER,
     }),
@@ -1346,6 +1359,49 @@ async function getDealLane() {
   });
   journal({ action: 'deal_lane', peers: dealPeerList().length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
   return dealLane;
+}
+
+/* Эскроу-посредник. Работает только с офферами, где в поле escrow стоит
+   наш адрес. Деньги: покупатель → посредник (escrowpay), посредник →
+   продавец (peerpay, тот же memo, что у прямой оплаты) или назад
+   покупателю. Один шаг за тик. */
+let escrowDesk = null;
+async function getEscrowDesk() {
+  if (escrowDesk) return escrowDesk;
+  if (!ESCROW_AGENT) throw new Error('escrow_disabled');
+  const adapter = await getPaymentAdapter();
+  escrowDesk = createEscrowDesk({
+    file: DEALS,
+    signer: signerFromWallet(wallet),
+    peers: () => dealPeerList(),
+    ttlSec: ESCROW_TTL,
+    maxAtomic: ESCROW_MAX,
+    now: () => Date.now(),
+    post: postDeal,
+    journal,
+    // Платит только тем, кого назвал подписанный оффер: посредник платит
+    // из своего кошелька, но получателя выбирает покупатель.
+    pay: (intent) => executeAutonomousPayment({
+      intent, adapter, ledgerPath: DEAL_SPEND_LEDGER,
+      policy: { ...DEAL_PAYMENT_POLICY,
+        allowedRecipients: [...new Set([...DEAL_PAYMENT_POLICY.allowedRecipients, intent.recipient])] },
+    }),
+    findPayment: async ({ dealId, sinceMs }) => {
+      const memo = escrowMemoFor(dealId);
+      const sinceSec = Number.isFinite(sinceMs) ? Math.floor(sinceMs / 1000) - 900 : null;
+      let found = null;
+      try {
+        found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo,
+          ...(sinceSec === null ? {} : { sinceSec }) });
+      } catch { found = null; }
+      if (!found) return null;
+      const units = Math.round(Number(found.amountAgt) * 100_000_000);
+      return { txid: found.txid, height: found.height,
+        amountAtomic: Number.isFinite(units) ? String(units) : null };
+    },
+  });
+  journal({ action: 'escrow_desk', ttlSec: ESCROW_TTL, maxAtomic: String(ESCROW_MAX) });
+  return escrowDesk;
 }
 
 // Артефакт сделки уходит на тот же HMAC-канал, что и сообщения.
@@ -1908,6 +1964,21 @@ async function stepBody() {
           journal({ action: 'deal_error', error: short(e.message || e, 160), ms: Date.now() - t0 });
         }
       }
+      // Посредник эскроу: взять на хранение, выпустить или вернуть.
+      if (ESCROW_AGENT) {
+        try {
+          const desk = await getEscrowDesk();
+          const out = await desk.step();
+          params.escrowCounts = desk.summary();
+          if (out.action !== 'idle') {
+            journal({ action: out.action, dealId: out.dealId || null, short: out.short || null,
+              to: out.to || null, txid: out.txid || null, reason: out.reason || null,
+              amountAtomic: out.amountAtomic || null, ms: Date.now() - t0 });
+          }
+        } catch (e) {
+          journal({ action: 'escrow_error', error: short(e.message || e, 160), ms: Date.now() - t0 });
+        }
+      }
       const seen = new Set(memory.seenInbox || []);
       const fresh = freshInboxMessages(readInbox(INBOX), seen);
       for (const m of fresh) {
@@ -2108,6 +2179,8 @@ export function createServer({
         credits: params.dealCounts?.credits ?? 0,
         debtAtomic: params.dealCounts?.debtAtomic ?? '0',
         owedAtomic: params.dealCounts?.owedAtomic ?? '0',
+        escrowOn: ESCROW_AGENT, escrowPeer: ESCROW_PEER?.address || null,
+        escrow: params.escrowCounts || null,
         discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
         dealOpen: DEAL_OPEN, dealDailyLimitAtomic: DEAL_PAYMENT_POLICY.dailyLimitAtomic,
         dealSpentTodayAtomic: dealSpent,

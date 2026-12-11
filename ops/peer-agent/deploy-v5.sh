@@ -23,6 +23,8 @@ install -m 0644 /tmp/payment-adapter-node.mjs "$BASE/payment-adapter-node.mjs"
 # Модули, без которых v5 не стартует: сделка и карточка пира.
 install -m 0644 /tmp/peer-deals.mjs "$BASE/peer-deals.mjs"
 install -m 0644 /tmp/peer-deal-lane.mjs "$BASE/peer-deal-lane.mjs"
+# Эскроу-посредник: v5 импортирует его при старте даже с PEER_ESCROW=0.
+install -m 0644 /tmp/peer-escrow.mjs "$BASE/peer-escrow.mjs"
 install -m 0644 /tmp/peer-identity.mjs "$BASE/peer-identity.mjs"
 # Обнаружение и журнал квитанций: без них нет карточек и /receipts.
 install -m 0644 /tmp/peer-discovery.mjs "$BASE/peer-discovery.mjs"

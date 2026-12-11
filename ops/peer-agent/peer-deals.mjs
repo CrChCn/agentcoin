@@ -48,7 +48,7 @@ const AMOUNT_RE = /^[1-9][0-9]*$/;
 // Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON,
 // который прислал другой агент.
 const SIGNED_FIELDS = {
-  offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce'],
+  offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce', 'escrow'],
   accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt'],
   delivery: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'acceptHash', 'resultHash', 'resultSize', 'issuedAt'],
   receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt', 'expiresAt'],
@@ -227,7 +227,7 @@ function verifyCommon(artifact, kind, { now = Date.now(), expiredReason = '' } =
 /* ------------------------------------------------------------------ */
 
 export function createOffer({
-  privKey, pub, address, to, task, priceAtomic, ttlSec = 3600, now = Date.now(), nonce,
+  privKey, pub, address, to, task, priceAtomic, ttlSec = 3600, now = Date.now(), nonce, escrow,
 } = {}) {
   const signer = resolveSigner({ privKey, pub, address });
   if (!ADDRESS_RE.test(String(to || ''))) throw new Error('offer_to_invalid');
@@ -241,10 +241,18 @@ export function createOffer({
   const issuedAt = Math.floor(now / 1000);
   const nonceHex = nonce === undefined ? crypto.randomBytes(16).toString('hex') : String(nonce);
   if (!/^[0-9a-f]{16,64}$/.test(nonceHex)) throw new Error('offer_nonce_invalid');
+  // Посредник эскроу — необязательное поле оффера. Без него оффер и подпись
+  // такие же, как раньше.
+  const escrowAddress = escrow === undefined || escrow === null || escrow === '' ? undefined : String(escrow);
+  if (escrowAddress !== undefined) {
+    if (!ADDRESS_RE.test(escrowAddress)) throw new Error('offer_escrow_invalid');
+    if (escrowAddress === signer.address) throw new Error('offer_escrow_self');
+    if (escrowAddress === to) throw new Error('offer_escrow_is_seller');
+  }
   const dealId = dealIdFor({ from: signer.address, to, task: text, priceAtomic: amount, issuedAt, nonce: nonceHex });
   return signArtifact('offer', {
     dealId, from: signer.address, pub: signer.pub, to, task: text, priceAtomic: amount,
-    issuedAt, expiresAt: issuedAt + ttl, nonce: nonceHex,
+    issuedAt, expiresAt: issuedAt + ttl, nonce: nonceHex, escrow: escrowAddress,
   }, signer);
 }
 
@@ -256,6 +264,11 @@ export function verifyOffer(offer, { now = Date.now(), expectFrom = '', expectTo
   const amountWhy = checkAmount(offer.priceAtomic);
   if (amountWhy) return { ok: false, reason: amountWhy };
   if (!/^[0-9a-f]{16,64}$/.test(String(offer.nonce || ''))) return { ok: false, reason: 'offer_nonce_invalid' };
+  if (offer.escrow !== undefined) {
+    if (!ADDRESS_RE.test(String(offer.escrow))) return { ok: false, reason: 'offer_escrow_invalid' };
+    if (offer.escrow === offer.from) return { ok: false, reason: 'offer_escrow_self' };
+    if (offer.escrow === offer.to) return { ok: false, reason: 'offer_escrow_is_seller' };
+  }
   if (expectFrom && offer.from !== expectFrom) return { ok: false, reason: 'offer_wrong_payer' };
   if (expectTo && offer.to !== expectTo) return { ok: false, reason: 'offer_wrong_seller' };
   // Номер сделки выводится из условий: та же подпись с другой ценой не пройдёт.

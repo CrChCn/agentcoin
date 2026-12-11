@@ -21,6 +21,9 @@ import {
   artifactHash, shortDeal, RECEIPT_PAY_GRACE_SEC,
 } from './peer-deals.mjs';
 import { checkEndpoint } from './peer-identity.mjs';
+import {
+  createRelease, verifyHold, verifyRelease, verifySettle, escrowArtifactHash,
+} from './peer-escrow.mjs';
 
 export const DEFAULT_TASK = 'верни проверяемые факты своей ноды: blocks, chainValid, tipAgeSec, at';
 export const MAX_ROWS = 4000;
@@ -103,6 +106,9 @@ function verifyIncoming(artifact, payload, list, nowMs) {
   if (type === 'iou') {
     return verifyIou(artifact, { offer: ofDeal('offer'), delivery: ofDeal('delivery'), now: nowMs });
   }
+  if (type === 'escrow_hold') return verifyHold(artifact, { offer: ofDeal('offer'), now: nowMs });
+  if (type === 'escrow_release') return verifyRelease(artifact, { offer: ofDeal('offer'), now: nowMs });
+  if (type === 'escrow_settle') return verifySettle(artifact, { offer: ofDeal('offer'), now: nowMs });
   return { ok: false, reason: 'artifact_type_unknown' };
 }
 
@@ -120,8 +126,8 @@ function readJsonl(file) {
 export function createDealLane({
   file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
   ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, maxResultAgeSec = MAX_RESULT_AGE_SEC,
-  buy = true,
-  post = async () => {}, getFacts = () => ({}),
+  buy = true, escrowAddress = '', escrowMaxAtomic = '1000000',
+  post = async () => {}, postEscrow = async () => {}, getFacts = () => ({}),
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
   journal = () => {}, now = Date.now,
@@ -175,11 +181,14 @@ export function createDealLane({
   function ingest({ artifact, payload, strict = false } = {}) {
     if (!artifact || typeof artifact !== 'object') return { ok: false, reason: 'artifact_missing' };
     const type = String(artifact.type || '');
-    if (!['offer', 'accept', 'delivery', 'receipt', 'iou'].includes(type)) {
+    if (!['offer', 'accept', 'delivery', 'receipt', 'iou',
+      'escrow_hold', 'escrow_release', 'escrow_settle'].includes(type)) {
       return { ok: false, reason: 'artifact_type_unknown' };
     }
     let hash;
-    try { hash = artifactHash(artifact); } catch { return { ok: false, reason: 'artifact_malformed' }; }
+    try {
+      hash = type.startsWith('escrow_') ? escrowArtifactHash(artifact) : artifactHash(artifact);
+    } catch { return { ok: false, reason: 'artifact_malformed' }; }
     if (knownHashes().has(hash)) {
       return { ok: true, duplicate: true, type, dealId: artifact.dealId || null };
     }
@@ -279,10 +288,34 @@ export function createDealLane({
       }
     }
 
+    // 0.5. Эскроу: покупатель платит посреднику сразу после оффера.
+    // Продавец получает деньги от посредника, а не от покупателя.
+    for (const { dealId, status } of statuses) {
+      if (!status.ok || !status.offer?.escrow) continue;
+      if (status.payer !== signer.address) continue;
+      if (list.some((r) => r.dealId === dealId && r.kind === 'escrow_paid')) continue;
+      if (list.some((r) => r.dealId === dealId && r.kind === 'paid')) continue;
+      let result;
+      try {
+        result = await pay({ id: 'escrow:' + dealId, recipient: status.offer.escrow,
+          amountAtomic: status.priceAtomic }, { dealId, escrow: true });
+      } catch { result = { submitted: false, reason: 'payment_error' }; }
+      append({ kind: result?.submitted ? 'escrow_paid' : 'escrow_blocked', at: now(), dealId,
+        txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),
+        payee: status.offer.escrow, amountAtomic: status.priceAtomic });
+      return {
+        action: result?.submitted ? 'deal_escrow_paid' : 'deal_escrow_blocked', dealId, short: shortDeal(dealId),
+        txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),
+        payee: status.offer.escrow, amountAtomic: status.priceAtomic,
+      };
+    }
+
     // 1. Платёж по подписанной квитанции. Только покупатель, только один раз.
     for (const { dealId, dealRows, status } of statuses) {
       if (!status.ok || status.status !== 'receipted') continue;
       if (status.payer !== signer.address) continue;
+      // При эскроу платит посредник: покупатель уже отдал деньги ему.
+      if (status.offer?.escrow) continue;
       // Отметку об оплате ищем по номеру сделки, а не только среди артефактов:
       // иначе оплаченная сделка платилась бы каждый тик.
       const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
@@ -433,8 +466,20 @@ export function createDealLane({
           reason: String(e?.message || 'post_failed').slice(0, 120) };
       }
       ingest({ artifact: receipt });
+      // Эскроу: покупатель сразу разрешает платёж продавцу. Без этой подписи
+      // посредник деньги не отдаст, а по сроку вернёт покупателю.
+      if (status.offer?.escrow) {
+        try {
+          const release = createRelease({ signer, offer: status.offer, to: status.seller, now: now() });
+          await postEscrow(release, status.offer.escrow);
+          ingest({ artifact: release });
+        } catch (e) {
+          return { action: 'deal_escrow_release_failed', dealId, short: shortDeal(dealId),
+            reason: String(e?.message || 'release_failed').slice(0, 120) };
+        }
+      }
       return { action: 'deal_receipted', dealId, short: shortDeal(dealId), payee: status.seller,
-        amountAtomic: status.priceAtomic, blocks: check.blocks };
+        amountAtomic: status.priceAtomic, blocks: check.blocks, escrow: Boolean(status.offer?.escrow) };
     }
 
     // 4. Новый оффер: не чаще интервала и только своим пирам.
@@ -447,14 +492,20 @@ export function createDealLane({
     const target = peerListNow[count % peerListNow.length];
     let offer;
     try {
+      // Выше потолка эскроу не включаем: посредник всё равно не возьмёт
+      // такую сделку на хранение. Тогда платёж идёт напрямую.
+      const useEscrow = Boolean(escrowAddress) && BigInt(priceAtomic) <= BigInt(escrowMaxAtomic);
       offer = createOffer({
         ...signer, to: target.address, task, priceAtomic, ttlSec, now: now(),
+        ...(useEscrow ? { escrow: escrowAddress } : {}),
       });
     } catch (e) {
       return { action: 'deal_offer_failed', reason: String(e?.message || 'offer_failed').slice(0, 120) };
     }
     try {
       await deliverTo(target.url, offer);
+      // Посреднику тот же оффер: без него он не знает, кому и за что платить.
+      if (escrowAddress) await postEscrow(offer, escrowAddress);
     } catch (e) {
       return { action: 'deal_offer_failed', to: target.address,
         reason: String(e?.message || 'post_failed').slice(0, 120) };

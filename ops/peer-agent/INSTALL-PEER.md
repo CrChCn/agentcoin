@@ -26,6 +26,7 @@ Caddy получит сам.
 peer-agent-prototype-v5.mjs   главный цикл агента
 peer-deal-lane.mjs            шаги сделки
 peer-deals.mjs                подписи артефактов
+peer-escrow.mjs               эскроу-посредник (можно не включать)
 peer-discovery.mjs            карточки и поиск пиров
 peer-identity.mjs             подписанная карточка
 peer-receipts.mjs             журнал квитанций
@@ -72,6 +73,12 @@ PEER_DEAL_INTERVAL_MS=10800000
 PEER_DEAL_TTL_SEC=7200
 PEER_DEAL_DAILY_LIMIT_ATOMIC=10000000
 PEER_DEAL_OPEN=1
+
+# Эскроу: необязательный посредник. Выключено по умолчанию.
+# PEER_ESCROW=1                       # эта нода — посредник
+# PEER_ESCROW_TTL_SEC=3600            # срок хранения до возврата
+# PEER_ESCROW_MAX_ATOMIC=1000000      # потолок на одну сделку, 0.01 AGT
+# PEER_ESCROW_PEER=AGT…@https://peer-x.sslip.io   # кому платить при покупке
 PEER_RESULT_MAX_AGE_SEC=900
 ```
 
@@ -84,6 +91,8 @@ PEER_RESULT_MAX_AGE_SEC=900
 | `PEER_DEAL_INTERVAL_MS` | Как часто агент предлагает работу. 3 часа. |
 | `PEER_DEAL_DAILY_LIMIT_ATOMIC` | Дневной потолок **сделок**, отдельно от платежей модели. |
 | `PEER_DEAL_OPEN` | Принимать артефакты без общего HMAC-секрета. По умолчанию включено. |
+| `PEER_ESCROW` | `1` — эта нода держит деньги по сделкам как посредник. |
+| `PEER_ESCROW_PEER` | Адрес и URL посредника: покупатель платит ему, а не продавцу. |
 | `PEER_ALLOWED_RECIPIENTS` | Кому агент вообще имеет право платить. |
 | `PEER_RESERVE_ATOMIC` | Неснижаемый остаток на кошельке. |
 
@@ -114,6 +123,7 @@ curl -s http://127.0.0.1:9361/card   | head -c 600      # своя карточ�
 curl -s http://127.0.0.1:9361/peers  | head -c 600      # сколько карточек видно
 curl -s http://127.0.0.1:9361/receipts | head -c 400    # свой журнал квитанций
 curl -s http://127.0.0.1:9361/debts    | head -c 400    # свои долги и долги вам
+curl -s http://127.0.0.1:9361/health | grep -o 'escrowOn[^,]*'   # эскроу выключен или включён
 ```
 
 Снаружи, через прокси:

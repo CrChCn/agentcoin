@@ -1331,6 +1331,17 @@ async function getDealLane() {
     now: () => Date.now(),
     getFacts: () => memory?.facts || {},
     post: postDeal,
+    // Высота блока своей оплаты берётся из пруфа ноды: txid уже есть,
+    // высота появляется после включения в блок.
+    txHeight: async (txid) => {
+      if (!/^[0-9a-f]{64}$/.test(String(txid || ''))) return null;
+      try {
+        const r = await fetch(`${NODE}/txproof/${txid}`, { signal: AbortSignal.timeout(10_000) });
+        if (!r.ok) return null;
+        const body = await r.json();
+        return Number.isSafeInteger(body?.height) ? body.height : null;
+      } catch { return null; }
+    },
     // Разрешение на платёж уходит посреднику, а не продавцу.
     postEscrow: async (artifact, address) => {
       if (!ESCROW_PEER || ESCROW_PEER.address !== address) throw new Error('escrow_peer_not_configured');

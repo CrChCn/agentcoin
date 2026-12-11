@@ -26,7 +26,7 @@ function tempFile(name) {
 }
 
 // Два агента, транспорт напрямую в файл собеседника, платёж — запись в массив.
-function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null } = {}) {
+function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null, txHeight = null } = {}) {
   const aKey = newKey();
   const bKey = newKey();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-pair-'));
@@ -56,6 +56,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
   laneA = createDealLane({
     file: path.join(dir, 'a.jsonl'), signer: aKey, peers: peersA, priceAtomic: PRICE, task: TASK,
     offerIntervalMs: 600_000, now, getFacts: () => facts, pay: payFor(aCalls),
+    ...(txHeight ? { txHeight } : {}),
     post: (url, artifact, payload) => route(laneB, { url: urlB })(url, artifact, payload),
   });
   laneB = createDealLane({
@@ -374,5 +375,32 @@ test('store не растёт от повторов одного артефак�
   const lines = fs.readFileSync(path.join(p.dir, 'a.jsonl'), 'utf8').trim().split('\n');
   assert.equal(lines.length, 1);
   assert.equal(first.action, 'deal_offered');
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('высота блока своей оплаты появляется после включения в цепь', async () => {
+  const asked = [];
+  const p = makePair({ txHeight: async (txid) => { asked.push(txid); return 99001; } });
+  await tick(p.laneA);
+  await tick(p.laneB);
+  await tick(p.laneA);
+  const paid = await tick(p.laneA);
+  assert.equal(paid.action, 'deal_paid');
+  const read = () => fs.readFileSync(path.join(p.dir, 'a.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(read().some((r) => r.kind === 'paid_height'), false, 'сразу после отправки высоты нет');
+  assert.equal(asked.length, 0, 'молодую оплату не спрашиваем');
+
+  p.clock.at = T0 + 5 * 60_000;
+  await tick(p.laneA);
+  const row = read().find((r) => r.kind === 'paid_height');
+  assert.ok(row, 'высота записана');
+  assert.equal(row.height, 99001);
+  assert.equal(row.txid, 'tx-1');
+  assert.equal(asked.at(-1), 'tx-1');
+
+  // Второй раз тот же txid не спрашиваем.
+  const before = asked.length;
+  await tick(p.laneA);
+  assert.equal(asked.length, before);
   fs.rmSync(p.dir, { recursive: true, force: true });
 });

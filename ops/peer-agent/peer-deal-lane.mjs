@@ -127,7 +127,7 @@ export function createDealLane({
   file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
   ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, maxResultAgeSec = MAX_RESULT_AGE_SEC,
   buy = true, escrowAddress = '', escrowMaxAtomic = '1000000',
-  post = async () => {}, postEscrow = async () => {}, getFacts = () => ({}),
+  post = async () => {}, postEscrow = async () => {}, getFacts = () => ({}), txHeight = null,
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
   journal = () => {}, now = Date.now,
@@ -242,7 +242,26 @@ export function createDealLane({
     return Math.max(...own.map((r) => Number(r.artifact.issuedAt) || 0)) * 1000;
   }
 
+  // Высота блока своей оплаты: сразу после отправки её ещё нет. Функция
+  // возвращает null, а строка paid_height появляется, когда перевод в цепи.
+  // Один запрос за шаг, только для строк старше двух минут.
+  async function fillPaidHeights() {
+    if (typeof txHeight !== 'function') return null;
+    const all = rows();
+    const known = new Set(all.filter((r) => r.kind === 'paid_height').map((r) => r.txid));
+    const age = (r) => now() - Number(r.at || 0);
+    const row = all.filter((r) => r.kind === 'paid' && typeof r.txid === 'string' && r.txid &&
+      !known.has(r.txid) && age(r) > 120_000 && age(r) < 86_400_000).at(-1);
+    if (!row) return null;
+    let height = null;
+    try { height = await txHeight(row.txid); } catch { height = null; }
+    if (!Number.isSafeInteger(height) || height <= 0) return null;
+    append({ kind: 'paid_height', at: now(), dealId: row.dealId, txid: row.txid, height });
+    return height;
+  }
+
   async function step() {
+    await fillPaidHeights();
     const list = rows();
     const byDeal = group(list);
     const entries = [...byDeal.entries()];
@@ -494,7 +513,8 @@ export function createDealLane({
     try {
       // Выше потолка эскроу не включаем: посредник всё равно не возьмёт
       // такую сделку на хранение. Тогда платёж идёт напрямую.
-      const useEscrow = Boolean(escrowAddress) && BigInt(priceAtomic) <= BigInt(escrowMaxAtomic);
+      const useEscrow = Boolean(escrowAddress) && target.address !== escrowAddress &&
+        BigInt(priceAtomic) <= BigInt(escrowMaxAtomic);
       offer = createOffer({
         ...signer, to: target.address, task, priceAtomic, ttlSec, now: now(),
         ...(useEscrow ? { escrow: escrowAddress } : {}),

@@ -33,8 +33,11 @@ import {
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { collectReceipts, signReceiptJournal } from './peer-receipts.mjs';
-import { createEscrowDesk, escrowMemoFor, ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC } from './peer-escrow.mjs';
-import { signerFromWallet, paymentMemoFor, paymentIntentKey } from './peer-deals.mjs';
+import {
+  createEscrowDesk, escrowState, escrowMemoFor, verifyHold, verifyRelease, verifySettle,
+  ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC, ESCROW_RESERVE_ATOMIC,
+} from './peer-escrow.mjs';
+import { signerFromWallet, paymentMemoFor, paymentIntentKey, dealStatus } from './peer-deals.mjs';
 import {
   makeCard, readCards, addCards, peersFrom, discover, createCardGate, hasLoopbackEndpoint,
   MAX_CARD_BODY_BYTES, DNS_NAME,
@@ -937,6 +940,8 @@ const ESCROW_AGENT = DEALS_ON && env.PEER_ESCROW === '1';
 const ESCROW_PEER = parseDealPeers(env.PEER_ESCROW_PEER || '')[0] || null;
 const ESCROW_TTL = boundedNumber(env.PEER_ESCROW_TTL_SEC, ESCROW_TTL_SEC, 300, 604_800);
 const ESCROW_MAX = env.PEER_ESCROW_MAX_ATOMIC || String(ESCROW_MAX_ATOMIC);
+// Неснижаемый остаток посредника: столько денег держим сверх обещанных.
+const ESCROW_RESERVE = env.PEER_ESCROW_RESERVE_ATOMIC || String(ESCROW_RESERVE_ATOMIC);
 
 // Пока сделки включены, пиру платит только лента сделок — по подписанной
 // квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
@@ -1385,6 +1390,12 @@ async function getEscrowDesk() {
     peers: () => dealPeerList(),
     ttlSec: ESCROW_TTL,
     maxAtomic: ESCROW_MAX,
+    reserveAtomic: ESCROW_RESERVE,
+    // Баланс нужен, чтобы не брать сделку без запаса на возврат.
+    getBalance: async () => {
+      const bal = await adapter.getBalance({ address: adapter.address });
+      return { amountAtomic: bal?.amountAtomic };
+    },
     now: () => Date.now(),
     post: postDeal,
     journal,
@@ -1414,7 +1425,8 @@ async function getEscrowDesk() {
       return null;
     },
   });
-  journal({ action: 'escrow_desk', ttlSec: ESCROW_TTL, maxAtomic: String(ESCROW_MAX) });
+  journal({ action: 'escrow_desk', ttlSec: ESCROW_TTL, maxAtomic: String(ESCROW_MAX),
+    reserveAtomic: String(ESCROW_RESERVE) });
   return escrowDesk;
 }
 
@@ -1983,7 +1995,8 @@ async function stepBody() {
         try {
           const desk = await getEscrowDesk();
           const out = await desk.step();
-          params.escrowCounts = desk.summary();
+          // Счётчики и запас — из файла сделок и баланса, а не из памяти.
+          params.escrowCounts = { ...desk.summary(), ...(await desk.funds()) };
           if (out.action !== 'idle') {
             journal({ action: out.action, dealId: out.dealId || null, short: out.short || null,
               to: out.to || null, txid: out.txid || null, reason: out.reason || null,
@@ -2123,6 +2136,70 @@ async function stepBody() {
 
 const params = {};
 
+/* Пакет доказательств сделки: одна ссылка для того, кто хочет проверить
+   сделку сам, не спрашивая нас. Подписи проверяются на момент подписания,
+   платежи названы txid, высотой и ссылкой на /txproof. Содержимое поставки
+   не отдаём — только её хеш и размер: квитанция связывает хеш, не данные. */
+export function buildDealProof({ dealId, rows = [], now = Date.now() } = {}) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === 'object') : [];
+  const artifacts = list.filter((r) => r.kind === 'artifact' && r.artifact).map((r) => r.artifact);
+  const ofType = (type) => artifacts.find((a) => a.type === type) || null;
+  const status = dealStatus(artifacts, { now });
+  const escrow = escrowState(artifacts);
+  const offer = status.ok ? status.offer : ofType('offer');
+
+  const escrowChecks = {};
+  if (offer) {
+    const checks = [['hold', escrow.hold, verifyHold], ['release', escrow.release, verifyRelease],
+      ['settle', escrow.settle, verifySettle]];
+    for (const [name, artifact, verify] of checks) {
+      if (!artifact) continue;
+      try { escrowChecks[name] = verify(artifact, { offer, now: Number(artifact.issuedAt) * 1000 }); }
+      catch { escrowChecks[name] = { ok: false, reason: 'escrow_check_failed' }; }
+    }
+  }
+
+  // Платежи: одна запись на txid. Короткий txid виден как неполный:
+  // /txproof принимает только все 64 hex-символа.
+  const payments = [];
+  const addTx = (txid, kind, height) => {
+    if (typeof txid !== 'string' || !txid) return;
+    let entry = payments.find((p) => p.txid === txid);
+    if (!entry) {
+      const complete = /^[0-9a-f]{64}$/.test(txid);
+      entry = { txid, complete, kinds: [],
+        ...(Number.isSafeInteger(height) ? { height } : {}),
+        ...(complete ? { proof: '/txproof/' + txid }
+          : { hint: 'txid_incomplete: нужны все 64 hex-символа' }) };
+      payments.push(entry);
+    }
+    if (kind && !entry.kinds.includes(kind)) entry.kinds.push(kind);
+    if (!Number.isSafeInteger(entry.height) && Number.isSafeInteger(height)) entry.height = height;
+  };
+  for (const row of list) {
+    if (!['paid', 'seller_paid', 'escrow_paid', 'escrow_blocked', 'payment_blocked', 'paid_height'].includes(row.kind)) continue;
+    // paid_height повторяет txid оплаты: у неё есть высота, но нет вида.
+    addTx(row.txid, row.kind === 'paid_height' ? null : row.kind, row.height);
+  }
+  if (escrow.settle?.txid) addTx(escrow.settle.txid, 'escrow_' + escrow.settle.kind, null);
+
+  const delivery = status.ok && status.delivery ? status.delivery : ofType('delivery');
+  const deliveryRow = list.find((r) => r.kind === 'artifact' && r.type === 'delivery');
+  return {
+    ok: true, proofVersion: 1, dealId, at: new Date(now).toISOString(),
+    verified: status.ok, status: status.ok ? status.status : null,
+    ...(status.ok ? {} : { reason: status.reason }),
+    parties: { payer: offer?.from || null, seller: offer?.to || null },
+    priceAtomic: offer?.priceAtomic || null, task: offer?.task || null,
+    escrow: { address: offer?.escrow || null, ...escrow },
+    delivery: delivery ? { resultHash: delivery.resultHash, resultSize: delivery.resultSize,
+      payloadSeen: Boolean(deliveryRow?.payload) } : null,
+    chain: { offer, accept: ofType('accept'), delivery: ofType('delivery'), receipt: ofType('receipt') },
+    escrowChecks, payments, debt: ofType('iou'),
+    howToVerify: 'Подписи проверены на момент подписания. Каждый платёж проверяется в цепи по /txproof/<txid>.',
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* HTTP: /health, /metrics, /msg                                      */
 /* ------------------------------------------------------------------ */
@@ -2143,7 +2220,7 @@ export function createServer({
   name = NAME, secret = MSG_SECRET, allowUnsigned = ALLOW_UNSIGNED_MSG,
   adminToken = ADMIN_TOKEN, listenHost = LISTEN, tlsCertFile = TLS_CERT_FILE, tlsKeyFile = TLS_KEY_FILE,
   inbox = INBOX, receivedIdsFile = RECEIVED_IDS,
-  jobsFile = JOBS, priceAtomic = JOB_PRICE_ATOMIC, nodeUrl = NODE, fetchImpl = globalThis.fetch,
+  jobsFile = JOBS, dealsFile = DEALS, priceAtomic = JOB_PRICE_ATOMIC, nodeUrl = NODE, fetchImpl = globalThis.fetch,
   getMemory = () => memory, getFacts = () => memory?.facts || {},
   now = Date.now, dealsOn = DEALS_ON, getLane = getDealLane,
 } = {}) {
@@ -2269,6 +2346,27 @@ export function createServer({
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         return res.end(JSON.stringify({ ok: true, address, count: debts.length,
           debtAtomic: debtAtomic.toString(), owedAtomic: owedAtomic.toString(), debts }));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+      }
+    }
+    if (req.method === 'GET' && /^\/deal\/[0-9a-f]{32}\/proof$/.test(url.pathname)) {
+      if (!dealsOn) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"deals_disabled"}');
+      }
+      // Пакет собран из подписанных артефактов и txid, поэтому открыт без
+      // пароля: проверить его может любой, а подделать — никто.
+      const dealId = url.pathname.split('/')[2];
+      try {
+        const rows = readJsonl(dealsFile).filter((row) => row.dealId === dealId);
+        if (!rows.length) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'deal_not_found', dealId }));
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify(buildDealProof({ dealId, rows, now: now() })));
       } catch (e) {
         res.writeHead(500, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));

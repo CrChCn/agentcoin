@@ -47,6 +47,7 @@ async function startDealServer() {
     inbox: path.join(dir, 'inbox.jsonl'),
     receivedIdsFile: path.join(dir, 'ids.jsonl'),
     jobsFile: path.join(dir, 'jobs.jsonl'),
+    dealsFile: file,
     getMemory: () => ({ ticks: 1, address: buyer.address, facts: {} }),
     getFacts: () => ({ blocks: 98253, chainValid: true, tipAgeSec: 5 }),
     now: () => T0,
@@ -70,7 +71,7 @@ async function startDealServer() {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { lane, buyer, seller, post, rows, stop };
+  return { lane, buyer, seller, post, rows, stop, base, file };
 }
 
 test('все четыре артефакта проходят POST /deal без HMAC и дают квитанцию', async () => {
@@ -156,6 +157,56 @@ test('POST /deal без HMAC: подмена подписи и разрыв це
     const wrongKey = await s.post({ ...impostor, from: s.buyer.address });
     assert.equal(wrongKey.status, 400);
     assert.equal(wrongKey.body.reason, 'artifact_address_key_mismatch');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('GET /deal/<id>/proof: пакет проверяется без пароля, короткий txid виден', async () => {
+  const s = await startDealServer();
+  try {
+    const offer = createOffer({ ...s.buyer, to: s.seller.address, task: TASK, priceAtomic: PRICE, ttlSec: 3600, now: T0 });
+    assert.equal((await s.post(offer)).status, 200);
+    const accept = createAccept(offer, { ...s.seller, now: T0 + 60_000 });
+    assert.equal((await s.post(accept)).status, 200);
+    const payload = factsPayload(T0 + 120_000);
+    const delivery = createDelivery(accept, { payload, ...s.seller, now: T0 + 120_000 });
+    assert.equal((await s.post(delivery, payload)).status, 200);
+    const receipt = createReceiptFor(offer, accept, delivery, s.buyer, { payload, now: T0 + 180_000 });
+    assert.equal((await s.post(receipt)).status, 200);
+
+    const res = await fetch(s.base + '/deal/' + offer.dealId + '/proof');
+    assert.equal(res.status, 200);
+    const proof = await res.json();
+    assert.equal(proof.ok, true);
+    assert.equal(proof.verified, true);
+    assert.equal(proof.status, 'receipted');
+    assert.equal(proof.dealId, offer.dealId);
+    assert.equal(proof.parties.payer, s.buyer.address);
+    assert.equal(proof.parties.seller, s.seller.address);
+    assert.equal(proof.priceAtomic, PRICE);
+    assert.equal(proof.chain.offer.dealId, offer.dealId);
+    assert.equal(proof.chain.receipt.amountAtomic, PRICE);
+    assert.equal(proof.delivery.resultHash, delivery.resultHash);
+    assert.equal(proof.delivery.resultSize, Buffer.byteLength(payload));
+    // Содержимое поставки наружу не уходит: только хеш и размер.
+    assert.equal(JSON.stringify(proof).includes('98253'), false);
+    assert.equal(proof.escrow.hold, null);
+    assert.equal(proof.payments.length, 0);
+
+    // Нет сделки — 404, а не пустой пакет.
+    const missing = await fetch(s.base + '/deal/' + 'a'.repeat(32) + '/proof');
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).error, 'deal_not_found');
+
+    // Короткий txid в журнале виден как неполный: /txproof ждёт 64 hex.
+    fs.appendFileSync(s.file, JSON.stringify({ kind: 'paid', at: T0, dealId: offer.dealId,
+      txid: 'abc123', payee: s.seller.address, amountAtomic: PRICE }) + '\n');
+    const short = await (await fetch(s.base + '/deal/' + offer.dealId + '/proof')).json();
+    assert.equal(short.payments.length, 1);
+    assert.equal(short.payments[0].complete, false);
+    assert.equal(short.payments[0].proof, undefined);
+    assert.match(String(short.payments[0].hint), /txid_incomplete/);
   } finally {
     await s.stop();
   }

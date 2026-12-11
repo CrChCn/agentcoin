@@ -78,6 +78,7 @@ PEER_DEAL_OPEN=1
 # PEER_ESCROW=1                       # эта нода — посредник
 # PEER_ESCROW_TTL_SEC=3600            # срок хранения до возврата
 # PEER_ESCROW_MAX_ATOMIC=1000000      # потолок на одну сделку, 0.01 AGT
+# PEER_ESCROW_RESERVE_ATOMIC=1000000   # неснижаемый остаток: без него новые сделки не берём
 # PEER_ESCROW_PEER=AGT…@https://peer-x.sslip.io   # кому платить при покупке
 PEER_RESULT_MAX_AGE_SEC=900
 ```
@@ -93,6 +94,7 @@ PEER_RESULT_MAX_AGE_SEC=900
 | `PEER_DEAL_OPEN` | Принимать артефакты без общего HMAC-секрета. По умолчанию включено. |
 | `PEER_ESCROW` | `1` — эта нода держит деньги по сделкам как посредник. |
 | `PEER_ESCROW_PEER` | Адрес и URL посредника: покупатель платит ему, а не продавцу. |
+| `PEER_ESCROW_RESERVE_ATOMIC` | Неснижаемый остаток посредника. Если свободных денег нет, новые офферы на хранение не берутся, а выпуск и возврат по уже взятым сделкам идут. |
 | `PEER_ALLOWED_RECIPIENTS` | Кому агент вообще имеет право платить. |
 | `PEER_RESERVE_ATOMIC` | Неснижаемый остаток на кошельке. |
 
@@ -124,6 +126,8 @@ curl -s http://127.0.0.1:9361/peers  | head -c 600      # сколько кар�
 curl -s http://127.0.0.1:9361/receipts | head -c 400    # свой журнал квитанций
 curl -s http://127.0.0.1:9361/debts    | head -c 400    # свои долги и долги вам
 curl -s http://127.0.0.1:9361/health | grep -o 'escrowOn[^,]*'   # эскроу выключен или включён
+curl -s http://127.0.0.1:9361/health | grep -o '"escrow":{[^}]*}'  # запас: freeAtomic, runwayDeals
+curl -s http://127.0.0.1:9361/deal/<32 hex>/proof | head -c 800     # пакет доказательств сделки
 ```
 
 Снаружи, через прокси:
@@ -138,8 +142,9 @@ node /opt/agentcoin-peer/verify-receipts.mjs https://peer-a.91-99-191-236.sslip.
 
 ## 6. Caddy
 
-Только три пути открыты наружу: `/card`, `/peers`, `/receipts` (чтение) и
-`/cards`, `/deal` (запись с лимитом по IP).
+Наружу открыты чтение `/card`, `/peers`, `/receipts`, `/debts`,
+`/deal/<id>/proof` (пакет доказательств сделки) и запись `/cards`, `/deal`
+(с лимитом по IP).
 
 ```
 203.0.113.10.sslip.io {

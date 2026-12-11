@@ -31,7 +31,8 @@ function newKey() {
 }
 
 // Три роли на одном столе: три файла, обмен через вызовы функций.
-function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomic = PRICE } = {}) {
+function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomic = PRICE,
+  getBalance = null, reserveAtomic = undefined } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-escrow-'));
   const buyer = newKey();
   const seller = newKey();
@@ -57,7 +58,7 @@ function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomi
   desk = createEscrowDesk({
     file: escrowFile, signer: escrow, peers: [{ address: buyer.address, url: 'https://buyer.example' },
       { address: seller.address, url: 'https://seller.example' }],
-    ttlSec: 3600, maxAtomic: deskMaxAtomic, now,
+    ttlSec: 3600, maxAtomic: deskMaxAtomic, reserveAtomic, getBalance, now,
     post: async (url, artifact) => {
       if (url === 'https://buyer.example') await toBuyer(url, artifact);
       else await toSeller(url, artifact);
@@ -375,6 +376,48 @@ test('страховка: платёж есть, хранения нет сут�
     assert.equal((await s.desk.step()).action, 'idle');
     assert.equal(s.escrowPays.length, 1);
     assert.equal(s.desk.summary().refunded, 1);
+  } finally {
+    s.stop();
+  }
+});
+
+test('запас: без свободных денег посредник новые сделки не берёт', async () => {
+  // Баланс равен неснижаемому остатку: свободных денег нет.
+  const s = makEset({ getBalance: async () => ({ amountAtomic: '1000000' }), reserveAtomic: '1000000' });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    const out = await s.desk.step();
+    assert.equal(out.action, 'escrow_hold_blocked', JSON.stringify(out));
+    assert.equal(out.reason, 'escrow_reserve_low');
+    const funds = await s.desk.funds();
+    assert.equal(funds.balanceAtomic, '1000000');
+    assert.equal(funds.freeAtomic, '0');
+    assert.equal(funds.accepting, false);
+    assert.equal(funds.runwayDeals, 0);
+    assert.equal(s.deskRows().some((r) => r.type === 'escrow_hold'), false, 'без запаса хранения нет');
+  } finally {
+    s.stop();
+  }
+});
+
+test('запас: с деньгами хранение берётся, funds показывает остаток', async () => {
+  const s = makEset({ getBalance: async () => ({ amountAtomic: '3000000' }), reserveAtomic: '1000000' });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    const before = await s.desk.funds();
+    assert.equal(before.freeAtomic, '2000000');
+    assert.equal(before.runwayDeals, 2);
+    assert.equal(before.accepting, true);
+    assert.equal((await s.desk.step()).action, 'escrow_held');
+    // Взятое на хранение не считается свободным.
+    const after = await s.desk.funds();
+    assert.equal(after.heldAtomic, PRICE);
+    assert.equal(after.freeAtomic, '1000000');
+    assert.equal(after.runwayDeals, 1);
   } finally {
     s.stop();
   }

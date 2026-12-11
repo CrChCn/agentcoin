@@ -32,6 +32,9 @@ export const ESCROW_TTL_SEC = 3600;
 // нет — возврат покупателю без всякой подписи.
 export const ESCROW_INSURANCE_SEC = 86_400;
 export const ESCROW_MAX_ATOMIC = 1_000_000n; // 0.01 AGT на сделку
+// Неснижаемый остаток: столько денег держим сверх уже обещанных. Без него
+// возврат по страховке будет нечем платить.
+export const ESCROW_RESERVE_ATOMIC = 1_000_000n;
 
 
 // Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON.
@@ -252,7 +255,8 @@ export function createEscrowDesk({
   file, signer, peers = [], post = async () => {},
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
-  ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, insuranceSec = ESCROW_INSURANCE_SEC, buy = false,
+  ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, insuranceSec = ESCROW_INSURANCE_SEC,
+  reserveAtomic = ESCROW_RESERVE_ATOMIC, getBalance = null, buy = false,
   now = Date.now, journal = () => {},
 } = {}) {
   if (!file || typeof file !== 'string') throw new Error('escrow_file_required');
@@ -327,6 +331,44 @@ export function createEscrowDesk({
     return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid, to: offer.from, reason };
   }
 
+  // Свободные деньги посредника: баланс минус уже взятые обязательства минус
+  // неснижаемый остаток. Меньше нуля — новые сделки не берём: иначе возврат
+  // по страховке будет нечем платить.
+  async function funds() {
+    let balanceAtomic = null;
+    if (typeof getBalance === 'function') {
+      try {
+        const b = await getBalance();
+        const raw = b && b.amountAtomic !== undefined && b.amountAtomic !== null ? String(b.amountAtomic) : '';
+        if (/^[0-9]+$/.test(raw)) balanceAtomic = raw;
+      } catch { balanceAtomic = null; }
+    }
+    const all = rows();
+    let openAtomic = 0n;
+    for (const [dealId] of offersMine()) {
+      const { hold, settle } = escrowState(all.filter((r) => r.dealId === dealId).map((r) => r.artifact));
+      if (hold && !settle) { try { openAtomic += BigInt(hold.amountAtomic); } catch { /* кривая сумма */ } }
+    }
+    let reserve = 0n;
+    try { const v = BigInt(String(reserveAtomic)); reserve = v > 0n ? v : 0n; } catch { reserve = 0n; }
+    let step = 1n;
+    try { const v = BigInt(String(maxAtomic)); step = v > 0n ? v : 1n; } catch { step = 1n; }
+    let freeAtomic = null;
+    let runwayDeals = null;
+    let accepting = null;
+    if (balanceAtomic !== null) {
+      const free = BigInt(balanceAtomic) - openAtomic - reserve;
+      const freeSafe = free > 0n ? free : 0n;
+      freeAtomic = freeSafe.toString();
+      accepting = free > 0n;
+      // Пока запас положительный, одну сделку берём всегда: её оплата
+      // приходит раньше хранения. Ноль — только когда запас исчерпан.
+      runwayDeals = accepting ? Math.max(1, Number(freeSafe / step)) : 0;
+    }
+    return { balanceAtomic, heldAtomic: openAtomic.toString(), reserveAtomic: reserve.toString(),
+      freeAtomic, runwayDeals, accepting, maxAtomic: step.toString() };
+  }
+
   async function step() {
     const holdLimit = BigInt(String(maxAtomic));
     const nowSec = Math.floor(now() / 1000);
@@ -353,6 +395,15 @@ export function createEscrowDesk({
         }
         // Выше потолка на хранение не берём: ждём страховку.
         if (BigInt(offer.priceAtomic) > holdLimit) continue;
+        // Нет свободного запаса — новые сделки не берём. Выпуск и возврат
+        // по уже взятым сделкам идут всегда: они про уже обещанные деньги.
+        const cash = await funds();
+        if (cash.freeAtomic !== null && BigInt(cash.freeAtomic) <= 0n) {
+          journal({ action: 'escrow_reserve_low', dealId, short: shortDeal(dealId),
+            balanceAtomic: cash.balanceAtomic, heldAtomic: cash.heldAtomic, reserveAtomic: cash.reserveAtomic });
+          return { action: 'escrow_hold_blocked', dealId, short: shortDeal(dealId),
+            reason: 'escrow_reserve_low', amountAtomic: offer.priceAtomic };
+        }
         // Ждём деньги от покупателя и только потом берём на хранение.
         const found = await findEscrowPayment(offer);
         if (!found?.txid) continue;
@@ -426,6 +477,6 @@ export function createEscrowDesk({
     return { held, released, refunded, heldAtomic: heldAtomic.toString(), deals: offers.size };
   }
 
-  return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic), insuranceSec },
-    step, summary, append };
+  return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic), insuranceSec,
+    reserveAtomic: String(reserveAtomic) }, step, summary, funds, append };
 }

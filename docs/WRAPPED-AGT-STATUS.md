@@ -18,6 +18,30 @@
 - Сжигание `twAGT` ничего не освобождает. У `WAGT.sol` сжигание пишет
   `agtRecipient`, по нему релейер отпускает нативный AGT.
 
+## Тестовый ETH: где он есть на 2026-12-11
+
+| Адрес | Ethereum Sepolia (11155111) | Base Sepolia (84532) |
+| --- | --- | --- |
+| `0x1711cc61dc1f9d545c0a82f3c920738f16f645e1` | 2.8848 ETH (кран дал 2.5, tx `0xb08845…e647f`) | 0 |
+| `0xfac3b53E3529F0269D8fE6f820035C68Ce896333` | 0.6959 ETH | 0 |
+
+Сети не взаимозаменяемы: ETH из Sepolia не платит газ в Base Sepolia.
+
+Оценка газа деплоя `twAGT` (измерена на Sepolia 2026-12-11): ~1.5e14 wei,
+то есть ≈0.00015 ETH. 2.88 ETH хватает на тысячи деплоев.
+
+Ключей в репозитории нет и быть не должно. Деплой делает владелец:
+
+```sh
+cd tools/wagt-cycle && npx hardhat compile
+BASE_SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com \
+DEPLOYER_KEY=0x... TWAGT_CHAIN_ID=11155111 \
+TWAGT_MAX_SUPPLY=1000 TWAGT_MAX_MINT=100 npm run deploy:twagt
+```
+
+Для Base Sepolia — сначала мост `https://bridge.base.org` (Sepolia → Base
+Sepolia), потом та же команда без `TWAGT_CHAIN_ID`.
+
 ## Чего ещё нет
 
 - Ни один из токенов не развёрнут на Sepolia или Base. Есть только

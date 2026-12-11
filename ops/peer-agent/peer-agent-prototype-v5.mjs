@@ -34,7 +34,7 @@ import {
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { collectReceipts, signReceiptJournal } from './peer-receipts.mjs';
 import { createEscrowDesk, escrowMemoFor, ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC } from './peer-escrow.mjs';
-import { signerFromWallet, paymentMemoFor } from './peer-deals.mjs';
+import { signerFromWallet, paymentMemoFor, paymentIntentKey } from './peer-deals.mjs';
 import {
   makeCard, readCards, addCards, peersFrom, discover, createCardGate, hasLoopbackEndpoint,
   MAX_CARD_BODY_BYTES, DNS_NAME,
@@ -274,9 +274,7 @@ export function utcDay(ts) {
 }
 
 export function idempotencyKey(intent, day) {
-  const raw = String(intent?.id || '');
-  if (!raw || raw.length > 200) throw new Error('payment_intent_id_required');
-  return createHash('sha256').update(day + ':' + raw).digest('hex');
+  return paymentIntentKey(intent?.id, day);
 }
 
 /* Один писатель на лиджер. Живая блокировка не снимается, старая — снимается. */
@@ -1397,18 +1395,23 @@ async function getEscrowDesk() {
       policy: { ...DEAL_PAYMENT_POLICY,
         allowedRecipients: [...new Set([...DEAL_PAYMENT_POLICY.allowedRecipients, intent.recipient])] },
     }),
-    findPayment: async ({ dealId, sinceMs }) => {
-      const memo = escrowMemoFor(dealId);
+    // Memo содержит день, поэтому проверяем каждый день от оффера до сегодня.
+    findPayment: async ({ dealId, days, sinceMs }) => {
+      const list = Array.isArray(days) && days.length ? days : [utcDay(Date.now())];
       const sinceSec = Number.isFinite(sinceMs) ? Math.floor(sinceMs / 1000) - 900 : null;
-      let found = null;
-      try {
-        found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo,
-          ...(sinceSec === null ? {} : { sinceSec }) });
-      } catch { found = null; }
-      if (!found) return null;
-      const units = Math.round(Number(found.amountAgt) * 100_000_000);
-      return { txid: found.txid, height: found.height,
-        amountAtomic: Number.isFinite(units) ? String(units) : null };
+      for (const day of list) {
+        const memo = escrowMemoFor(dealId, day);
+        let found = null;
+        try {
+          found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo,
+            ...(sinceSec === null ? {} : { sinceSec }) });
+        } catch { found = null; }
+        if (!found) continue;
+        const units = Math.round(Number(found.amountAgt) * 100_000_000);
+        return { txid: found.txid, height: found.height,
+          amountAtomic: Number.isFinite(units) ? String(units) : null };
+      }
+      return null;
     },
   });
   journal({ action: 'escrow_desk', ttlSec: ESCROW_TTL, maxAtomic: String(ESCROW_MAX) });

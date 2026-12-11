@@ -79,6 +79,16 @@ export function addressFromPubPem(pubPem) {
 }
 
 // Тот же memo, что ставит payment-adapter-node: peerpay:<16 hex от ключа>.
+// Один ключ намерения на всех: адаптер ставит memo из этого ключа, а лента
+// ищет перевод по тому же ключу. Расхождение здесь = потерянные деньги.
+export function paymentIntentKey(intentId, day) {
+  const raw = String(intentId || '');
+  if (!raw || raw.length > 200) throw new Error('payment_intent_id_required');
+  const d = String(day || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error('day_invalid');
+  return sha256Hex(Buffer.from(d + ':' + raw, 'utf8'));
+}
+
 // Ключ = sha256("<UTC-день>:deal:<id>"), как idempotencyKey в v5. Продавец по
 // нему сам находит перевод в цепи и не ждёт сообщения от покупателя.
 export function paymentMemoFor(dealId, day) {

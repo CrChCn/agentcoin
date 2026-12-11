@@ -10,11 +10,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
 import { createDealLane } from '../ops/peer-agent/peer-deal-lane.mjs';
 import {
-  createEscrowDesk, escrowState, escrowMemoFor, createRelease, verifyRelease, verifyHold,
+  createEscrowDesk, escrowState, escrowMemoFor, escrowMemoDays, createRelease, verifyRelease, verifyHold,
 } from '../ops/peer-agent/peer-escrow.mjs';
-import { addressFromPubPem, createOffer } from '../ops/peer-agent/peer-deals.mjs';
+import { addressFromPubPem, createOffer, paymentIntentKey } from '../ops/peer-agent/peer-deals.mjs';
+import { createPaymentAdapter } from '../ops/peer-agent/payment-adapter-node.mjs';
 
 const T0 = Date.UTC(2026, 11, 11, 1, 0, 0);
 const PRICE = '1000000';
@@ -42,6 +44,8 @@ function makEset({ credit = true } = {}) {
     ? fs.readFileSync(escrowFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
     : []);
   const funded = new Map();
+  const dayOf = (ts) => new Date(ts).toISOString().slice(0, 10);
+  const fund = (dealId, day) => funded.set(dealId, { memo: escrowMemoFor(dealId, day), txid: TX_PAY });
   const escrowPays = [];
   let laneA;
   let laneB;
@@ -58,8 +62,14 @@ function makEset({ credit = true } = {}) {
       else await toSeller(url, artifact);
     },
     pay: async (intent, meta) => { escrowPays.push({ intent, meta }); return { submitted: true, txid: TX_OUT }; },
-    findPayment: async ({ dealId }) => (funded.has(dealId)
-      ? { txid: TX_PAY, amountAtomic: PRICE, height: 98254 } : null),
+    // Находим только тот перевод, чей memo совпадает с одним из запрошенных
+    // дней: так тест ловит расхождение правила memo.
+    findPayment: async ({ dealId, days }) => {
+      const rec = funded.get(dealId);
+      if (!rec) return null;
+      const hit = (days || []).some((d) => escrowMemoFor(dealId, d) === rec.memo);
+      return hit ? { txid: rec.txid, amountAtomic: PRICE, height: 98254 } : null;
+    },
   });
   laneA = createDealLane({
     file: path.join(dir, 'buyer.jsonl'), signer: buyer, peers: [{ address: seller.address, url: 'https://seller.example' }],
@@ -75,7 +85,8 @@ function makEset({ credit = true } = {}) {
     post: toBuyer,
   });
   const stop = () => fs.rmSync(dir, { recursive: true, force: true });
-  return { dir, buyer, seller, escrow, clock, laneA, laneB, desk, deskRows, escrowPays, funded, stop, credit };
+  return { dir, buyer, seller, escrow, clock, laneA, laneB, desk, deskRows, escrowPays, funded, fund,
+    dayOf, stop, credit };
 }
 
 // Полный путь до выпуска продавцу.
@@ -96,7 +107,7 @@ test('эскроу: оффер → хранение → поставка → к�
     assert.equal(paidIn.amountAtomic, PRICE);
 
     // Деньги пришли — сделку берём на хранение.
-    s.funded.set(offered.dealId, true);
+    s.fund(offered.dealId, s.dayOf(T0));
     const held = await s.desk.step();
     assert.equal(held.action, 'escrow_held', JSON.stringify(held));
     assert.equal(held.amountAtomic, PRICE);
@@ -144,7 +155,7 @@ test('эскроу: без подписи покупателя деньги во
   try {
     const offered = await s.laneA.step();
     assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
-    s.funded.set(offered.dealId, true);
+    s.fund(offered.dealId, s.dayOf(T0));
     assert.equal((await s.desk.step()).action, 'escrow_held');
     assert.equal((await s.laneB.step()).action, 'deal_delivered');
 
@@ -168,7 +179,7 @@ test('эскроу: чужое разрешение не проходит, ли�
   try {
     const offered = await s.laneA.step();
     await s.laneA.step();
-    s.funded.set(offered.dealId, true);
+    s.fund(offered.dealId, s.dayOf(T0));
     assert.equal((await s.desk.step()).action, 'escrow_held');
     const offer = s.deskRows().find((r) => r.type === 'offer').artifact;
     const { escrowState: state } = await import('../ops/peer-agent/peer-escrow.mjs');
@@ -186,7 +197,7 @@ test('эскроу: чужое разрешение не проходит, ли�
     const big = createOffer({ ...s.buyer, to: s.seller.address, task: TASK,
       priceAtomic: '2000000', ttlSec: 3600, now: T0, escrow: s.escrow.address });
     s.desk.append(big);
-    s.funded.set(big.dealId, true);
+    s.fund(big.dealId, s.dayOf(T0));
     const bigOut = await s.desk.step();
     assert.notEqual(bigOut.action, 'escrow_held');
     assert.equal(s.escrowPays.length, 0);
@@ -195,7 +206,72 @@ test('эскроу: чужое разрешение не проходит, ли�
       priceAtomic: PRICE, ttlSec: 3600, now: T0, escrow: s.seller.address }), /offer_escrow/);
     assert.throws(() => createOffer({ ...s.buyer, to: s.seller.address, task: TASK,
       priceAtomic: PRICE, ttlSec: 3600, now: T0, escrow: 'AGT' + 'z'.repeat(40) }), /offer_escrow/);
-    assert.equal(escrowMemoFor(offer.dealId).startsWith('escrowpay:'), true);
+    assert.equal(escrowMemoFor(offer.dealId, s.dayOf(T0)).startsWith('peerpay:'), true);
+  } finally {
+    s.stop();
+  }
+});
+
+// Сверка с настоящим адаптером: посредник ищет ровно тот memo, который
+// адаптер пишет в транзакцию. Раньше здесь было escrowpay: без дня,
+// и перевод не находился никогда.
+test('memo эскроу совпадает с memo настоящего адаптера платежа', async () => {
+  const memos = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const route = String(req.url || '').split('?')[0];
+      const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+      if (route === '/balance') return send(200, { balance: 1 });
+      if (route === '/blocks') return send(200, { blocks: [] });
+      if (route === '/mempool') return send(200, { txs: [] });
+      if (route === '/tx/sign') { memos.push(body.memo); return send(200, { signed: body }); }
+      if (route === '/tx') return send(201, { ok: true });
+      return send(404, { error: 'not_found' });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const seller = newKey();
+    const buyer = newKey();
+    const dealId = 'a'.repeat(32);
+    const day = '2026-12-11';
+    const adapter = createPaymentAdapter({
+      wallet: { address: buyer.address }, nodeUrl: `http://127.0.0.1:${server.address().port}`,
+    });
+    await adapter.transfer({ recipient: seller.address, amountAtomic: PRICE,
+      idempotencyKey: paymentIntentKey('escrow:' + dealId, day) });
+    assert.equal(memos.length, 1, 'адаптер один раз подписал перевод');
+    assert.equal(memos[0], escrowMemoFor(dealId, day), 'посредник ищет этот memo');
+    assert.equal(memos[0].startsWith('peerpay:'), true);
+    // Другой день — другой memo: поиск обязан перебрать дни.
+    assert.notEqual(escrowMemoFor(dealId, '2026-12-12'), memos[0]);
+    assert.deepEqual(escrowMemoDays({ issuedAt: T0 / 1000 }, T0 / 1000 + 3 * 86_400),
+      ['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14']);
+  } finally {
+    server.close();
+  }
+});
+
+test('эскроу находит оплату, пришедшую после полуночи', async () => {
+  const s = makEset();
+  try {
+    // Оффер в 23:54, деньги уходят в 00:05 следующего дня: memo другого дня.
+    s.clock.at = Date.UTC(2026, 11, 10, 23, 54, 0);
+    const offered = await s.laneA.step();
+    assert.equal(offered.action, 'deal_offered');
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+
+    s.clock.at = Date.UTC(2026, 11, 11, 0, 5, 0);
+    s.fund(offered.dealId, s.dayOf(s.clock.at));
+    s.clock.at = Date.UTC(2026, 11, 11, 0, 15, 0);
+    const held = await s.desk.step();
+    assert.equal(held.action, 'escrow_held', JSON.stringify(held));
+    const hold = s.deskRows().find((r) => r.type === 'escrow_hold').artifact;
+    // Срок возврата считает от момента, когда взял на хранение.
+    assert.equal(hold.refundAt, Math.floor(s.clock.at / 1000) + 3600);
   } finally {
     s.stop();
   }

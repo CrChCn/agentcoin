@@ -24,12 +24,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { addressFromPubPem, artifactHash, shortDeal } from './peer-deals.mjs';
+import { addressFromPubPem, artifactHash, shortDeal, paymentIntentKey } from './peer-deals.mjs';
 
 export const ESCROW_VERSION = 1;
 export const ESCROW_TTL_SEC = 3600;
 export const ESCROW_MAX_ATOMIC = 1_000_000n; // 0.01 AGT на сделку
-export const ESCROW_MEMO_PREFIX = 'escrowpay:';
+
 
 // Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON.
 const SIGNED = {
@@ -49,12 +49,29 @@ function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-// Memo платежа покупателя в адрес посредника. День не входит: оплата может
-// прийти после полуночи, а сделка та же.
-export function escrowMemoFor(dealId) {
+// Memo платежа покупателя в адрес посредника. Адаптер ставит
+// peerpay:<16 hex от ключа sha256("<UTC-день>:escrow:<id>")> — день входит,
+// поэтому платёж после полуночи имеет другой memo. Ищем по всем дням от
+// оффера до сегодня, иначе перевод не находится и деньги висят.
+export function escrowMemoFor(dealId, day) {
   const id = String(dealId || '');
   if (!DEAL_ID_RE.test(id)) throw new Error('escrow_deal_id_invalid');
-  return ESCROW_MEMO_PREFIX + sha256Hex(Buffer.from('escrow:' + id, 'utf8')).slice(0, 16);
+  return 'peerpay:' + paymentIntentKey('escrow:' + id, day).slice(0, 16);
+}
+
+// Дни от оффера до сегодня включительно: старые дни тоже нужны, если оплата
+// была до полуночи. Потолок дней — чтобы не листать цепь бесконечно.
+export function escrowMemoDays(offer, nowSec, maxDays = 8) {
+  const startSec = Math.floor(Number(offer?.issuedAt));
+  if (!Number.isSafeInteger(startSec)) throw new Error('escrow_issued_at_invalid');
+  const endSec = Math.floor(Number(nowSec));
+  const days = [];
+  for (let t = startSec; days.length < maxDays; t += 86_400) {
+    const day = new Date(t * 1000).toISOString().slice(0, 10);
+    if (!days.includes(day)) days.push(day);
+    if (t >= endSec) break;
+  }
+  return days;
 }
 
 // Хеш содержания артефакта без подписи: им лента ловит повторы.
@@ -277,7 +294,8 @@ export function createEscrowDesk({
         // Ждём деньги от покупателя и только потом берём на хранение.
         let found = null;
         try {
-          found = await findPayment({ dealId, sinceMs: Number(offer.issuedAt) * 1000 - 900_000 });
+          const days = escrowMemoDays(offer, Math.floor(now() / 1000));
+          found = await findPayment({ dealId, days, sinceMs: Number(offer.issuedAt) * 1000 - 900_000 });
         } catch { found = null; }
         if (!found?.txid) continue;
         if (found.amountAtomic != null) {

@@ -5,7 +5,8 @@
   "description": "Test AGT <-> wAGT cycle: isolated Agentcoin node + local EVM pool (Hardhat). Test funds only.",
   "type": "module",
   "scripts": {
-    "cycle": "hardhat run scripts/cycle.mjs"
+    "cycle": "hardhat run scripts/cycle.mjs",
+    "deploy:twagt": "node scripts/deploy-twagt.mjs"
   },
   "devDependencies": {
     "hardhat": "^2.22.0",

@@ -58,6 +58,24 @@ Remix: `WrappedAgentCoinTest`, символ `twAGT`. От исходной ве�
 cd tools/wagt-cycle && npx hardhat compile
 ```
 
+## Деплой twAGT на Base Sepolia скриптом
+
+Если не хочется делать это руками в Remix:
+
+```sh
+cd tools/wagt-cycle
+npx hardhat compile
+BASE_SEPOLIA_RPC_URL=https://sepolia.base.org \
+DEPLOYER_KEY=0x... TWAGT_MAX_SUPPLY=1000 TWAGT_MAX_MINT=100 \
+  npm run deploy:twagt
+```
+
+Скрипт проверяет chainId (по умолчанию 84532), баланс и аргументы,
+печатает смету газа, деплоит и перечитывает состояние из контракта.
+`DRY_RUN=1` — только смета, без транзакции. Ключ читается только из
+окружения и не печатается. Пошаговый вариант для Remix —
+`docs/TWAGT-DEPLOY-CHECKLIST.md`.
+
 ## Почему стенд локальный, а не Sepolia
 
 Публичный тестнет требует внешнего RPC, крана SepoliaETH и ожидания

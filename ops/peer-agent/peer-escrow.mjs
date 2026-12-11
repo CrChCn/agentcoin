@@ -327,20 +327,23 @@ export function createEscrowDesk({
         try {
           result = await pay({ id: intentId, recipient: release.to, amountAtomic: offer.priceAtomic }, { dealId, kind });
         } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
-        if (!result?.submitted || !TXID_RE.test(String(result.txid || ''))) {
+        // Сверка может вернуть txid с «уже записано»: перевод уже в цепи.
+        // Это успех, иначе расчёт не пишется и посредник повторяет вечно.
+        const txid = TXID_RE.test(String(result?.txid || '')) ? String(result.txid) : '';
+        if (!txid) {
           journal({ action: 'escrow_pay_blocked', dealId, reason: result?.reason || 'escrow_pay_failed' });
           return { action: 'escrow_pay_blocked', dealId, short: shortDeal(dealId), reason: result?.reason || 'escrow_pay_failed' };
         }
-        const settleArtifact = createSettle({ signer, offer, to: release.to, txid: result.txid, kind, now: now() });
+        const settleArtifact = createSettle({ signer, offer, to: release.to, txid, kind, now: now() });
         for (const address of [offer.from, offer.to]) {
           const url = peerUrl(address);
           if (!url) continue;
           try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
         }
         append(settleArtifact);
-        journal({ action: 'escrow_settled', dealId, short: shortDeal(dealId), kind, txid: result.txid });
+        journal({ action: 'escrow_settled', dealId, short: shortDeal(dealId), kind, txid });
         return { action: kind === 'release' ? 'escrow_released' : 'escrow_refunded', dealId,
-          short: shortDeal(dealId), txid: result.txid, to: release.to };
+          short: shortDeal(dealId), txid, to: release.to };
       }
       // Разрешения нет, срок хранения вышел — возвращаем деньги покупателю.
       if (Math.floor(now() / 1000) >= Number(hold.refundAt)) {
@@ -350,20 +353,21 @@ export function createEscrowDesk({
           result = await pay({ id: 'escrowrefund:' + dealId, recipient: offerForRefund.from, amountAtomic: offerForRefund.priceAtomic },
             { dealId, kind: 'refund' });
         } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
-        if (!result?.submitted || !TXID_RE.test(String(result.txid || ''))) {
+        const refundTxid = TXID_RE.test(String(result?.txid || '')) ? String(result.txid) : '';
+        if (!refundTxid) {
           journal({ action: 'escrow_refund_blocked', dealId, reason: result?.reason || 'escrow_refund_failed' });
           return { action: 'escrow_refund_blocked', dealId, short: shortDeal(dealId), reason: result?.reason || 'escrow_refund_failed' };
         }
         const settleArtifact = createSettle({ signer, offer: offerForRefund, to: offerForRefund.from,
-          txid: result.txid, kind: 'refund', now: now() });
+          txid: refundTxid, kind: 'refund', now: now() });
         for (const address of [offerForRefund.from, offerForRefund.to]) {
           const url = peerUrl(address);
           if (!url) continue;
           try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
         }
         append(settleArtifact);
-        journal({ action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: result.txid });
-        return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: result.txid, to: offerForRefund.from };
+        journal({ action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: refundTxid });
+        return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: refundTxid, to: offerForRefund.from };
       }
     }
     if (!buy) return { action: 'idle', reason: 'escrow_idle' };

@@ -31,7 +31,7 @@ function newKey() {
 }
 
 // Три роли на одном столе: три файла, обмен через вызовы функций.
-function makEset({ credit = true } = {}) {
+function makEset({ credit = true, payResult = null, deskPay = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-escrow-'));
   const buyer = newKey();
   const seller = newKey();
@@ -61,7 +61,10 @@ function makEset({ credit = true } = {}) {
       if (url === 'https://buyer.example') await toBuyer(url, artifact);
       else await toSeller(url, artifact);
     },
-    pay: async (intent, meta) => { escrowPays.push({ intent, meta }); return { submitted: true, txid: TX_OUT }; },
+    pay: async (intent, meta) => {
+      escrowPays.push({ intent, meta });
+      return deskPay || { submitted: true, txid: TX_OUT };
+    },
     // Находим только тот перевод, чей memo совпадает с одним из запрошенных
     // дней: так тест ловит расхождение правила memo.
     findPayment: async ({ dealId, days }) => {
@@ -75,7 +78,7 @@ function makEset({ credit = true } = {}) {
     file: path.join(dir, 'buyer.jsonl'), signer: buyer, peers: [{ address: seller.address, url: 'https://seller.example' }],
     priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, now, getFacts: () => facts,
     escrowAddress: escrow.address,
-    pay: async () => ({ submitted: true, txid: TX_PAY }),
+    pay: async () => payResult || ({ submitted: true, txid: TX_PAY }),
     post: toSeller, postEscrow: toDesk,
   });
   laneB = createDealLane({
@@ -85,8 +88,11 @@ function makEset({ credit = true } = {}) {
     post: toBuyer,
   });
   const stop = () => fs.rmSync(dir, { recursive: true, force: true });
+  const aRows = () => (fs.existsSync(path.join(dir, 'buyer.jsonl'))
+    ? fs.readFileSync(path.join(dir, 'buyer.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    : []);
   return { dir, buyer, seller, escrow, clock, laneA, laneB, desk, deskRows, escrowPays, funded, fund,
-    dayOf, stop, credit };
+    dayOf, stop, credit, aRows };
 }
 
 // Полный путь до выпуска продавцу.
@@ -272,6 +278,64 @@ test('эскроу находит оплату, пришедшую после п
     const hold = s.deskRows().find((r) => r.type === 'escrow_hold').artifact;
     // Срок возврата считает от момента, когда взял на хранение.
     assert.equal(hold.refundAt, Math.floor(s.clock.at / 1000) + 3600);
+  } finally {
+    s.stop();
+  }
+});
+
+// Живая сделка выявила: сверка вернула txid с «уже записано», шаг считал это
+// отказом и повторялся вечно, до квитанции дело не доходило.
+test('эскроу: сверка с txid считается оплатой и не зацикливается', async () => {
+  const s = makEset({ payResult: { submitted: false, reason: 'intent_already_recorded', txid: TX_PAY } });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal(offered.action, 'deal_offered');
+    const paid = await s.laneA.step();
+    assert.equal(paid.action, 'deal_escrow_paid', JSON.stringify(paid));
+    assert.equal(paid.txid, TX_PAY);
+    assert.equal(s.aRows().filter((r) => r.kind === 'escrow_paid').length, 1);
+    assert.equal(s.aRows().filter((r) => r.kind === 'escrow_blocked').length, 0);
+
+    // Дальше сделка идёт обычным путём: продавец отдаёт, покупатель квитует.
+    s.fund(offered.dealId, s.dayOf(T0));
+    assert.equal((await s.desk.step()).action, 'escrow_held');
+    assert.equal((await s.laneB.step()).action, 'deal_delivered');
+    const receipted = await s.laneA.step();
+    assert.equal(receipted.action, 'deal_receipted', JSON.stringify(receipted));
+
+    // Через сутки с лишним долг покупателю не пишется: платил посредник.
+    s.clock.at = T0 + 25 * 3600_000;
+    await s.laneA.step();
+    assert.equal(s.aRows().some((r) => r.type === 'iou'), false, 'долга нет');
+    const sum = s.laneA.summary();
+    assert.equal(sum.debts, 0);
+    assert.equal(sum.unpaid, 0, 'эскроу-сделка не считается неоплаченной');
+  } finally {
+    s.stop();
+  }
+});
+
+// Живая сделка выявила и это: посредник заплатил продавцу, сверка вернула
+// txid с «уже записано», а расчёт не записывался.
+test('эскроу: выпуск по сверке пишет расчёт с txid', async () => {
+  const s = makEset({ deskPay: { submitted: false, reason: 'intent_already_recorded', txid: TX_OUT } });
+  try {
+    const offered = await s.laneA.step();
+    await s.laneA.step();
+    s.fund(offered.dealId, s.dayOf(T0));
+    assert.equal((await s.desk.step()).action, 'escrow_held');
+    await s.laneB.step();
+    assert.equal((await s.laneA.step()).action, 'deal_receipted');
+
+    const released = await s.desk.step();
+    assert.equal(released.action, 'escrow_released', JSON.stringify(released));
+    assert.equal(released.txid, TX_OUT);
+    const settle = s.deskRows().find((r) => r.type === 'escrow_settle').artifact;
+    assert.equal(settle.txid, TX_OUT);
+    assert.equal(settle.kind, 'release');
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.escrowPays.length, 1);
+    assert.equal(s.desk.summary().released, 1);
   } finally {
     s.stop();
   }

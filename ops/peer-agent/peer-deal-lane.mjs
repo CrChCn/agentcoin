@@ -319,12 +319,16 @@ export function createDealLane({
         result = await pay({ id: 'escrow:' + dealId, recipient: status.offer.escrow,
           amountAtomic: status.priceAtomic }, { dealId, escrow: true });
       } catch { result = { submitted: false, reason: 'payment_error' }; }
-      append({ kind: result?.submitted ? 'escrow_paid' : 'escrow_blocked', at: now(), dealId,
-        txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),
+      // Сверка может вернуть txid с «уже записано»: перевод уже в цепи.
+      // Это успех, иначе шаг повторяется вечно и до квитанции не доходит.
+      const txid = typeof result?.txid === 'string' && /^[0-9a-f]{64}$/.test(result.txid) ? result.txid : null;
+      const ok = Boolean(result?.submitted) || Boolean(txid);
+      append({ kind: ok ? 'escrow_paid' : 'escrow_blocked', at: now(), dealId,
+        txid, reason: ok ? null : (result?.reason || 'payment_blocked'),
         payee: status.offer.escrow, amountAtomic: status.priceAtomic });
       return {
-        action: result?.submitted ? 'deal_escrow_paid' : 'deal_escrow_blocked', dealId, short: shortDeal(dealId),
-        txid: result?.txid || null, reason: result?.submitted ? null : (result?.reason || 'payment_blocked'),
+        action: ok ? 'deal_escrow_paid' : 'deal_escrow_blocked', dealId, short: shortDeal(dealId),
+        txid, reason: ok ? null : (result?.reason || 'payment_blocked'),
         payee: status.offer.escrow, amountAtomic: status.priceAtomic,
       };
     }
@@ -387,6 +391,8 @@ export function createDealLane({
     for (const { dealId, status } of statuses) {
       if (!status.ok || status.status !== 'receipted') continue;
       if (status.payer !== signer.address) continue;
+      // Эскроу платит посредник: долг покупателя здесь не возникает.
+      if (status.offer?.escrow) continue;
       if (list.some((r) => r.dealId === dealId && r.kind === 'paid')) continue;
       if (list.some((r) => r.dealId === dealId && r.kind === 'seller_paid')) continue;
       if (list.some((r) => r.dealId === dealId && r.type === 'iou')) continue;
@@ -575,7 +581,8 @@ export function createDealLane({
     for (const [dealId, dealRows] of byDeal) {
       const status = dealStatus(artifactsOf(dealRows), { now: now() });
       if (!status.ok) continue;
-      if (status.status === 'receipted' && !paidIds.has(dealId) && !seenIds.has(dealId) && !iouIds.has(dealId)) {
+      if (status.status === 'receipted' && !status.offer?.escrow &&
+        !paidIds.has(dealId) && !seenIds.has(dealId) && !iouIds.has(dealId)) {
         const payBy = Number.isSafeInteger(status.receipt?.expiresAt)
           ? status.receipt.expiresAt : status.accept.expiresAt + RECEIPT_PAY_GRACE_SEC;
         if (nowSec > payBy) unpaid += 1;

@@ -8,7 +8,7 @@
 | `tools/wagt-cycle/contracts/WAGT.sol` | Wrapped AGT (test) / `wAGT` | только адрес `bridge`; повтор `depositId` → `deposit_replayed` | локальный hardhat, chainId 31337 | мостовой токен прототипа |
 | `tools/wagt-cycle/contracts/TAGT.sol` | Test counterparty (test) / `tAGT` | любой, метод `faucet` | локальный hardhat | контр-токен для пула |
 | `tools/wagt-cycle/contracts/WrappedAgentCoinTest.sol` | Wrapped AgentCoin Test / `twAGT` | оператор (`Ownable`), лимит на операцию, потолок выпуска, пауза минта | нигде | версия контракта из Remix, с ограничениями |
-| `bridge/artifacts/contracts/WrappedAGT.sol` | WrappedAGT (только ABI) | роль `GATEWAY_ROLE`; выпуск 2-из-3 через `BridgeGateway` | hardhat, см. `bridge/deployments/hardhat.json` | боевой мост v1; исходников в репозитории нет |
+| `bridge/contracts/WrappedAGT.sol`, `BridgeGateway.sol` | WrappedAGT / BridgeGateway | роль `GATEWAY_ROLE`; выпуск m-of-n через `BridgeGateway` | локально, `bridge/deployments/hardhat.json` | боевой мост v1. Исходники восстановлены из `build-info`, сборка совпадает с артефактами байт-в-байт |
 
 ## Правила, которые из этого следуют
 

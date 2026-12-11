@@ -1,0 +1,36 @@
+{
+  "network": "hardhat",
+  "chainId": 31337,
+  "deployedAt": "2026-12-11T12:30:29.891Z",
+  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "contracts": {
+    "WrappedAGT": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "BridgeGateway": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+  },
+  "txs": {
+    "WrappedAGT": "0x94dad7da2e6089188e0e69c27d4a01346367ac2bf3719f3e6a73a54fe63f6b46",
+    "BridgeGateway": "0xab984a2383d4a14ec99cdaa90bba204c91116e0edd4557089356adafbb92cc6c"
+  },
+  "config": {
+    "agentcoinChainId": "0",
+    "signers": [
+      "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+      "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+    ],
+    "threshold": 3,
+    "pauser": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "maxMintPerOp": "1000000000000000000000",
+    "windowVolumeCap": "10000000000000000000000",
+    "netOutstandingCap": "100000000000000000000000"
+  },
+  "checks": {
+    "gateway.wag() == wAGT": true,
+    "wAGT.hasRole(GATEWAY_ROLE, gateway)": true,
+    "gateway.dstChainId == chainId сети": true,
+    "gateway.agentcoinChainId == заданному": true,
+    "gateway.threshold == заданному": true
+  }
+}

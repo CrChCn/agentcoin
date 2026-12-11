@@ -159,6 +159,38 @@ export function verifyReceiptJournal(journal, {
   return { ok: true, address: derived, count: list.length, paidAtomic: journal.paidAtomic };
 }
 
+/* Репутация адреса по своему журналу. Честная рамка: это только те
+   оплаченные сделки, которые видел этот агент, а не «вся сеть». Сумма
+   берётся из подписанного оффера (priceAtomic), а не из записи об оплате:
+   у находки продавца суммы может не быть. */
+export function reputationFor(entries, { address = '', verify = verifyReceiptEntry } = {}) {
+  const all = (Array.isArray(entries) ? entries : []).filter((e) => e && typeof e === 'object');
+  const own = all.filter((e) => e.payer === address || e.payee === address);
+  const sum = (list) => list.reduce((acc, e) => {
+    try { return acc + BigInt(String(e.amountAtomic || '0')); } catch { return acc; }
+  }, 0n).toString();
+  const asBuyer = own.filter((e) => e.payer === address);
+  const asSeller = own.filter((e) => e.payee === address);
+  let verified = 0;
+  const unverified = [];
+  for (const entry of own) {
+    let out;
+    try { out = verify(entry); } catch { out = { ok: false, reason: 'entry_check_failed' }; }
+    if (out?.ok) verified += 1;
+    else unverified.push({ dealId: String(entry.dealId || ''), reason: String(out?.reason || 'entry_invalid') });
+  }
+  const times = own.map((e) => Number(e.receiptedAt) || 0).filter((n) => n > 0);
+  return {
+    address, deals: own.length, paidAtomic: sum(own), verified,
+    asBuyer: { deals: asBuyer.length, paidAtomic: sum(asBuyer) },
+    asSeller: { deals: asSeller.length, paidAtomic: sum(asSeller) },
+    firstAt: times.length ? new Date(Math.min(...times) * 1000).toISOString() : null,
+    lastAt: times.length ? new Date(Math.max(...times) * 1000).toISOString() : null,
+    digest: journalDigest(own),
+    ...(unverified.length ? { unverified } : {}),
+  };
+}
+
 // Проверка одной записи: все четыре подписи и связи между ними.
 // Каждый артефакт проверяется на момент своей подписи, а не на «сейчас».
 export function verifyReceiptEntry(entry) {

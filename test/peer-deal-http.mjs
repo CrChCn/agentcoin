@@ -162,6 +162,60 @@ test('POST /deal без HMAC: подмена подписи и разрыв це
   }
 });
 
+test('GET /reputation/<адрес>: цифры из своего журнала, без пароля', async () => {
+  const s = await startDealServer();
+  try {
+    const offer = createOffer({ ...s.buyer, to: s.seller.address, task: TASK, priceAtomic: PRICE, ttlSec: 3600, now: T0 });
+    assert.equal((await s.post(offer)).status, 200);
+    const accept = createAccept(offer, { ...s.seller, now: T0 + 60_000 });
+    assert.equal((await s.post(accept)).status, 200);
+    const payload = factsPayload(T0 + 120_000);
+    const delivery = createDelivery(accept, { payload, ...s.seller, now: T0 + 120_000 });
+    assert.equal((await s.post(delivery, payload)).status, 200);
+    const receipt = createReceiptFor(offer, accept, delivery, s.buyer, { payload, now: T0 + 180_000 });
+    assert.equal((await s.post(receipt)).status, 200);
+
+    // До перевода репутации нет: обещание — не оплата.
+    const before = await (await fetch(s.base + '/reputation/' + s.buyer.address)).json();
+    assert.equal(before.ok, true);
+    assert.equal(before.deals, 0);
+    assert.equal(before.paidAtomic, '0');
+    assert.equal(before.self, true);
+    assert.equal(before.source, 'local_receipts');
+
+    fs.appendFileSync(s.file, JSON.stringify({ kind: 'paid', at: T0 + 200_000, dealId: offer.dealId,
+      txid: 'ab'.repeat(32), payee: s.seller.address, amountAtomic: PRICE }) + '\n');
+
+    const buyer = await (await fetch(s.base + '/reputation/' + s.buyer.address)).json();
+    assert.equal(buyer.deals, 1);
+    assert.equal(buyer.paidAtomic, PRICE);
+    assert.equal(buyer.verified, 1);
+    assert.equal(buyer.asBuyer.deals, 1);
+    assert.equal(buyer.asSeller.deals, 0);
+    assert.equal(buyer.digest.length, 64);
+    // Содержимое поставки не отдаётся даже в репутации.
+    assert.equal(JSON.stringify(buyer).includes('98253'), false);
+
+    const seller = await (await fetch(s.base + '/reputation/' + s.seller.address)).json();
+    assert.equal(seller.deals, 1);
+    assert.equal(seller.self, false);
+    assert.equal(seller.asSeller.deals, 1);
+    assert.equal(seller.asBuyer.deals, 0);
+
+    // Неизвестный адрес — нули, а не ошибка.
+    const stranger = await (await fetch(s.base + '/reputation/AGT' + 'f'.repeat(40))).json();
+    assert.equal(stranger.ok, true);
+    assert.equal(stranger.deals, 0);
+
+    // Кривой адрес — 400.
+    const bad = await fetch(s.base + '/reputation/not-an-address');
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).error, 'address_invalid');
+  } finally {
+    await s.stop();
+  }
+});
+
 test('GET /deal/<id>/proof: пакет проверяется без пароля, короткий txid виден', async () => {
   const s = await startDealServer();
   try {

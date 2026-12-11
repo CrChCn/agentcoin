@@ -128,6 +128,7 @@ curl -s http://127.0.0.1:9361/debts    | head -c 400    # свои долги и
 curl -s http://127.0.0.1:9361/health | grep -o 'escrowOn[^,]*'   # эскроу выключен или включён
 curl -s http://127.0.0.1:9361/health | grep -o '"escrow":{[^}]*}'  # запас: freeAtomic, runwayDeals
 curl -s http://127.0.0.1:9361/deal/<32 hex>/proof | head -c 800     # пакет доказательств сделки
+curl -s http://127.0.0.1:9361/reputation/<AGT…> | head -c 600        # репутация адреса по своему журналу
 ```
 
 Снаружи, через прокси:
@@ -143,8 +144,12 @@ node /opt/agentcoin-peer/verify-receipts.mjs https://peer-a.91-99-191-236.sslip.
 ## 6. Caddy
 
 Наружу открыты чтение `/card`, `/peers`, `/receipts`, `/debts`,
-`/deal/<id>/proof` (пакет доказательств сделки) и запись `/cards`, `/deal`
-(с лимитом по IP).
+`/deal/<id>/proof` (пакет доказательств сделки), `/reputation/<адрес>` и запись
+`/cards`, `/deal` (с лимитом по IP).
+
+`/reputation/<адрес>` считает цифры только из своего журнала: это сделки,
+которые видел этот агент, а не вся сеть. Поле `self` говорит, свой это адрес
+или чужой; `verified` — сколько сделок прошло проверку всех четырёх подписей.
 
 ```
 203.0.113.10.sslip.io {
@@ -154,6 +159,7 @@ node /opt/agentcoin-peer/verify-receipts.mjs https://peer-a.91-99-191-236.sslip.
   handle /receipts* { reverse_proxy 127.0.0.1:9361 }
   handle /debts* { reverse_proxy 127.0.0.1:9361 }
   handle /deal* { reverse_proxy 127.0.0.1:9361 }
+  handle /reputation/* { reverse_proxy 127.0.0.1:9361 }
   handle { respond 404 }
 }
 ```

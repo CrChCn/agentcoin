@@ -10,6 +10,7 @@ import {
 } from '../ops/peer-agent/peer-deals.mjs';
 import {
   collectReceipts, signReceiptJournal, verifyReceiptJournal, verifyReceiptEntry, journalDigest,
+  reputationFor,
 } from '../ops/peer-agent/peer-receipts.mjs';
 import { createCardGate } from '../ops/peer-agent/peer-discovery.mjs';
 
@@ -130,6 +131,44 @@ test('журнал не берёт неоплаченную сделку и чу
   const stranger = newKey();
   assert.equal(collectReceipts(rows, { address: stranger.address }).length, 0);
   assert.equal(collectReceipts(rows, { address: bKey.address }).length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('репутация адреса: только его оплаченные сделки, по сторонам', async () => {
+  const { aKey, bKey, dir } = await paidPair();
+  const rows = fs.readFileSync(path.join(dir, 'a.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const entries = collectReceipts(rows);
+
+  const buyer = reputationFor(entries, { address: aKey.address });
+  assert.equal(buyer.deals, 1);
+  assert.equal(buyer.paidAtomic, PRICE);
+  assert.equal(buyer.verified, 1);
+  assert.equal(buyer.unverified, undefined);
+  assert.equal(buyer.asBuyer.deals, 1);
+  assert.equal(buyer.asBuyer.paidAtomic, PRICE);
+  assert.equal(buyer.asSeller.deals, 0);
+  assert.equal(buyer.asSeller.paidAtomic, '0');
+  assert.equal(buyer.digest, journalDigest(entries.filter((e) => e.payer === aKey.address)));
+  assert.equal(buyer.digest.length, 64);
+  assert.equal(buyer.firstAt, buyer.lastAt);
+
+  // Продавец видит ту же сделку с другой стороны.
+  const seller = reputationFor(entries, { address: bKey.address });
+  assert.equal(seller.deals, 1);
+  assert.equal(seller.asSeller.deals, 1);
+  assert.equal(seller.asBuyer.deals, 0);
+
+  // Чужой адрес: ноль, а не чужие сделки.
+  const empty = reputationFor(entries, { address: newKey().address });
+  assert.equal(empty.deals, 0);
+  assert.equal(empty.paidAtomic, '0');
+  assert.equal(empty.firstAt, null);
+
+  // Битая подпись в записи не считается проверенной.
+  const broken = reputationFor([{ ...entries[0], amountAtomic: '1' }], { address: aKey.address });
+  assert.equal(broken.deals, 1);
+  assert.equal(broken.verified, 0);
+  assert.match(String(broken.unverified[0].reason), /entry_(amount|chain)/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

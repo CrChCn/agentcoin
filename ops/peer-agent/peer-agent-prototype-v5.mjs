@@ -32,7 +32,7 @@ import {
   randomBytes, scryptSync, timingSafeEqual,
 } from 'node:crypto';
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
-import { collectReceipts, signReceiptJournal } from './peer-receipts.mjs';
+import { collectReceipts, signReceiptJournal, reputationFor } from './peer-receipts.mjs';
 import {
   createEscrowDesk, escrowState, escrowMemoFor, verifyHold, verifyRelease, verifySettle,
   ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC, ESCROW_RESERVE_ATOMIC,
@@ -2302,7 +2302,10 @@ export function createServer({
       const counts = params.dealCounts || {};
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ ok: true, card,
-        stats: { deals: counts.deals ?? 0, paid: counts.paid ?? 0, seen: counts.seen ?? 0 } }));
+        stats: { deals: counts.deals ?? 0, paid: counts.paid ?? 0, seen: counts.seen ?? 0 },
+        // Указатель, а не цифры: числа считает /reputation/<адрес> из журнала.
+        // Карточку подписывает владелец ключа, поэтому новый ключ в неё не лезем.
+        reputation: { url: PUBLIC_URL + '/reputation/' + (memory?.address || wallet?.address || '') } }));
     }
     if (req.method === 'GET' && url.pathname === '/receipts') {
       if (!dealsOn) {
@@ -2320,6 +2323,32 @@ export function createServer({
         return res.end(JSON.stringify({ ok: true, journal, entries }));
       } catch (e) {
         res.writeHead(503, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
+      }
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/reputation/')) {
+      if (!dealsOn) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"deals_disabled"}');
+      }
+      // Репутация собрана из своего журнала квитанций, поэтому открыта без
+      // пароля. Рамка честная: только сделки, которые видел этот агент.
+      const address = url.pathname.slice('/reputation/'.length);
+      if (!/^AGT[0-9a-f]{40}$/.test(address)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end('{"ok":false,"error":"address_invalid"}');
+      }
+      try {
+        const own = getMemory()?.address || wallet?.address || '';
+        const entries = collectReceipts(readJsonl(dealsFile), { address });
+        const rep = reputationFor(entries, { address });
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ ok: true, ...rep, self: address === own,
+          source: 'local_receipts',
+          scope: 'Только оплаченные сделки с полной цепочкой подписей, которые видел этот агент.',
+          howToVerify: 'Четыре подписи проверяются локально; каждая сделка открыта на /deal/<dealId>/proof.' }));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: false, error: short(e.message || e, 120) }));
       }
     }

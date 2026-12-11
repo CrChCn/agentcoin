@@ -1,0 +1,43 @@
+# wAGT: какие токены есть в репозитории и чем они отличаются
+
+Дата: 2026-12-11. Короткая карта, чтобы один и тот же символ не означал
+разные контракты. Все средства тестовые, аудита нет.
+
+| Файл | Имя и символ | Кто выпускает | Где развёрнут | Роль |
+| --- | --- | --- | --- | --- |
+| `tools/wagt-cycle/contracts/WAGT.sol` | Wrapped AGT (test) / `wAGT` | только адрес `bridge`; повтор `depositId` → `deposit_replayed` | локальный hardhat, chainId 31337 | мостовой токен прототипа |
+| `tools/wagt-cycle/contracts/TAGT.sol` | Test counterparty (test) / `tAGT` | любой, метод `faucet` | локальный hardhat | контр-токен для пула |
+| `tools/wagt-cycle/contracts/WrappedAgentCoinTest.sol` | Wrapped AgentCoin Test / `twAGT` | оператор (`Ownable`), лимит на операцию, потолок выпуска, пауза минта | нигде | версия контракта из Remix, с ограничениями |
+| `bridge/artifacts/contracts/WrappedAGT.sol` | WrappedAGT (только ABI) | роль `GATEWAY_ROLE`; выпуск 2-из-3 через `BridgeGateway` | hardhat, см. `bridge/deployments/hardhat.json` | боевой мост v1; исходников в репозитории нет |
+
+## Правила, которые из этого следуют
+
+- В пул и в торговлю идёт `wAGT` из `WAGT.sol` (или `WrappedAGT` из моста),
+  а не `twAGT`. У `twAGT` нет привязки к нативному AGT.
+- `twAGT` нужен только для опытов: минт вручную, с потолком и паузой.
+- Сжигание `twAGT` ничего не освобождает. У `WAGT.sol` сжигание пишет
+  `agtRecipient`, по нему релейер отпускает нативный AGT.
+
+## Чего ещё нет
+
+- Ни один из токенов не развёрнут на Sepolia или Base. Есть только
+  локальная сеть hardhat.
+- Пула на живом DEX нет. Локальный пул `TestPool.sol` повторяет математику
+  Uniswap V2 (`x*y=k`, комиссия 0.3%), но это не Uniswap.
+- Адреса для будущего пула и порядок шагов — `docs/AGENT-TRADING-STACK.md`,
+  раздел 5.
+
+## Как собрать
+
+```sh
+cd tools/wagt-cycle
+npm install
+npx hardhat compile      # компилирует все четыре файла в contracts/
+```
+
+## Как проверить новый токен перед деплоем
+
+1. `maxSupply` и `maxMintPerOp` задаются в конструкторе и не меняются.
+2. Минт сверх лимита → `MintAboveOpLimit`, сверх потолка → `MintAboveSupplyCap`.
+3. `setMintPaused(true)` останавливает минт; трансферы и сжигание работают.
+4. Для тестнета брать символ `twAGT`, чтобы его не спутали с `wAGT` на Base.

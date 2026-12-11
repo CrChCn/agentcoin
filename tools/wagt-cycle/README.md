@@ -39,6 +39,25 @@ npm run cycle      # полный цикл, exit 0 = все сверки сош�
   whitepaper разд. 3.3 (https://app.uniswap.org/whitepaper.pdf),
   Router02 (https://github.com/Uniswap/v2-periphery/blob/master/contracts/UniswapV2Router02.sol).
 
+## Токен из Remix: `WrappedAgentCoinTest.sol`
+
+В каталоге `contracts/` лежит версия контракта, с которой начались опыты в
+Remix: `WrappedAgentCoinTest`, символ `twAGT`. От исходной версии отличается
+тем, что минт ограничен:
+
+- `maxSupply` — потолок выпуска, задаётся в конструкторе, неизменяемый;
+- `maxMintPerOp` — лимит одной операции, неизменяемый;
+- `mintPaused` и `setMintPaused` — стоп-кран для минта;
+- событие `OperatorMint` и свои ошибки вместо строк.
+
+Это **не** мостовой токен: привязки к нативному AGT нет, сжигание ничего не
+освобождает. В пул идёт `WAGT.sol`. Полная карта токенов —
+`docs/WRAPPED-AGT-STATUS.md`.
+
+```sh
+cd tools/wagt-cycle && npx hardhat compile
+```
+
 ## Почему стенд локальный, а не Sepolia
 
 Публичный тестнет требует внешнего RPC, крана SepoliaETH и ожидания

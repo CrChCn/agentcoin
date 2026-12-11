@@ -20,6 +20,8 @@
      TWAGT_MAX_MINT        лимит одной операции в токенах, по умолчанию 100
      TWAGT_OPERATOR        адрес оператора, по умолчанию адрес деплоера
      TWAGT_CHAIN_ID        ожидаемый chainId, по умолчанию 84532
+     TWAGT_MINT_TOKENS     сколько выпустить сразу после деплоя, по умолчанию 10
+     TWAGT_SKIP_MINT       1 = не выпускать токены после деплоя
      DRY_RUN               1 = только расчёт газа, без транзакции
 
    Скрипт останавливается, если сеть не та, баланса мало или лимит больше
@@ -66,6 +68,8 @@ const chainId = Number(env('TWAGT_CHAIN_ID', '84532'));
 const dryRun = env('DRY_RUN', '0') === '1';
 const maxSupplyTokens = env('TWAGT_MAX_SUPPLY', '1000');
 const maxMintTokens = env('TWAGT_MAX_MINT', '100');
+const mintTokens = env('TWAGT_MINT_TOKENS', '10');
+const skipMint = env('TWAGT_SKIP_MINT', '0') === '1';
 
 if (!rpcUrl) die('не задан BASE_SEPOLIA_RPC_URL');
 if (!key) die('не задан DEPLOYER_KEY');
@@ -74,11 +78,17 @@ if (!fs.existsSync(ARTIFACT)) die('нет артефакта, запусти: np
 
 let maxSupply;
 let maxMintPerOp;
+let mintAmount;
 try {
   maxSupply = parseUnits(maxSupplyTokens, 18);
   maxMintPerOp = parseUnits(maxMintTokens, 18);
+  mintAmount = parseUnits(mintTokens, 18);
 } catch {
-  die('TWAGT_MAX_SUPPLY и TWAGT_MAX_MINT должны быть числом токенов, например 1000');
+  die('TWAGT_MAX_SUPPLY, TWAGT_MAX_MINT и TWAGT_MINT_TOKENS должны быть числом токенов, например 1000');
+}
+if (!skipMint && mintAmount <= 0n) die('TWAGT_MINT_TOKENS должен быть больше нуля');
+if (!skipMint && mintAmount > maxMintPerOp) {
+  die(`TWAGT_MINT_TOKENS (${mintTokens}) больше лимита одной операции (${maxMintTokens})`);
 }
 if (maxSupply <= 0n) die('потолок выпуска должен быть больше нуля');
 if (maxMintPerOp <= 0n) die('лимит операции должен быть больше нуля');
@@ -124,6 +134,10 @@ console.log(`  потолок:   ${maxSupplyTokens} токенов`);
 console.log(`  лимит оп.: ${maxMintTokens} токенов`);
 console.log(`  газ:       оценка ${gasEstimate.toString()}, цена ${gasPrice.toString()} wei`);
 console.log(`  стоимость: ≈${formatUnits(need, 18)} ETH`);
+const canMint = !skipMint && operator.toLowerCase() === wallet.address.toLowerCase();
+if (skipMint) console.log('  минт:      выключен (TWAGT_SKIP_MINT=1)');
+else if (canMint) console.log(`  минт:      ${mintTokens} токенов на деплоера после деплоя`);
+else console.log(`  минт:      пропуск — оператор ${operator} не деплоер, права минта у него`);
 
 if (dryRun) {
   console.log('DRY_RUN=1: транзакция не отправлена.');
@@ -172,4 +186,30 @@ if (problems.length) {
   for (const p of problems) console.log(`  - ${p}`);
   process.exit(1);
 }
-console.log('\nВсе проверки прошли. Дальше: минт 1 токена для проверки и запись адреса в docs/WRAPPED-AGT-STATUS.md');
+if (canMint) {
+  console.log(`\n── Минт ${mintTokens} токенов на ${wallet.address}`);
+  const mintTx = await contract.mint(wallet.address, mintAmount);
+  console.log(`  транзакция: ${mintTx.hash}`);
+  await mintTx.wait();
+  if (EXPLORERS[chainId]) console.log(`  tx:         ${EXPLORERS[chainId]}/tx/${mintTx.hash}`);
+
+  const [balanceAfter, totalAfter, pausedAfter] = await Promise.all([
+    contract.balanceOf(wallet.address),
+    contract.totalSupply(),
+    contract.mintPaused(),
+  ]);
+  console.log(`  balanceOf(оператор)=${balanceAfter}`);
+  console.log(`  totalSupply=${totalAfter}  mintPaused=${pausedAfter}`);
+
+  const mintProblems = [];
+  if (balanceAfter !== mintAmount) mintProblems.push('баланс не равен выпуску');
+  if (totalAfter !== mintAmount) mintProblems.push('totalSupply не равен выпуску');
+  if (mintProblems.length) {
+    console.log('\n❌ Минт прошёл, но сверка не сошлась:');
+    for (const p of mintProblems) console.log(`  - ${p}`);
+    process.exit(1);
+  }
+  console.log('  сверка: баланс и totalSupply равны выпуску');
+}
+
+console.log('\nВсе проверки прошли. Дальше: записать адрес в docs/WRAPPED-AGT-STATUS.md');

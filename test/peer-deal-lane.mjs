@@ -27,7 +27,7 @@ function tempFile(name) {
 
 // Два агента, транспорт напрямую в файл собеседника, платёж — запись в массив.
 function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null, txHeight = null,
-  bondAtomic = '', maxBondAtomic = '' } = {}) {
+  bondAtomic = '', maxBondAtomic = '', escrowA = '', escrowB = '' } = {}) {
   const aKey = newKey();
   const bKey = newKey();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-pair-'));
@@ -40,7 +40,9 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
   const now = () => clock.at;
   const payFor = (calls) => async (intent) => {
     calls.push(intent);
-    return { submitted: true, txid: 'tx-' + calls.length };
+    // Залог проверяется как настоящий перевод: txid полной длины.
+    const txid = String(intent?.id || '').startsWith('bond:') ? 'd'.repeat(64) : 'tx-' + calls.length;
+    return { submitted: true, txid };
   };
   const aCalls = [];
   const bCalls = [];
@@ -59,6 +61,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
     offerIntervalMs: 600_000, now, getFacts: () => facts, pay: payFor(aCalls),
     ...(txHeight ? { txHeight } : {}),
     ...(bondAtomic ? { bondAtomic } : {}),
+    ...(escrowA ? { escrowAddress: escrowA } : {}),
     post: (url, artifact, payload) => route(laneB, { url: urlB })(url, artifact, payload),
   });
   laneB = createDealLane({
@@ -67,6 +70,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
     pay: payFor(bCalls),
     ...(findPaymentB ? { findPayment: findPaymentB } : {}),
     ...(maxBondAtomic ? { maxBondAtomic } : {}),
+    ...(escrowB ? { escrowAddress: escrowB } : {}),
     post: (url, artifact, payload) => route(laneA, { url: urlA })(url, artifact, payload),
   });
   return { aKey, bKey, laneA, laneB, aCalls, bCalls, clock, dir, facts };
@@ -408,25 +412,40 @@ test('высота блока своей оплаты появляется по�
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 
-test('залог продавца в ленте: требование в оффере, подпись в согласии', async () => {
-  const p = makePair({ bondAtomic: '500000' });
+test('залог продавца в ленте: продавец сам шлёт залог посреднику до поставки', async () => {
+  const escrowKey = newKey();
+  const p = makePair({ bondAtomic: '500000', escrowA: escrowKey.address, escrowB: escrowKey.address });
   const read = (name) => fs.readFileSync(path.join(p.dir, name), 'utf8').trim().split('\n')
     .map((l) => JSON.parse(l));
   const first = await tick(p.laneA);
   assert.equal(first.action, 'deal_offered');
   const offer = read('a.jsonl').find((r) => r.kind === 'artifact' && r.artifact.type === 'offer').artifact;
   assert.equal(offer.bondAtomic, '500000', 'покупатель требует залог');
+  assert.equal(offer.escrow, escrowKey.address, 'залог держит посредник');
 
-  // Продавец без потолка берёт оффер и подтверждает залог подписью.
+  // Продавец сначала отправляет залог, и только потом даёт согласие.
+  const bondSent = await tick(p.laneB);
+  assert.equal(bondSent.action, 'deal_bond_sent', JSON.stringify(bondSent));
+  assert.equal(bondSent.payee, escrowKey.address);
+  assert.equal(bondSent.amountAtomic, '500000');
   const delivered = await tick(p.laneB);
   assert.equal(delivered.action, 'deal_delivered', JSON.stringify(delivered));
   const accept = read('b.jsonl').find((r) => r.kind === 'artifact' && r.artifact.type === 'accept').artifact;
   assert.equal(accept.bondAtomic, '500000');
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
 
-  // Сделка доходит до платежа: залог есть, затвор открыт.
-  assert.equal((await tick(p.laneA)).action, 'deal_receipted');
-  assert.equal((await tick(p.laneA)).action, 'deal_paid');
-  assert.equal(p.aCalls.length, 1);
+test('залог продавца: чужой посредник в оффере не берётся', async () => {
+  const escrowKey = newKey();
+  const fakeEscrow = newKey();
+  // Покупатель назвал посредником свой адрес: туда залог уходить не должен.
+  const p = makePair({ bondAtomic: '500000', escrowA: fakeEscrow.address, escrowB: escrowKey.address });
+  await tick(p.laneA);
+  const out = await tick(p.laneB);
+  assert.equal(out.action, 'deal_offer_ignored');
+  assert.equal(out.reason, 'offer_escrow_not_trusted');
+  const rows = fs.readFileSync(path.join(p.dir, 'b.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.some((r) => r.kind === 'bond_sent'), false, 'залог не отправлен мошеннику');
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
 

@@ -451,7 +451,14 @@ export function createDealLane({
       }
       // Залог с эскроу — настоящие деньги: продавец сам отправляет его
       // посреднику до согласия. Без этого посредник не возьмёт на хранение.
-      if (status.offer.bondAtomic !== undefined && status.offer.escrow) {
+      // Адрес посредника берём только свой, проверенный: оффер пишет
+      // покупатель, и чужой адрес в нём увёл бы залог мошеннику.
+      if (status.offer.bondAtomic !== undefined) {
+        if (!escrowAddress || status.offer.escrow !== escrowAddress) {
+          append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_escrow_not_trusted' });
+          return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId),
+            reason: 'offer_escrow_not_trusted' };
+        }
         const sent = list.some((r) => r.dealId === dealId && r.kind === 'bond_sent');
         if (!sent) {
           let bondOut;

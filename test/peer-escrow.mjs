@@ -93,6 +93,7 @@ function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomi
   laneB = createDealLane({
     file: path.join(dir, 'seller.jsonl'), signer: seller, peers: [{ address: buyer.address, url: 'https://buyer.example' }],
     priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, buy: false, now, getFacts: () => facts,
+    escrowAddress: escrow.address,
     // Продавец платит только залог: цена — дело покупателя.
     pay: async (intent) => (String(intent?.id || '').startsWith('bond:')
       ? { submitted: true, txid: 'f'.repeat(64) }

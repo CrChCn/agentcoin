@@ -471,6 +471,15 @@ export function createEscrowDesk({
         continue;
       }
       if (!hold) {
+        // Залог не пришёл к сроку хранения: сделка не состоялась. Деньги
+        // покупателю сразу, а не через сутки страховки.
+        if (bondRequired && !bond && nowSec >= Number(offer.issuedAt) + ttlSec) {
+          const late = await findEscrowPayment(offer);
+          if (!late?.txid) continue;
+          if (!paidEnough(late, offer)) continue;
+          if (BigInt(offer.priceAtomic) > ESCROW_MAX_ATOMIC) continue;
+          return await refundBuyer({ offer, found: late, reason: 'bond_missing' });
+        }
         // Страховка: деньги у посредника есть, а хранения нет дольше суток.
         // Возвращаем покупателю по найденному платежу, ждать подписи некому.
         if (nowSec >= Number(offer.issuedAt) + insuranceSec) {

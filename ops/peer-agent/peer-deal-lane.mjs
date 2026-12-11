@@ -127,7 +127,7 @@ export function createDealLane({
   file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
   ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, maxResultAgeSec = MAX_RESULT_AGE_SEC,
   buy = true, escrowAddress = '', escrowMaxAtomic = '1000000',
-  bondAtomic = '0', maxBondAtomic = '',
+  bondAtomic = '0', maxBondAtomic = '', bondEscrow = '',
   post = async () => {}, postEscrow = async () => {}, getFacts = () => ({}), txHeight = null,
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
@@ -454,12 +454,15 @@ export function createDealLane({
       // Адрес посредника берём только свой, проверенный: оффер пишет
       // покупатель, и чужой адрес в нём увёл бы залог мошеннику.
       if (status.offer.bondAtomic !== undefined) {
-        if (!escrowAddress || status.offer.escrow !== escrowAddress) {
+        const trustedBondEscrow = bondEscrow || escrowAddress;
+        if (!trustedBondEscrow || status.offer.escrow !== trustedBondEscrow) {
           append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_escrow_not_trusted' });
           return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId),
             reason: 'offer_escrow_not_trusted' };
         }
-        const sent = list.some((r) => r.dealId === dealId && r.kind === 'bond_sent');
+        // Считаем только удачную отправку: строка без txid — это отказ,
+        // и согласие без залога давать нельзя.
+        const sent = list.some((r) => r.dealId === dealId && r.kind === 'bond_sent' && r.txid);
         if (!sent) {
           let bondOut;
           try {
@@ -557,7 +560,9 @@ export function createDealLane({
 
     // 4. Новый оффер: не чаще интервала и только своим пирам.
     if (!buy) return { action: 'idle', reason: 'deal_buy_disabled' };
-    const peerListNow = peerList();
+    // Посредник — не продавец: ему офферы не шлём. Иначе сделка уходит тому,
+    // кто сам держит деньги, и залог некуда ставить.
+    const peerListNow = peerList().filter((p) => !escrowAddress || p.address !== escrowAddress);
     if (!peerListNow.length) return { action: 'idle', reason: 'deal_peers_not_configured' };
     const lastOwn = openOwnOffer(list);
     if (lastOwn && now() - lastOwn < offerIntervalMs) return { action: 'idle', reason: 'deal_offer_wait' };

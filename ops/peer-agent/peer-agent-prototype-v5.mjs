@@ -912,6 +912,9 @@ const DEAL_PRICE_ATOMIC = env.PEER_DEAL_PRICE_ATOMIC || '1000000';
 // Залог продавца: покупатель требует его в оффере, продавец подтверждает
 // подписью в согласии. По умолчанию 0 — поведение как раньше.
 const DEAL_BOND_ATOMIC = env.PEER_DEAL_BOND_ATOMIC || '0';
+// Кому продавец разрешает держать свой залог. Отдельно от своего эскроу:
+// продажа с залогом не должна менять путь своих покупок.
+const BOND_ESCROW = env.PEER_BOND_ESCROW || '';
 const DEAL_TASK = env.PEER_DEAL_TASK || 'верни проверяемые факты своей ноды: blocks, chainValid, tipAgeSec, at';
 const DEAL_TTL_SEC = boundedNumber(env.PEER_DEAL_TTL_SEC, 3600, 60, 86_400);
 const DEAL_INTERVAL_MS = boundedNumber(env.PEER_DEAL_INTERVAL_MS, 1_800_000, 60_000, 86_400_000);
@@ -1333,6 +1336,7 @@ async function getDealLane() {
     peers: () => dealPeerList(),
     priceAtomic: DEAL_PRICE_ATOMIC,
     bondAtomic: DEAL_BOND_ATOMIC,
+    bondEscrow: BOND_ESCROW,
     task: DEAL_TASK,
     ttlSec: DEAL_TTL_SEC,
     offerIntervalMs: DEAL_INTERVAL_MS,
@@ -1365,7 +1369,7 @@ async function getDealLane() {
       intent, adapter, ledgerPath: DEAL_SPEND_LEDGER,
       policy: { ...DEAL_PAYMENT_POLICY,
         allowedRecipients: [...new Set([...DEAL_PAYMENT_POLICY.allowedRecipients,
-          ...(intent.recipient && ESCROW_PEER && intent.recipient === ESCROW_PEER.address
+          ...(intent.recipient && (intent.recipient === ESCROW_PEER?.address || intent.recipient === BOND_ESCROW)
             ? [intent.recipient] : [])])] },
     }),
     // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
@@ -1434,7 +1438,8 @@ async function getEscrowDesk() {
         try { memo = escrowBondMemoFor(dealId, day); } catch { continue; }
         let found = null;
         try {
-          found = await findIncomingPayment({ nodeUrl: NODE, address: offer.to, memo,
+          // Залог приходит на кошелёк посредника, а не на адрес продавца.
+          found = await findIncomingPayment({ nodeUrl: NODE, address: wallet.address, memo,
             ...(Number.isFinite(sinceSec) ? { sinceSec } : {}) });
         } catch { found = null; }
         if (!found) continue;

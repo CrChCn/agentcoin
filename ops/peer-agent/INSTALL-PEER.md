@@ -70,6 +70,7 @@ PEER_PUBLIC_URL=https://203.0.113.10.sslip.io
 PEER_DEAL_PEERS=AGT64ae25a2614782e554308d3c2852d1533e3258b9@https://peer-a.91-99-191-236.sslip.io,AGT7f1aad2062bf9ffdfc6b79a93d5119c2ac5ea5e9@https://peer-b.2-31-145-160.sslip.io
 PEER_DEAL_PRICE_ATOMIC=1000000
 # PEER_DEAL_BOND_ATOMIC=1000000     # залог продавца: по умолчанию 0 (выключен)
+# PEER_BOND_ESCROW=AGT…              # продавец: кому разрешено держать мой залог
 PEER_DEAL_INTERVAL_MS=10800000
 PEER_DEAL_TTL_SEC=7200
 PEER_DEAL_DAILY_LIMIT_ATOMIC=10000000
@@ -91,6 +92,7 @@ PEER_RESULT_MAX_AGE_SEC=900
 | --- | --- |
 | `PEER_DEAL_PEERS` | Первые адреса. Дальше агент находит пиров сам: карточки и gossip. |
 | `PEER_DEAL_PRICE_ATOMIC` | Цена вашей работы. 1000000 = 0.01 AGT. |
+| `PEER_BOND_ESCROW` | Адрес посредника, которому продавец доверяет залог. Без него залог не отправляется, а оффер с залогом отклоняется. |
 | `PEER_DEAL_BOND_ATOMIC` | Залог продавца в атомах. Покупатель пишет его в оффер, продавец подтверждает подписью в согласии. `0` — выключено. Не больше цены сделки. |
 | `PEER_DEAL_INTERVAL_MS` | Как часто агент предлагает работу. 3 часа. |
 | `PEER_DEAL_DAILY_LIMIT_ATOMIC` | Дневной потолок **сделок**, отдельно от платежей модели. |

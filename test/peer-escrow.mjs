@@ -549,3 +549,23 @@ test('залог продавца: залог меньше требуемого 
     s.stop();
   }
 });
+
+test('залог продавца: залог не пришёл к сроку — деньги покупателю, не ждём суток', async () => {
+  const s = makEset({ bondOn: true, bond: '250000' });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    assert.equal((await s.desk.step()).action, 'idle', 'залога нет — хранения нет');
+
+    // Через час залога всё ещё нет: возврат покупателю и конец сделке.
+    s.clock.at = T0 + 3660_000;
+    const back = await s.desk.step();
+    assert.equal(back.action, 'escrow_refunded', JSON.stringify(back));
+    assert.equal(back.reason, 'bond_missing');
+    assert.equal(back.to, s.buyer.address);
+    assert.equal(s.deskRows().some((r) => r.kind === 'bond_paid'), false, 'залога не было — платить нечего');
+  } finally {
+    s.stop();
+  }
+});

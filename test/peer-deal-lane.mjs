@@ -459,3 +459,22 @@ test('залог продавца: оффер выше потолка прода
   assert.equal(rows.some((r) => r.kind === 'artifact' && r.artifact.type === 'accept'), false);
   fs.rmSync(p.dir, { recursive: true, force: true });
 });
+
+test('посреднику офферы не шлются: он держит деньги, а не продаёт', async () => {
+  const escrowKey = newKey();
+  const sellerKey = newKey();
+  const p = makePair({ bondAtomic: '500000', escrowA: escrowKey.address, escrowB: escrowKey.address });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-esc-'));
+  const lane = createDealLane({
+    file: path.join(dir, 'a.jsonl'), signer: p.aKey,
+    peers: [{ address: escrowKey.address, url: 'https://peer-e.example' },
+      { address: sellerKey.address, url: 'https://peer-b.example' }],
+    priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, now: () => T0, getFacts: () => p.facts,
+    escrowAddress: escrowKey.address, bondAtomic: '500000', post: async () => {},
+  });
+  const out = await lane.step();
+  assert.equal(out.action, 'deal_offered');
+  assert.equal(out.to, sellerKey.address, 'оффер идёт продавцу, а не посреднику');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});

@@ -10,7 +10,7 @@ import {
 } from '../ops/peer-agent/peer-deals.mjs';
 import {
   collectReceipts, signReceiptJournal, verifyReceiptJournal, verifyReceiptEntry, journalDigest,
-  reputationFor,
+  reputationFor, compareReceipts, receiptFingerprint,
 } from '../ops/peer-agent/peer-receipts.mjs';
 import { createCardGate } from '../ops/peer-agent/peer-discovery.mjs';
 
@@ -337,5 +337,71 @@ test('долг: после срока оплаты покупатель пише
 
   // Повтор шага не пишет вторую расписку.
   assert.notEqual((await laneA.step()).action, 'deal_debt_recorded');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('журнал: расчёт посредника считается оплатой сделки', async () => {
+  const { createSettle } = await import('../ops/peer-agent/peer-escrow.mjs');
+  const { createOffer, createAccept, createDelivery } = await import('../ops/peer-agent/peer-deals.mjs');
+  const buyer = newKey();
+  const seller = newKey();
+  const escrow = newKey();
+  const offer = createOffer({ ...buyer, to: seller.address, task: TASK, priceAtomic: PRICE,
+    ttlSec: 3600, now: T0, escrow: escrow.address });
+  const accept = createAccept(offer, { ...seller, now: T0 + 1000 });
+  const payload = JSON.stringify({ blocks: 1, chainValid: true, tipAgeSec: 1 });
+  const delivery = createDelivery(accept, { payload, ...seller, now: T0 + 2000 });
+  const receipt = createReceiptFor(offer, accept, delivery, buyer, { payload, now: T0 + 3000 });
+  const settle = createSettle({ signer: escrow, offer, to: seller.address, txid: TXID,
+    kind: 'release', now: T0 + 4000 });
+  const rows = [offer, accept, delivery, receipt, settle]
+    .map((artifact) => ({ kind: 'artifact', dealId: offer.dealId, artifact }));
+
+  // Покупатель не пишет строку paid: оплата видна по подписанному расчёту.
+  const buyerView = collectReceipts(rows, { address: buyer.address });
+  assert.equal(buyerView.length, 1);
+  assert.equal(buyerView[0].txid, TXID);
+  assert.equal(buyerView[0].via, 'escrow');
+  const sellerView = collectReceipts(rows, { address: seller.address });
+  assert.equal(sellerView.length, 1, 'обе стороны видят одну и ту же сделку');
+  assert.equal(receiptFingerprint(buyerView[0]), receiptFingerprint(sellerView[0]));
+
+  // Возврат покупателю — не оплата продавцу.
+  const refund = createSettle({ signer: escrow, offer, to: buyer.address, txid: TXID,
+    kind: 'refund', now: T0 + 5000 });
+  const refundRows = [offer, accept, delivery, receipt, refund]
+    .map((artifact) => ({ kind: 'artifact', dealId: offer.dealId, artifact }));
+  assert.equal(collectReceipts(refundRows, { address: buyer.address }).length, 0);
+});
+
+test('сверка журналов: показывает, каких записей не хватает', async () => {
+  const { aKey, bKey, dir } = await paidPair();
+  const rows = fs.readFileSync(path.join(dir, 'a.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const left = collectReceipts(rows);
+  const right = collectReceipts(rows);
+
+  const same = compareReceipts(left, right, { address: aKey.address });
+  assert.equal(same.agree, true);
+  assert.equal(same.common, 1);
+  assert.equal(same.onlyLeft.length, 0);
+
+  // Слева нет записи — видно ровно её, с отпечатком и суммой.
+  const missing = compareReceipts(left, [], { address: aKey.address });
+  assert.equal(missing.agree, false);
+  assert.equal(missing.onlyLeft.length, 1);
+  assert.equal(missing.onlyLeft[0].dealId, left[0].dealId);
+  assert.equal(missing.onlyLeft[0].amountAtomic, PRICE);
+  assert.equal(missing.onlyLeft[0].fingerprint.length, 16);
+
+  // Другая сумма в той же сделке — это расхождение данных, а не пропуск.
+  const changed = [{ ...right[0], amountAtomic: '1' }];
+  const differ = compareReceipts(left, changed, { address: aKey.address });
+  assert.equal(differ.common, 1);
+  assert.deepEqual(differ.differ[0].fields, ['amountAtomic']);
+  assert.notEqual(differ.differ[0].left, differ.differ[0].right);
+
+  // Фильтр по адресу оставляет только его сделки.
+  assert.equal(compareReceipts(left, right, { address: newKey().address }).common, 0);
+  assert.equal(compareReceipts(left, right, { address: bKey.address }).common, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });

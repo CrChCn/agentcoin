@@ -66,6 +66,16 @@ export function collectReceipts(rows, { address = '', limit = MAX_JOURNAL_ENTRIE
     // Своя запись об оплате точнее находки продавца: у неё есть сумма.
     if (!entry.payment || (row.kind === 'paid' && entry.payment.kind !== 'paid')) entry.payment = row;
   }
+  // Сделка через посредника: покупатель не пишет строку paid, вместо неё —
+  // подписанный расчёт посредника. Без этого две стороны считали по-разному.
+  for (const row of list) {
+    if (row.kind !== 'artifact' || row.artifact?.type !== 'escrow_settle') continue;
+    const settle = row.artifact;
+    if (String(settle.kind) !== 'release' || !TXID_RE.test(String(settle.txid || ''))) continue;
+    const entry = deals.get(String(settle.dealId || ''));
+    if (!entry || entry.payment) continue;
+    entry.payment = { kind: 'escrow_release', txid: settle.txid, height: null, amountAtomic: settle.amountAtomic };
+  }
   const out = [];
   for (const [dealId, { artifacts, payment }] of deals) {
     const { offer, accept, delivery, receipt } = artifacts;
@@ -80,12 +90,61 @@ export function collectReceipts(rows, { address = '', limit = MAX_JOURNAL_ENTRIE
       task: String(offer.task || ''),
       receiptedAt: Number(receipt.issuedAt) || 0,
       txid: String(payment.txid),
+      via: payment.kind === 'escrow_release' ? 'escrow' : 'direct',
       height: Number.isFinite(Number(payment.height)) ? Number(payment.height) : null,
       chain: { offer, accept, delivery, receipt },
     });
   }
   out.sort((a, b) => a.receiptedAt - b.receiptedAt || String(a.dealId).localeCompare(String(b.dealId)));
   return out.slice(-limit);
+}
+
+// Отпечаток одной записи: четыре поля, которые стороны обязаны видеть
+// одинаково. Расхождение здесь — не придирка, а разные факты об одной сделке.
+export function receiptFingerprint(entry) {
+  const row = [String(entry?.dealId || ''), String(entry?.txid || ''),
+    String(entry?.amountAtomic || ''), Number(entry?.receiptedAt) || 0];
+  return crypto.createHash('sha256').update(JSON.stringify(row), 'utf8').digest('hex').slice(0, 16);
+}
+
+/* Сверка двух журналов: что есть у одной стороны и нет у другой, и где
+   отпечатки одной сделки расходятся. Работает без доверия: обе стороны
+   проверяют подписи сами. */
+export function compareReceipts(left, right, { address = '' } = {}) {
+  const pick = (list) => {
+    const map = new Map();
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (!entry?.dealId) continue;
+      if (address && entry.payer !== address && entry.payee !== address) continue;
+      map.set(String(entry.dealId), entry);
+    }
+    return map;
+  };
+  const a = pick(left);
+  const b = pick(right);
+  const brief = (entry) => ({ dealId: String(entry.dealId), fingerprint: receiptFingerprint(entry),
+    receiptedAt: Number(entry.receiptedAt) || 0, amountAtomic: String(entry.amountAtomic || ''),
+    txid: String(entry.txid || ''), payer: entry.payer || '', payee: entry.payee || '' });
+  const onlyLeft = [...a.keys()].filter((id) => !b.has(id)).map((id) => brief(a.get(id)));
+  const onlyRight = [...b.keys()].filter((id) => !a.has(id)).map((id) => brief(b.get(id)));
+  const differ = [];
+  for (const [id, one] of a) {
+    const two = b.get(id);
+    if (!two) continue;
+    const fields = [];
+    if (String(one.txid) !== String(two.txid)) fields.push('txid');
+    if (String(one.amountAtomic) !== String(two.amountAtomic)) fields.push('amountAtomic');
+    if ((Number(one.receiptedAt) || 0) !== (Number(two.receiptedAt) || 0)) fields.push('receiptedAt');
+    if (fields.length) differ.push({ dealId: id, fields,
+      left: receiptFingerprint(one), right: receiptFingerprint(two) });
+  }
+  return {
+    address, left: { count: a.size, digest: journalDigest([...a.values()]) },
+    right: { count: b.size, digest: journalDigest([...b.values()]) },
+    common: [...a.keys()].filter((id) => b.has(id)).length,
+    onlyLeft, onlyRight, differ,
+    agree: onlyLeft.length === 0 && onlyRight.length === 0 && differ.length === 0,
+  };
 }
 
 // Отпечаток журнала: четыре поля на сделку, порядок по dealId.

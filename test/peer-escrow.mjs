@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { createDealLane } from '../ops/peer-agent/peer-deal-lane.mjs';
 import {
   createEscrowDesk, escrowState, escrowMemoFor, escrowMemoDays, createRelease, verifyRelease, verifyHold,
+  verifyBondSeen,
 } from '../ops/peer-agent/peer-escrow.mjs';
 import { addressFromPubPem, createOffer, paymentIntentKey } from '../ops/peer-agent/peer-deals.mjs';
 import { createPaymentAdapter } from '../ops/peer-agent/payment-adapter-node.mjs';
@@ -32,7 +33,7 @@ function newKey() {
 
 // Три роли на одном столе: три файла, обмен через вызовы функций.
 function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomic = PRICE,
-  getBalance = null, reserveAtomic = undefined } = {}) {
+  getBalance = null, reserveAtomic = undefined, bondOn = false, bond = '', bondTx = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-escrow-'));
   const buyer = newKey();
   const seller = newKey();
@@ -59,6 +60,8 @@ function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomi
     file: escrowFile, signer: escrow, peers: [{ address: buyer.address, url: 'https://buyer.example' },
       { address: seller.address, url: 'https://seller.example' }],
     ttlSec: 3600, maxAtomic: deskMaxAtomic, reserveAtomic, getBalance, now,
+    bondOn,
+    findBondPayment: bondTx ? async () => ({ txid: bondTx, amountAtomic: bond, height: 98254 }) : null,
     post: async (url, artifact) => {
       if (url === 'https://buyer.example') await toBuyer(url, artifact);
       else await toSeller(url, artifact);
@@ -80,13 +83,17 @@ function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomi
     file: path.join(dir, 'buyer.jsonl'), signer: buyer, peers: [{ address: seller.address, url: 'https://seller.example' }],
     priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, now, getFacts: () => facts,
     escrowAddress: escrow.address,
+    ...(bond ? { bondAtomic: bond } : {}),
     pay: async () => payResult || ({ submitted: true, txid: TX_PAY }),
     post: toSeller, postEscrow: toDesk,
   });
   laneB = createDealLane({
     file: path.join(dir, 'seller.jsonl'), signer: seller, peers: [{ address: buyer.address, url: 'https://buyer.example' }],
     priceAtomic: PRICE, task: TASK, offerIntervalMs: 600_000, buy: false, now, getFacts: () => facts,
-    pay: async () => ({ submitted: false, reason: 'seller_never_pays' }),
+    // Продавец платит только залог: цена — дело покупателя.
+    pay: async (intent) => (String(intent?.id || '').startsWith('bond:')
+      ? { submitted: true, txid: 'f'.repeat(64) }
+      : { submitted: false, reason: 'seller_never_pays' }),
     post: toBuyer,
   });
   const stop = () => fs.rmSync(dir, { recursive: true, force: true });
@@ -433,6 +440,92 @@ test('страховка: без найденного платежа возвр�
     assert.equal((await s.desk.step()).action, 'idle');
     assert.equal(s.escrowPays.length, 0, 'возврат только по найденному переводу');
     assert.equal(s.deskRows().some((r) => r.type === 'escrow_settle'), false);
+  } finally {
+    s.stop();
+  }
+});
+
+test('залог продавца: без перевода залога хранения нет', async () => {
+  const s = makEset({ bondOn: true, bond: '250000' });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal(offered.action, 'deal_offered');
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    // Деньги покупателя у посредника, залога нет — на хранение не берём.
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.deskRows().some((r) => r.type === 'escrow_hold'), false);
+  } finally {
+    s.stop();
+  }
+});
+
+test('залог продавца: перевод найден, после выпуска залог возвращается продавцу', async () => {
+  const BOND = '250000';
+  const BOND_TX = 'd'.repeat(64);
+  const s = makEset({ bondOn: true, bond: BOND, bondTx: BOND_TX });
+  try {
+    const offered = await s.laneA.step();
+    const offer = s.deskRows().find((r) => r.type === 'offer').artifact;
+    assert.equal(offer.bondAtomic, BOND, 'залог стоит в оффере вместе с эскроу');
+
+    // Посредник видит залог в цепи и подписывает факт.
+    const seen = await s.desk.step();
+    assert.equal(seen.action, 'escrow_bond_seen', JSON.stringify(seen));
+    const bond = s.deskRows().find((r) => r.type === 'escrow_bond').artifact;
+    assert.equal(bond.txid, BOND_TX);
+    assert.equal(bond.amountAtomic, BOND);
+    assert.equal(verifyBondSeen(bond, { offer, now: s.clock.at }).ok, true);
+
+    // Путь сделки не изменился: оплата, хранение, поставка, квитанция, выпуск.
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    assert.equal((await s.desk.step()).action, 'escrow_held');
+    // Продавец сначала отправляет залог, потом соглашается и поставляет.
+    const bondSent = await s.laneB.step();
+    assert.equal(bondSent.action, 'deal_bond_sent', JSON.stringify(bondSent));
+    assert.equal(bondSent.payee, s.escrow.address);
+    assert.equal(bondSent.amountAtomic, BOND);
+    assert.equal((await s.laneB.step()).action, 'deal_delivered');
+    assert.equal((await s.laneA.step()).action, 'deal_receipted');
+    assert.equal((await s.desk.step()).action, 'escrow_released');
+
+    // Залог вернулся продавцу, и только один раз.
+    const returned = await s.desk.step();
+    assert.equal(returned.action, 'escrow_bond_paid', JSON.stringify(returned));
+    assert.equal(returned.to, s.seller.address);
+    assert.equal(returned.amountAtomic, BOND);
+    assert.equal(s.escrowPays.at(-1).intent.id, 'bondreturn:' + offered.dealId);
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.deskRows().filter((r) => r.kind === 'bond_paid').length, 1);
+    const summary = s.desk.summary();
+    assert.equal(summary.bondsSeen, 1);
+    assert.equal(summary.bondsPaid, 1);
+  } finally {
+    s.stop();
+  }
+});
+
+test('залог продавца: при возврате покупателю залог уходит покупателю', async () => {
+  const BOND = '250000';
+  const s = makEset({ bondOn: true, bond: BOND, bondTx: 'e'.repeat(64) });
+  try {
+    const offered = await s.laneA.step();
+    assert.equal((await s.desk.step()).action, 'escrow_bond_seen');
+    assert.equal((await s.laneA.step()).action, 'deal_escrow_paid');
+    s.fund(offered.dealId, s.dayOf(T0));
+    assert.equal((await s.desk.step()).action, 'escrow_held');
+    assert.equal((await s.laneB.step()).action, 'deal_bond_sent');
+    assert.equal((await s.laneB.step()).action, 'deal_delivered');
+
+    // Срок вышел, квитанции нет: возврат цены покупателю и взыскание залога.
+    s.clock.at = T0 + 3660_000;
+    assert.equal((await s.desk.step()).action, 'escrow_refunded');
+    const claimed = await s.desk.step();
+    assert.equal(claimed.action, 'escrow_bond_paid', JSON.stringify(claimed));
+    assert.equal(claimed.to, s.buyer.address);
+    assert.equal(s.escrowPays.at(-1).intent.id, 'bondclaim:' + offered.dealId);
+    assert.equal(s.deskRows().filter((r) => r.kind === 'bond_paid').length, 1);
   } finally {
     s.stop();
   }

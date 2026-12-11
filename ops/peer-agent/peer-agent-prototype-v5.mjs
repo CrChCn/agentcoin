@@ -34,7 +34,8 @@ import {
 import { createDealLane, parseDealPeers } from './peer-deal-lane.mjs';
 import { collectReceipts, signReceiptJournal, reputationFor } from './peer-receipts.mjs';
 import {
-  createEscrowDesk, escrowState, escrowMemoFor, verifyHold, verifyRelease, verifySettle,
+  createEscrowDesk, escrowState, escrowMemoFor, escrowMemoDays, escrowBondMemoFor,
+  verifyHold, verifyRelease, verifySettle, verifyBondSeen,
   ESCROW_TTL_SEC, ESCROW_MAX_ATOMIC, ESCROW_RESERVE_ATOMIC,
 } from './peer-escrow.mjs';
 import { signerFromWallet, paymentMemoFor, paymentIntentKey, dealStatus } from './peer-deals.mjs';
@@ -945,6 +946,10 @@ const ESCROW_TTL = boundedNumber(env.PEER_ESCROW_TTL_SEC, ESCROW_TTL_SEC, 300, 6
 const ESCROW_MAX = env.PEER_ESCROW_MAX_ATOMIC || String(ESCROW_MAX_ATOMIC);
 // Неснижаемый остаток посредника: столько денег держим сверх обещанных.
 const ESCROW_RESERVE = env.PEER_ESCROW_RESERVE_ATOMIC || String(ESCROW_RESERVE_ATOMIC);
+// Настоящий залог продавца: посредник ищет перевод залога в цепи, без него
+// на хранение не берёт, а после расчёта возвращает или взыскивает его.
+// По умолчанию выключен: без флага поведение прежнее.
+const ESCROW_BOND = env.PEER_ESCROW_BOND === '1';
 
 // Пока сделки включены, пиру платит только лента сделок — по подписанной
 // квитанции. Иначе модель платит «за разговор» вторым переводом на ту же сумму.
@@ -1354,8 +1359,14 @@ async function getDealLane() {
       if (!ESCROW_PEER || ESCROW_PEER.address !== address) throw new Error('escrow_peer_not_configured');
       await postDeal(ESCROW_PEER.url, artifact);
     },
+    // Залог уходит посреднику: его адрес разрешён наравне с пирами, но только
+    // он, а не любой получатель из артефакта.
     pay: (intent) => executeAutonomousPayment({
-      intent, policy: DEAL_PAYMENT_POLICY, adapter, ledgerPath: DEAL_SPEND_LEDGER,
+      intent, adapter, ledgerPath: DEAL_SPEND_LEDGER,
+      policy: { ...DEAL_PAYMENT_POLICY,
+        allowedRecipients: [...new Set([...DEAL_PAYMENT_POLICY.allowedRecipients,
+          ...(intent.recipient && ESCROW_PEER && intent.recipient === ESCROW_PEER.address
+            ? [intent.recipient] : [])])] },
     }),
     // Продавец ищет перевод по memo сделки сам: txid покупателя ему не нужен.
     // Окно — от квитанции (с запасом на расхождение часов), а не «последние 100 блоков».
@@ -1396,6 +1407,7 @@ async function getEscrowDesk() {
     ttlSec: ESCROW_TTL,
     maxAtomic: ESCROW_MAX,
     reserveAtomic: ESCROW_RESERVE,
+    bondOn: ESCROW_BOND,
     // Баланс нужен, чтобы не брать сделку без запаса на возврат.
     getBalance: async () => {
       const bal = await adapter.getBalance({ address: adapter.address });
@@ -1411,6 +1423,27 @@ async function getEscrowDesk() {
       policy: { ...DEAL_PAYMENT_POLICY,
         allowedRecipients: [...new Set([...DEAL_PAYMENT_POLICY.allowedRecipients, intent.recipient])] },
     }),
+    // Залог продавца ищем от адреса продавца и по своему memo: иначе залог
+    // сойдёт за оплату.
+    findBondPayment: async ({ dealId, offer }) => {
+      if (!offer?.bondAtomic) return null;
+      const days = escrowMemoDays(offer, Math.floor(Date.now() / 1000));
+      const sinceSec = Math.floor(Number(offer.issuedAt)) - 900;
+      for (const day of days) {
+        let memo;
+        try { memo = escrowBondMemoFor(dealId, day); } catch { continue; }
+        let found = null;
+        try {
+          found = await findIncomingPayment({ nodeUrl: NODE, address: offer.to, memo,
+            ...(Number.isFinite(sinceSec) ? { sinceSec } : {}) });
+        } catch { found = null; }
+        if (!found) continue;
+        const units = Math.round(Number(found.amountAgt) * 100_000_000);
+        return { txid: found.txid, height: found.height,
+          amountAtomic: Number.isFinite(units) ? String(units) : null };
+      }
+      return null;
+    },
     // Memo содержит день, поэтому проверяем каждый день от оффера до сегодня.
     findPayment: async ({ dealId, days, sinceMs }) => {
       const list = Array.isArray(days) && days.length ? days : [utcDay(Date.now())];
@@ -1431,7 +1464,7 @@ async function getEscrowDesk() {
     },
   });
   journal({ action: 'escrow_desk', ttlSec: ESCROW_TTL, maxAtomic: String(ESCROW_MAX),
-    reserveAtomic: String(ESCROW_RESERVE) });
+    reserveAtomic: String(ESCROW_RESERVE), bondOn: ESCROW_BOND });
   return escrowDesk;
 }
 
@@ -2182,11 +2215,14 @@ export function buildDealProof({ dealId, rows = [], now = Date.now() } = {}) {
     if (!Number.isSafeInteger(entry.height) && Number.isSafeInteger(height)) entry.height = height;
   };
   for (const row of list) {
-    if (!['paid', 'seller_paid', 'escrow_paid', 'escrow_blocked', 'payment_blocked', 'paid_height'].includes(row.kind)) continue;
+    if (!['paid', 'seller_paid', 'escrow_paid', 'escrow_blocked', 'payment_blocked', 'paid_height',
+      'bond_paid'].includes(row.kind)) continue;
     // paid_height повторяет txid оплаты: у неё есть высота, но нет вида.
     addTx(row.txid, row.kind === 'paid_height' ? null : row.kind, row.height);
   }
   if (escrow.settle?.txid) addTx(escrow.settle.txid, 'escrow_' + escrow.settle.kind, null);
+  // Залог продавца: перевод залога посреднику и его возврат или взыскание.
+  if (escrow.bond?.txid) addTx(escrow.bond.txid, 'bond_seen', null);
 
   const delivery = status.ok && status.delivery ? status.delivery : ofType('delivery');
   const deliveryRow = list.find((r) => r.kind === 'artifact' && r.type === 'delivery');
@@ -2198,7 +2234,9 @@ export function buildDealProof({ dealId, rows = [], now = Date.now() } = {}) {
     priceAtomic: offer?.priceAtomic || null, task: offer?.task || null,
     // Залог продавца: что покупатель требует и что продавец подписал.
     bond: { requiredAtomic: offer?.bondAtomic ?? null,
-      committedAtomic: (status.ok ? status.accept : ofType('accept'))?.bondAtomic ?? null },
+      committedAtomic: (status.ok ? status.accept : ofType('accept'))?.bondAtomic ?? null,
+      seenTxid: escrow.bond?.txid || null,
+      paidTo: list.filter((r) => r.kind === 'bond_paid').at(-1)?.to || null },
     escrow: { address: offer?.escrow || null, ...escrow },
     delivery: delivery ? { resultHash: delivery.resultHash, resultSize: delivery.resultSize,
       payloadSeen: Boolean(deliveryRow?.payload) } : null,

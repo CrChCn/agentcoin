@@ -240,7 +240,8 @@ test('GET /deal/<id>/proof: пакет проверяется без парол�
     assert.equal(proof.parties.seller, s.seller.address);
     assert.equal(proof.priceAtomic, PRICE);
     // Залог виден в пакете: в этой сделке его нет.
-    assert.deepEqual(proof.bond, { requiredAtomic: null, committedAtomic: null });
+    assert.deepEqual(proof.bond,
+      { requiredAtomic: null, committedAtomic: null, seenTxid: null, paidTo: null });
     assert.equal(proof.chain.offer.dealId, offer.dealId);
     assert.equal(proof.chain.receipt.amountAtomic, PRICE);
     assert.equal(proof.delivery.resultHash, delivery.resultHash);

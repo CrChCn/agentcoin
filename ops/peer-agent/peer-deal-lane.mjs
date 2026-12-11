@@ -449,6 +449,26 @@ export function createDealLane({
           return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId), reason: 'offer_bond_too_big' };
         }
       }
+      // Залог с эскроу — настоящие деньги: продавец сам отправляет его
+      // посреднику до согласия. Без этого посредник не возьмёт на хранение.
+      if (status.offer.bondAtomic !== undefined && status.offer.escrow) {
+        const sent = list.some((r) => r.dealId === dealId && r.kind === 'bond_sent');
+        if (!sent) {
+          let bondOut;
+          try {
+            bondOut = await pay({ id: 'bond:' + dealId, recipient: status.offer.escrow,
+              amountAtomic: String(status.offer.bondAtomic) }, { dealId, bond: true });
+          } catch { bondOut = { submitted: false, reason: 'payment_error' }; }
+          const bondTxid = typeof bondOut?.txid === 'string' && /^[0-9a-f]{64}$/.test(bondOut.txid)
+            ? bondOut.txid : null;
+          const why = bondTxid ? null : (bondOut?.reason || 'payment_blocked');
+          append({ kind: 'bond_sent', at: now(), dealId, txid: bondTxid, reason: why,
+            payee: status.offer.escrow, amountAtomic: String(status.offer.bondAtomic) });
+          if (!bondTxid) return { action: 'deal_bond_blocked', dealId, short: shortDeal(dealId), reason: why };
+          return { action: 'deal_bond_sent', dealId, short: shortDeal(dealId), txid: bondTxid,
+            amountAtomic: String(status.offer.bondAtomic), payee: status.offer.escrow };
+        }
+      }
       let accept;
       let delivery;
       const payload = resultFromFacts(getFacts(), { at: new Date(now()).toISOString() });
@@ -548,9 +568,9 @@ export function createDealLane({
       offer = createOffer({
         ...signer, to: target.address, task, priceAtomic, ttlSec, now: now(),
         ...(useEscrow ? { escrow: escrowAddress } : {}),
-        // Залог — только для прямых платежей: с эскроу деньги уже заперты
-        // у посредника, второй залог ничего не добавляет.
-        ...(bondOk && !useEscrow ? { bondAtomic: bond } : {}),
+        // Залог работает и с эскроу: посредник сам проверит перевод залога
+        // и вернёт его после расчёта. Без эскроу это подписанное обещание.
+        ...(bondOk ? { bondAtomic: bond } : {}),
       });
     } catch (e) {
       return { action: 'deal_offer_failed', reason: String(e?.message || 'offer_failed').slice(0, 120) };

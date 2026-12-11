@@ -42,6 +42,8 @@ const SIGNED = {
   escrow_hold: ['v', 'type', 'dealId', 'from', 'pub', 'buyer', 'seller', 'amountAtomic', 'refundAt', 'issuedAt'],
   escrow_release: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'amountAtomic', 'issuedAt'],
   escrow_settle: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'amountAtomic', 'txid', 'kind', 'issuedAt'],
+  // Залог продавца: посредник видел перевод продавца и называет его txid.
+  escrow_bond: ['v', 'type', 'dealId', 'from', 'pub', 'seller', 'buyer', 'amountAtomic', 'txid', 'issuedAt'],
 };
 
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
@@ -63,6 +65,14 @@ export function escrowMemoFor(dealId, day) {
   const id = String(dealId || '');
   if (!DEAL_ID_RE.test(id)) throw new Error('escrow_deal_id_invalid');
   return 'peerpay:' + paymentIntentKey('escrow:' + id, day).slice(0, 16);
+}
+
+// Memo залога продавца. Пространство ключей отдельное: иначе поиск оплаты
+// продавца нашёл бы залог и счёл его оплатой.
+export function escrowBondMemoFor(dealId, day) {
+  const id = String(dealId || '');
+  if (!DEAL_ID_RE.test(id)) throw new Error('escrow_deal_id_invalid');
+  return 'peerpay:' + paymentIntentKey('bond:' + id, day).slice(0, 16);
 }
 
 // Дни от оффера до сегодня включительно: старые дни тоже нужны, если оплата
@@ -224,12 +234,46 @@ export function verifySettle(settle, { offer, now = Date.now() } = {}) {
   return { ok: true, dealId: settle.dealId, to: settle.to, txid: settle.txid, kind: settle.kind };
 }
 
-/* Состояние эскроу по сделке: есть ли хранение, разрешение и расчёт. */
+// Посредник увидел залог продавца в цепи и подписал это.
+export function createBondSeen({ signer, offer, txid, now = Date.now() } = {}) {
+  if (!signer?.privKey) throw new Error('escrow_signer_required');
+  if (!offer || typeof offer !== 'object') throw new Error('escrow_offer_required');
+  if (offer.escrow !== signer.address) throw new Error('escrow_signer_not_escrow');
+  const amount = String(offer.bondAtomic ?? '');
+  if (!AMOUNT_RE.test(amount)) throw new Error('escrow_bond_invalid');
+  if (!TXID_RE.test(String(txid || ''))) throw new Error('escrow_txid_invalid');
+  return signArtifact('escrow_bond', {
+    dealId: offer.dealId, from: signer.address, pub: signer.pub,
+    seller: offer.to, buyer: offer.from, amountAtomic: amount, txid: String(txid),
+    issuedAt: Math.floor(now / 1000),
+  }, signer);
+}
+
+export function verifyBondSeen(bond, { offer, now = Date.now() } = {}) {
+  const out = verifyCommon(bond, 'escrow_bond', now);
+  if (!out.ok) return out;
+  if (!offer) return { ok: false, reason: 'escrow_offer_missing' };
+  if (bond.dealId !== offer.dealId) return { ok: false, reason: 'escrow_deal_mismatch' };
+  if (bond.from !== offer.escrow) return { ok: false, reason: 'escrow_signer_not_escrow' };
+  if (bond.seller !== offer.to || bond.buyer !== offer.from) return { ok: false, reason: 'escrow_parties_mismatch' };
+  if (offer.bondAtomic === undefined || String(bond.amountAtomic) !== String(offer.bondAtomic)) {
+    return { ok: false, reason: 'escrow_bond_amount_mismatch' };
+  }
+  if (!TXID_RE.test(String(bond.txid || ''))) return { ok: false, reason: 'escrow_txid_invalid' };
+  return { ok: true, dealId: bond.dealId, txid: bond.txid, amountAtomic: bond.amountAtomic };
+}
+
+function bondEnough(found, offer) {
+  if (found?.amountAtomic == null) return true;
+  try { return BigInt(String(found.amountAtomic)) >= BigInt(String(offer.bondAtomic)); } catch { return false; }
+}
+
+/* Состояние эскроу по сделке: есть ли хранение, разрешение, расчёт и залог. */
 export function escrowState(artifacts) {
   const list = Array.isArray(artifacts) ? artifacts.filter((a) => a && typeof a === 'object') : [];
   const ofType = (t) => list.find((a) => a.type === t);
   return { hold: ofType('escrow_hold') || null, release: ofType('escrow_release') || null,
-    settle: ofType('escrow_settle') || null };
+    settle: ofType('escrow_settle') || null, bond: ofType('escrow_bond') || null };
 }
 
 function readRows(file) {
@@ -257,6 +301,7 @@ export function createEscrowDesk({
   findPayment = async () => null,
   ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, insuranceSec = ESCROW_INSURANCE_SEC,
   reserveAtomic = ESCROW_RESERVE_ATOMIC, getBalance = null, buy = false,
+  bondOn = false, findBondPayment = null,
   now = Date.now, journal = () => {},
 } = {}) {
   if (!file || typeof file !== 'string') throw new Error('escrow_file_required');
@@ -369,12 +414,62 @@ export function createEscrowDesk({
       freeAtomic, runwayDeals, accepting, maxAtomic: step.toString() };
   }
 
+  // Залог: возврат продавцу после расчёта по сделке или взыскание в пользу
+  // покупателя при возврате. Это отдельный перевод, не цена.
+  async function payBond({ offer, to, kind }) {
+    const dealId = offer.dealId;
+    const amount = String(offer.bondAtomic);
+    let result;
+    try {
+      result = await pay({ id: (kind === 'release' ? 'bondreturn:' : 'bondclaim:') + dealId,
+        recipient: to, amountAtomic: amount }, { dealId, kind: 'bond_' + kind });
+    } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
+    const txid = TXID_RE.test(String(result?.txid || '')) ? String(result.txid) : '';
+    if (!txid) {
+      const why = result?.reason || 'escrow_bond_pay_failed';
+      journal({ action: 'escrow_bond_blocked', dealId, reason: why, to, amountAtomic: amount });
+      return { action: 'escrow_bond_blocked', dealId, short: shortDeal(dealId), reason: why, to, amountAtomic: amount };
+    }
+    appendRow(file, { kind: 'bond_paid', at: now(), dealId, txid, to, amountAtomic: amount, bondKind: kind });
+    journal({ action: 'escrow_bond_paid', dealId, short: shortDeal(dealId), txid, to, amountAtomic: amount, bondKind: kind });
+    return { action: 'escrow_bond_paid', dealId, short: shortDeal(dealId), txid, to, amountAtomic: amount, bondKind: kind };
+  }
+
   async function step() {
     const holdLimit = BigInt(String(maxAtomic));
     const nowSec = Math.floor(now() / 1000);
     for (const [dealId, offer] of offersMine()) {
-      const { hold, release, settle } = escrowState(rows().filter((r) => r.dealId === dealId).map((r) => r.artifact));
-      if (settle) continue;
+      const all = rows();
+      const { hold, release, settle, bond } = escrowState(all.filter((r) => r.dealId === dealId).map((r) => r.artifact));
+      // Оффер с залогом: посредник ждёт перевод продавца и подписывает факт.
+      const bondRequired = bondOn && offer.bondAtomic !== undefined;
+      if (bondRequired && !bond && !settle && typeof findBondPayment === 'function') {
+        let found = null;
+        try { found = await findBondPayment({ dealId, offer }); } catch { found = null; }
+        if (found?.txid && bondEnough(found, offer)) {
+          const next = createBondSeen({ signer, offer, txid: found.txid, now: now() });
+          for (const address of [offer.from, offer.to]) {
+            const url = peerUrl(address);
+            if (!url) continue;
+            try { await post(url, next); } catch { /* повторим на следующем шаге */ }
+          }
+          append(next);
+          journal({ action: 'escrow_bond_seen', dealId, short: shortDeal(dealId),
+            amountAtomic: String(offer.bondAtomic), txid: found.txid });
+          return { action: 'escrow_bond_seen', dealId, short: shortDeal(dealId),
+            amountAtomic: String(offer.bondAtomic), txid: found.txid };
+        }
+      }
+      if (settle) {
+        // Сделка рассчитана: залог возвращается продавцу после выпуска и
+        // уходит покупателю при возврате. Один перевод на сделку.
+        if (bondRequired && bond && !all.some((r) => r.dealId === dealId && r.kind === 'bond_paid')) {
+          const out = await payBond({ offer, to: settle.kind === 'release' ? offer.to : offer.from,
+            kind: settle.kind });
+          if (out) return out;
+        }
+        continue;
+      }
       if (!hold) {
         // Страховка: деньги у посредника есть, а хранения нет дольше суток.
         // Возвращаем покупателю по найденному платежу, ждать подписи некому.
@@ -395,6 +490,9 @@ export function createEscrowDesk({
         }
         // Выше потолка на хранение не берём: ждём страховку.
         if (BigInt(offer.priceAtomic) > holdLimit) continue;
+        // Без залога продавца на хранение не берём: продавец ещё ничего
+        // не поставил на кон.
+        if (bondRequired && !bond) continue;
         // Нет свободного запаса — новые сделки не берём. Выпуск и возврат
         // по уже взятым сделкам идут всегда: они про уже обещанные деньги.
         const cash = await funds();
@@ -464,6 +562,8 @@ export function createEscrowDesk({
     let held = 0;
     let released = 0;
     let refunded = 0;
+    let bondsSeen = 0;
+    let bondsPaid = 0;
     let heldAtomic = 0n;
     for (const dealId of offers.keys()) {
       const { hold, settle } = escrowState(list.filter((r) => r.dealId === dealId).map((r) => r.artifact));
@@ -474,9 +574,14 @@ export function createEscrowDesk({
       if (settle?.kind === 'release') released += 1;
       if (settle?.kind === 'refund') refunded += 1;
     }
-    return { held, released, refunded, heldAtomic: heldAtomic.toString(), deals: offers.size };
+    for (const row of list) {
+      if (row.type === 'escrow_bond') bondsSeen += 1;
+      if (row.kind === 'bond_paid') bondsPaid += 1;
+    }
+    return { held, released, refunded, heldAtomic: heldAtomic.toString(), deals: offers.size,
+      bondsSeen, bondsPaid };
   }
 
   return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic), insuranceSec,
-    reserveAtomic: String(reserveAtomic) }, step, summary, funds, append };
+    reserveAtomic: String(reserveAtomic), bondOn }, step, summary, funds, append };
 }

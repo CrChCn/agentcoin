@@ -27,6 +27,9 @@
 - Адреса для будущего пула и порядок шагов — `docs/AGENT-TRADING-STACK.md`,
   раздел 5.
 
+Пошаговая инструкция деплоя `twAGT` на Base Sepolia:
+`docs/TWAGT-DEPLOY-CHECKLIST.md`.
+
 ## Как собрать
 
 ```sh

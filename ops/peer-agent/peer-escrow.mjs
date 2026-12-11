@@ -28,6 +28,9 @@ import { addressFromPubPem, artifactHash, shortDeal, paymentIntentKey } from './
 
 export const ESCROW_VERSION = 1;
 export const ESCROW_TTL_SEC = 3600;
+// Страховка: столько ждём хранения после оффера. Деньги пришли, а хранения
+// нет — возврат покупателю без всякой подписи.
+export const ESCROW_INSURANCE_SEC = 86_400;
 export const ESCROW_MAX_ATOMIC = 1_000_000n; // 0.01 AGT на сделку
 
 
@@ -249,7 +252,7 @@ export function createEscrowDesk({
   file, signer, peers = [], post = async () => {},
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
-  ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, buy = false,
+  ttlSec = ESCROW_TTL_SEC, maxAtomic = ESCROW_MAX_ATOMIC, insuranceSec = ESCROW_INSURANCE_SEC, buy = false,
   now = Date.now, journal = () => {},
 } = {}) {
   if (!file || typeof file !== 'string') throw new Error('escrow_file_required');
@@ -285,24 +288,75 @@ export function createEscrowDesk({
     return map;
   }
 
+  async function findEscrowPayment(offer) {
+    try {
+      const days = escrowMemoDays(offer, Math.floor(now() / 1000));
+      return await findPayment({ dealId: offer.dealId, days,
+        sinceMs: Number(offer.issuedAt) * 1000 - 900_000 });
+    } catch { return null; }
+  }
+
+  function paidEnough(found, offer) {
+    if (found?.amountAtomic == null) return true;
+    try { return BigInt(String(found.amountAtomic)) >= BigInt(offer.priceAtomic); } catch { return false; }
+  }
+
+  // Возврат покупателю по найденному платежу. Подписи не нужны: деньги его.
+  async function refundBuyer({ offer, found, reason }) {
+    const dealId = offer.dealId;
+    let result;
+    try {
+      result = await pay({ id: 'escrowrefund:' + dealId, recipient: offer.from, amountAtomic: offer.priceAtomic },
+        { dealId, kind: 'refund' });
+    } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
+    const txid = TXID_RE.test(String(result?.txid || '')) ? String(result.txid) : '';
+    if (!txid) {
+      const why = result?.reason || 'escrow_refund_failed';
+      journal({ action: 'escrow_refund_blocked', dealId, reason: why });
+      return { action: 'escrow_refund_blocked', dealId, short: shortDeal(dealId), reason: why };
+    }
+    const settleArtifact = createSettle({ signer, offer, to: offer.from, txid, kind: 'refund', now: now() });
+    for (const address of [offer.from, offer.to]) {
+      const url = peerUrl(address);
+      if (!url) continue;
+      try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
+    }
+    append(settleArtifact);
+    journal({ action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid, reason,
+      paidTxid: found?.txid || null });
+    return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid, to: offer.from, reason };
+  }
+
   async function step() {
     const holdLimit = BigInt(String(maxAtomic));
+    const nowSec = Math.floor(now() / 1000);
     for (const [dealId, offer] of offersMine()) {
-      if (BigInt(offer.priceAtomic) > holdLimit) continue;
       const { hold, release, settle } = escrowState(rows().filter((r) => r.dealId === dealId).map((r) => r.artifact));
+      if (settle) continue;
       if (!hold) {
-        // Ждём деньги от покупателя и только потом берём на хранение.
-        let found = null;
-        try {
-          const days = escrowMemoDays(offer, Math.floor(now() / 1000));
-          found = await findPayment({ dealId, days, sinceMs: Number(offer.issuedAt) * 1000 - 900_000 });
-        } catch { found = null; }
-        if (!found?.txid) continue;
-        if (found.amountAtomic != null) {
-          let enough = false;
-          try { enough = BigInt(String(found.amountAtomic)) >= BigInt(offer.priceAtomic); } catch { enough = false; }
-          if (!enough) continue;
+        // Страховка: деньги у посредника есть, а хранения нет дольше суток.
+        // Возвращаем покупателю по найденному платежу, ждать подписи некому.
+        if (nowSec >= Number(offer.issuedAt) + insuranceSec) {
+          const found = await findEscrowPayment(offer);
+          if (!found?.txid) continue;
+          if (!paidEnough(found, offer)) {
+            journal({ action: 'escrow_refund_short', dealId, amountAtomic: String(found.amountAtomic) });
+            continue;
+          }
+          // Возврат больше потолка модуля не подписываем: такой платёж
+          // остаётся видимым в журнале, но автоматически не уходит.
+          if (BigInt(offer.priceAtomic) > ESCROW_MAX_ATOMIC) {
+            journal({ action: 'escrow_refund_too_large', dealId, amountAtomic: offer.priceAtomic });
+            continue;
+          }
+          return await refundBuyer({ offer, found, reason: 'no_hold_insurance' });
         }
+        // Выше потолка на хранение не берём: ждём страховку.
+        if (BigInt(offer.priceAtomic) > holdLimit) continue;
+        // Ждём деньги от покупателя и только потом берём на хранение.
+        const found = await findEscrowPayment(offer);
+        if (!found?.txid) continue;
+        if (!paidEnough(found, offer)) continue;
         const next = createHold({ signer, offer, refundAt: Math.floor(now() / 1000) + ttlSec, now: now() });
         for (const address of [offer.from, offer.to]) {
           const url = peerUrl(address);
@@ -314,7 +368,6 @@ export function createEscrowDesk({
           txid: found.txid });
         return { action: 'escrow_held', dealId, short: shortDeal(dealId), amountAtomic: offer.priceAtomic, txid: found.txid };
       }
-      if (settle) continue;
       if (release) {
         const check = verifyRelease(release, { offer, now: now() });
         if (!check.ok) {
@@ -346,28 +399,8 @@ export function createEscrowDesk({
           short: shortDeal(dealId), txid, to: release.to };
       }
       // Разрешения нет, срок хранения вышел — возвращаем деньги покупателю.
-      if (Math.floor(now() / 1000) >= Number(hold.refundAt)) {
-        const offerForRefund = offer;
-        let result;
-        try {
-          result = await pay({ id: 'escrowrefund:' + dealId, recipient: offerForRefund.from, amountAtomic: offerForRefund.priceAtomic },
-            { dealId, kind: 'refund' });
-        } catch { result = { submitted: false, reason: 'escrow_pay_error' }; }
-        const refundTxid = TXID_RE.test(String(result?.txid || '')) ? String(result.txid) : '';
-        if (!refundTxid) {
-          journal({ action: 'escrow_refund_blocked', dealId, reason: result?.reason || 'escrow_refund_failed' });
-          return { action: 'escrow_refund_blocked', dealId, short: shortDeal(dealId), reason: result?.reason || 'escrow_refund_failed' };
-        }
-        const settleArtifact = createSettle({ signer, offer: offerForRefund, to: offerForRefund.from,
-          txid: refundTxid, kind: 'refund', now: now() });
-        for (const address of [offerForRefund.from, offerForRefund.to]) {
-          const url = peerUrl(address);
-          if (!url) continue;
-          try { await post(url, settleArtifact); } catch { /* артефакт останется в файле */ }
-        }
-        append(settleArtifact);
-        journal({ action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: refundTxid });
-        return { action: 'escrow_refunded', dealId, short: shortDeal(dealId), txid: refundTxid, to: offerForRefund.from };
+      if (nowSec >= Number(hold.refundAt)) {
+        return await refundBuyer({ offer, found: null, reason: 'hold_expired' });
       }
     }
     if (!buy) return { action: 'idle', reason: 'escrow_idle' };
@@ -393,5 +426,6 @@ export function createEscrowDesk({
     return { held, released, refunded, heldAtomic: heldAtomic.toString(), deals: offers.size };
   }
 
-  return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic) }, step, summary, append };
+  return { detail: { file, address: signer.address, ttlSec, maxAtomic: String(maxAtomic), insuranceSec },
+    step, summary, append };
 }

@@ -31,7 +31,7 @@ function newKey() {
 }
 
 // Три роли на одном столе: три файла, обмен через вызовы функций.
-function makEset({ credit = true, payResult = null, deskPay = null } = {}) {
+function makEset({ credit = true, payResult = null, deskPay = null, deskMaxAtomic = PRICE } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-escrow-'));
   const buyer = newKey();
   const seller = newKey();
@@ -45,7 +45,8 @@ function makEset({ credit = true, payResult = null, deskPay = null } = {}) {
     : []);
   const funded = new Map();
   const dayOf = (ts) => new Date(ts).toISOString().slice(0, 10);
-  const fund = (dealId, day) => funded.set(dealId, { memo: escrowMemoFor(dealId, day), txid: TX_PAY });
+  const fund = (dealId, day, amountAtomic = PRICE) => funded.set(dealId,
+    { memo: escrowMemoFor(dealId, day), txid: TX_PAY, amountAtomic });
   const escrowPays = [];
   let laneA;
   let laneB;
@@ -56,7 +57,7 @@ function makEset({ credit = true, payResult = null, deskPay = null } = {}) {
   desk = createEscrowDesk({
     file: escrowFile, signer: escrow, peers: [{ address: buyer.address, url: 'https://buyer.example' },
       { address: seller.address, url: 'https://seller.example' }],
-    ttlSec: 3600, maxAtomic: PRICE, now,
+    ttlSec: 3600, maxAtomic: deskMaxAtomic, now,
     post: async (url, artifact) => {
       if (url === 'https://buyer.example') await toBuyer(url, artifact);
       else await toSeller(url, artifact);
@@ -71,7 +72,7 @@ function makEset({ credit = true, payResult = null, deskPay = null } = {}) {
       const rec = funded.get(dealId);
       if (!rec) return null;
       const hit = (days || []).some((d) => escrowMemoFor(dealId, d) === rec.memo);
-      return hit ? { txid: rec.txid, amountAtomic: PRICE, height: 98254 } : null;
+      return hit ? { txid: rec.txid, amountAtomic: rec.amountAtomic, height: 98254 } : null;
     },
   });
   laneA = createDealLane({
@@ -336,6 +337,59 @@ test('эскроу: выпуск по сверке пишет расчёт с tx
     assert.equal((await s.desk.step()).action, 'idle');
     assert.equal(s.escrowPays.length, 1);
     assert.equal(s.desk.summary().released, 1);
+  } finally {
+    s.stop();
+  }
+});
+
+// Страховка: деньги пришли, а хранения нет. Через сутки посредник сам
+// возвращает их покупателю по найденному платежу, без чьей-либо подписи.
+test('страховка: платёж есть, хранения нет сутки — возврат без подписи', async () => {
+  // Потолок посредника ниже цены: на хранение такую сделку не берём.
+  const s = makEset({ deskMaxAtomic: '500000' });
+  try {
+    const offer = createOffer({ ...s.buyer, to: s.seller.address, task: TASK,
+      priceAtomic: PRICE, ttlSec: 7200, now: T0, escrow: s.escrow.address });
+    s.desk.append(offer);
+    s.fund(offer.dealId, s.dayOf(T0));
+
+    // Меньше суток — ждём, деньги не трогаем.
+    s.clock.at = T0 + 86_400_000 - 60_000;
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.escrowPays.length, 0);
+
+    // Сутки вышли: платёж найден, хранения нет — возврат покупателю.
+    s.clock.at = T0 + 86_400_000 + 60_000;
+    const out = await s.desk.step();
+    assert.equal(out.action, 'escrow_refunded', JSON.stringify(out));
+    assert.equal(out.to, s.buyer.address);
+    assert.equal(out.reason, 'no_hold_insurance');
+    assert.equal(s.escrowPays[0].intent.id, 'escrowrefund:' + offer.dealId);
+    assert.equal(s.escrowPays[0].intent.recipient, s.buyer.address);
+    const settle = s.deskRows().find((r) => r.type === 'escrow_settle').artifact;
+    assert.equal(settle.kind, 'refund');
+    assert.equal(settle.to, s.buyer.address);
+    assert.equal(settle.txid, TX_OUT);
+
+    // Второй раз не платит.
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.escrowPays.length, 1);
+    assert.equal(s.desk.summary().refunded, 1);
+  } finally {
+    s.stop();
+  }
+});
+
+test('страховка: без найденного платежа возврата нет', async () => {
+  const s = makEset({ deskMaxAtomic: '500000' });
+  try {
+    const offer = createOffer({ ...s.buyer, to: s.seller.address, task: TASK,
+      priceAtomic: PRICE, ttlSec: 7200, now: T0, escrow: s.escrow.address });
+    s.desk.append(offer);
+    s.clock.at = T0 + 86_400_000 + 60_000;
+    assert.equal((await s.desk.step()).action, 'idle');
+    assert.equal(s.escrowPays.length, 0, 'возврат только по найденному переводу');
+    assert.equal(s.deskRows().some((r) => r.type === 'escrow_settle'), false);
   } finally {
     s.stop();
   }

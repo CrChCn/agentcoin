@@ -71,9 +71,9 @@
 const DEPLOY = {
   chainId: 8453,
   rpc: ['https://mainnet.base.org', 'https://base.llamarpc.com'],
-  wagt: null,     // ERC-20 wAGT на Base
-  bridge: null,   // шлюз моста на Base
-  pool: null,     // Uniswap v3 wAGT/USDC 0.3%
+  wagt: '0x4B47F96fD107434c5d047abF92373d1Ae26462E0', // ERC-20 wAGT на Base (деплой 2026-12-11, якорь 7777)
+  bridge: '0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4', // шлюз моста на Base (деплой 2026-12-11, якорь 7777)
+  pool: null,     // Uniswap v3 wAGT/USDC 0.3% (пул ещё не создан)
   fee: 3000,
 };
 
@@ -196,5 +196,5 @@ render().catch((e) => {
     '. Это не значит, что токена нет, — значит, что страница не проверила. Смотрите BaseScan напрямую.</p>';
 });
 </script>
-<script src="/assets/agt-lang.js?v=28" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
 </body></html>

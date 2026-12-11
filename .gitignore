@@ -95,6 +95,13 @@ backup-zoo-*/
 .env.*
 *.env
 !.env.example
+# Мост wAGT → Base: bridge/env.base содержит приватный ключ деплоера
+env.base
+# Сборка hardhat в bridge/ (артефакты и кеш пересоздаются командой compile)
+bridge/artifacts/
+bridge/cache/
+bridge/env.base
+!bridge/env.base.example
 .hb-addr.txt
 sshkey.id
 sshkey.id.*

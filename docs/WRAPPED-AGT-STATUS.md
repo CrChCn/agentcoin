@@ -8,7 +8,7 @@
 | `tools/wagt-cycle/contracts/WAGT.sol` | Wrapped AGT (test) / `wAGT` | только адрес `bridge`; повтор `depositId` → `deposit_replayed` | локальный hardhat, chainId 31337 | мостовой токен прототипа |
 | `tools/wagt-cycle/contracts/TAGT.sol` | Test counterparty (test) / `tAGT` | любой, метод `faucet` | локальный hardhat | контр-токен для пула |
 | `tools/wagt-cycle/contracts/WrappedAgentCoinTest.sol` | Wrapped AgentCoin Test / `twAGT` | оператор (`Ownable`), лимит на операцию, потолок выпуска, пауза минта | нигде | версия контракта из Remix, с ограничениями |
-| `bridge/contracts/WrappedAGT.sol`, `BridgeGateway.sol` | WrappedAGT / BridgeGateway | роль `GATEWAY_ROLE`; выпуск m-of-n через `BridgeGateway` | локально, `bridge/deployments/hardhat.json` | боевой мост v1. Исходники восстановлены из `build-info`, сборка совпадает с артефактами байт-в-байт |
+| `bridge/contracts/WrappedAGT.sol`, `BridgeGateway.sol` | WrappedAGT / BridgeGateway | роль `GATEWAY_ROLE`; выпуск m-of-n через `BridgeGateway` | локально, `bridge/deployments/hardhat.json`; **Base mainnet** — см. раздел ниже | боевой мост v1. Исходники восстановлены из `build-info`, сборка совпадает с артефактами байт-в-байт |
 
 ## Правила, которые из этого следуют
 
@@ -42,10 +42,33 @@ TWAGT_MAX_SUPPLY=1000 TWAGT_MAX_MINT=100 npm run deploy:twagt
 Для Base Sepolia — сначала мост `https://bridge.base.org` (Sepolia → Base
 Sepolia), потом та же команда без `TWAGT_CHAIN_ID`.
 
+## Мост в Base mainnet (задеплоен 2026-12-11)
+
+Сеть Base, chainId `8453`. Артефакт: `bridge/deployments/base.json`.
+
+| Контракт | Адрес | Транзакция |
+| --- | --- | --- |
+| `WrappedAGT` (Wrapped AGT / `wAGT`, 18 знаков) | `0x4B47F96fD107434c5d047abF92373d1Ae26462E0` | `0xf2ed4766…f4a606` |
+| `BridgeGateway` | `0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4` | `0x8ea8ee91…b042cf` |
+
+Параметры, прочитанные из контрактов после деплоя: `threshold` = 3 из 5
+подписантов, `dstChainId` = 8453, `agentcoinChainId` = 7777 (якорь сети
+источника; релеер обязан использовать то же число),
+лимиты 1000 / 10000 / 100000 AGT, `mintPaused` = false,
+`totalSupply` = 0, `totalMinted` = 0.
+
+Первый деплой (якорь `0`, wAGT `0xB51Fd860…5Baee1`, шлюз
+`0x35aE610F…c11418`) не используется: `agentcoinChainId` в контракте
+неизменяем, поэтому при смене якоря адреса стали другими.
+
+Что это значит: контракты живые, но выпуска нет. Пока в хранилище
+моста не положен настоящий AGT, любой выпуск wAGT ничем не обеспечен.
+Создание пула на DEX и включение релеера — отдельный шаг.
+
 ## Чего ещё нет
 
-- Ни один из токенов не развёрнут на Sepolia или Base. Есть только
-  локальная сеть hardhat.
+- На Sepolia и Base Sepolia мост не развёрнут. На Base mainnet мост
+  развёрнут, но хранилище AGT не наполнено и релеер не включён.
 - Пула на живом DEX нет. Локальный пул `TestPool.sol` повторяет математику
   Uniswap V2 (`x*y=k`, комиссия 0.3%), но это не Uniswap.
 - Адреса для будущего пула и порядок шагов — `docs/AGENT-TRADING-STACK.md`,

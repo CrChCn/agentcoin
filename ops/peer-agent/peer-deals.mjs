@@ -48,8 +48,8 @@ const AMOUNT_RE = /^[1-9][0-9]*$/;
 // Порядок полей фиксирован: подпись не зависит от порядка ключей в JSON,
 // который прислал другой агент.
 const SIGNED_FIELDS = {
-  offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce', 'escrow'],
-  accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt'],
+  offer: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'task', 'priceAtomic', 'issuedAt', 'expiresAt', 'nonce', 'escrow', 'bondAtomic'],
+  accept: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'offerHash', 'issuedAt', 'expiresAt', 'bondAtomic'],
   delivery: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'acceptHash', 'resultHash', 'resultSize', 'issuedAt'],
   receipt: ['v', 'type', 'dealId', 'from', 'pub', 'to', 'deliveryHash', 'amountAtomic', 'issuedAt', 'expiresAt'],
   // Расписка о долге: подписана покупателем, привязана к поставке.
@@ -238,6 +238,7 @@ function verifyCommon(artifact, kind, { now = Date.now(), expiredReason = '' } =
 
 export function createOffer({
   privKey, pub, address, to, task, priceAtomic, ttlSec = 3600, now = Date.now(), nonce, escrow,
+  bondAtomic,
 } = {}) {
   const signer = resolveSigner({ privKey, pub, address });
   if (!ADDRESS_RE.test(String(to || ''))) throw new Error('offer_to_invalid');
@@ -259,10 +260,19 @@ export function createOffer({
     if (escrowAddress === signer.address) throw new Error('offer_escrow_self');
     if (escrowAddress === to) throw new Error('offer_escrow_is_seller');
   }
+  // Залог продавца: сколько покупатель требует с продавца. Необязательное поле:
+  // без него оффер и подпись такие же, как раньше.
+  const bond = bondAtomic === undefined || bondAtomic === null || bondAtomic === '' ? undefined : String(bondAtomic);
+  if (bond !== undefined) {
+    const bondWhy = checkAmount(bond);
+    if (bondWhy) throw new Error('offer_bond_' + bondWhy);
+    // Залог больше цены сделки — это не залог, а второй платёж.
+    if (BigInt(bond) > BigInt(amount)) throw new Error('offer_bond_too_large');
+  }
   const dealId = dealIdFor({ from: signer.address, to, task: text, priceAtomic: amount, issuedAt, nonce: nonceHex });
   return signArtifact('offer', {
     dealId, from: signer.address, pub: signer.pub, to, task: text, priceAtomic: amount,
-    issuedAt, expiresAt: issuedAt + ttl, nonce: nonceHex, escrow: escrowAddress,
+    issuedAt, expiresAt: issuedAt + ttl, nonce: nonceHex, escrow: escrowAddress, bondAtomic: bond,
   }, signer);
 }
 
@@ -279,16 +289,24 @@ export function verifyOffer(offer, { now = Date.now(), expectFrom = '', expectTo
     if (offer.escrow === offer.from) return { ok: false, reason: 'offer_escrow_self' };
     if (offer.escrow === offer.to) return { ok: false, reason: 'offer_escrow_is_seller' };
   }
+  if (offer.bondAtomic !== undefined) {
+    const bondWhy = checkAmount(String(offer.bondAtomic));
+    if (bondWhy) return { ok: false, reason: 'offer_bond_' + bondWhy };
+    let tooLarge = false;
+    try { tooLarge = BigInt(String(offer.bondAtomic)) > BigInt(String(offer.priceAtomic)); } catch { tooLarge = true; }
+    if (tooLarge) return { ok: false, reason: 'offer_bond_too_large' };
+  }
   if (expectFrom && offer.from !== expectFrom) return { ok: false, reason: 'offer_wrong_payer' };
   if (expectTo && offer.to !== expectTo) return { ok: false, reason: 'offer_wrong_seller' };
   // Номер сделки выводится из условий: та же подпись с другой ценой не пройдёт.
   const expected = dealIdFor(offer);
   if (expected !== offer.dealId) return { ok: false, reason: 'offer_deal_id_mismatch' };
-  return { ...out, dealId: offer.dealId, payer: offer.from, seller: offer.to, priceAtomic: offer.priceAtomic };
+  return { ...out, dealId: offer.dealId, payer: offer.from, seller: offer.to, priceAtomic: offer.priceAtomic,
+    bondAtomic: offer.bondAtomic };
 }
 
 export function createAccept(offer, {
-  privKey, pub, address, ttlSec = 3600, now = Date.now(),
+  privKey, pub, address, ttlSec = 3600, now = Date.now(), bondAtomic,
 } = {}) {
   const signer = resolveSigner({ privKey, pub, address });
   const check = verifyOffer(offer, { now });
@@ -297,9 +315,22 @@ export function createAccept(offer, {
   const issuedAt = Math.floor(now / 1000);
   const ttl = Math.floor(Number(ttlSec));
   const expiresAt = Math.min(issuedAt + Math.max(60, Number.isFinite(ttl) ? ttl : 3600), offer.expiresAt);
+  // Продавец подтверждает залог подписью. По умолчанию — ровно тот, что просит
+  // оффер: согласие с меньшим залогом покупатель не примет.
+  const required = offer.bondAtomic;
+  let bond = bondAtomic === undefined || bondAtomic === null || bondAtomic === '' ? undefined : String(bondAtomic);
+  if (required !== undefined) {
+    if (bond === undefined) bond = String(required);
+    const bondWhy = checkAmount(bond);
+    if (bondWhy) throw new Error('accept_bond_' + bondWhy);
+    if (BigInt(bond) < BigInt(String(required))) throw new Error('accept_bond_low');
+  } else if (bond !== undefined) {
+    const bondWhy = checkAmount(bond);
+    if (bondWhy) throw new Error('accept_bond_' + bondWhy);
+  }
   return signArtifact('accept', {
     dealId: offer.dealId, from: signer.address, pub: signer.pub, to: offer.from,
-    offerHash: artifactHash(offer), issuedAt, expiresAt,
+    offerHash: artifactHash(offer), issuedAt, expiresAt, bondAtomic: bond,
   }, signer);
 }
 
@@ -314,7 +345,20 @@ export function verifyAccept(accept, { offer, now = Date.now() } = {}) {
   if (accept.from !== offer.to) return { ok: false, reason: 'accept_signer_not_seller' };
   if (accept.to !== offer.from) return { ok: false, reason: 'accept_payer_mismatch' };
   if (accept.expiresAt > offer.expiresAt) return { ok: false, reason: 'accept_outlives_offer' };
-  return { ...out, seller: accept.from, payer: accept.to, priceAtomic: offer.priceAtomic };
+  // Залог продавца: покупатель требует, продавец подтверждает подписью.
+  if (offer.bondAtomic !== undefined) {
+    if (accept.bondAtomic === undefined) return { ok: false, reason: 'accept_bond_missing' };
+    const bondWhy = checkAmount(String(accept.bondAtomic));
+    if (bondWhy) return { ok: false, reason: 'accept_bond_' + bondWhy };
+    let enough = false;
+    try { enough = BigInt(String(accept.bondAtomic)) >= BigInt(String(offer.bondAtomic)); } catch { enough = false; }
+    if (!enough) return { ok: false, reason: 'accept_bond_low' };
+  } else if (accept.bondAtomic !== undefined) {
+    const bondWhy = checkAmount(String(accept.bondAtomic));
+    if (bondWhy) return { ok: false, reason: 'accept_bond_' + bondWhy };
+  }
+  return { ...out, seller: accept.from, payer: accept.to, priceAtomic: offer.priceAtomic,
+    bondAtomic: accept.bondAtomic };
 }
 
 export function createDelivery(accept, {

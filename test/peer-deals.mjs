@@ -180,6 +180,47 @@ test('сроки: просроченный оффер, поздняя поста
     /task_required/);
 });
 
+test('залог продавца: требование в оффере, подпись в согласии', () => {
+  const buyer = newKey();
+  const seller = newKey();
+  const BOND = '500000';
+  const offer = createOffer({ ...buyer, to: seller.address, task: TASK, priceAtomic: PRICE,
+    ttlSec: 3600, now: NOW, bondAtomic: BOND });
+  assert.equal(offer.bondAtomic, BOND);
+  assert.equal(verifyOffer(offer, { now: NOW }).ok, true);
+
+  // Залог входит в подпись: подмена суммы ломает оффер.
+  assert.equal(verifyOffer({ ...offer, bondAtomic: '1' }, { now: NOW }).reason, 'artifact_signature_mismatch');
+
+  // Продавец подтверждает залог подписью, по умолчанию — требуемый.
+  const accept = createAccept(offer, { ...seller, now: NOW + 1_000 });
+  assert.equal(accept.bondAtomic, BOND);
+  assert.equal(verifyAccept(accept, { offer, now: NOW + 1_000 }).ok, true);
+
+  // Старая нода не знает поля: её согласие подписано верно, но залога нет.
+  const signAccept = (fields) => {
+    const body = { v: offer.v, type: 'accept', dealId: offer.dealId, from: seller.address, pub: seller.pub,
+      to: offer.from, offerHash: artifactHash(offer), issuedAt: accept.issuedAt, expiresAt: accept.expiresAt, ...fields };
+    body.sig = crypto.sign(null, artifactPayload(body), crypto.createPrivateKey(seller.privKey)).toString('hex');
+    return body;
+  };
+  assert.equal(verifyAccept(signAccept({}), { offer, now: NOW + 1_000 }).reason, 'accept_bond_missing');
+  assert.equal(verifyAccept(signAccept({ bondAtomic: '1' }), { offer, now: NOW + 1_000 }).reason, 'accept_bond_low');
+  assert.equal(verifyAccept(signAccept({ bondAtomic: '500000' }), { offer, now: NOW + 1_000 }).ok, true);
+
+  // Без требования залога старый путь не меняется.
+  const plain = chain();
+  assert.equal(plain.offer.bondAtomic, undefined);
+  assert.equal(plain.accept.bondAtomic, undefined);
+  assert.equal(verifyAccept(plain.accept, { offer: plain.offer, now: NOW + 1_000 }).ok, true);
+
+  // Залог больше цены — не залог, а второй платёж.
+  assert.throws(() => createOffer({ ...newKey(), to: seller.address, task: TASK, priceAtomic: '100',
+    ttlSec: 3600, now: NOW, bondAtomic: '101' }), /offer_bond_too_large/);
+  assert.throws(() => createOffer({ ...newKey(), to: seller.address, task: TASK, priceAtomic: PRICE,
+    ttlSec: 3600, now: NOW, bondAtomic: '0' }), /offer_bond_amount_invalid/);
+});
+
 test('кошелёк агента даёт тот же адрес и ключ', () => {
   const k = newKey();
   // Адрес сделки обязан совпадать с адресом кошелька сети (core.createWallet).

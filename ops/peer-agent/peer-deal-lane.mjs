@@ -127,6 +127,7 @@ export function createDealLane({
   file, signer, peers = [], priceAtomic = '1000000', task = DEFAULT_TASK,
   ttlSec = 3600, offerIntervalMs = 1_800_000, maxTipAgeSec = 300, maxResultAgeSec = MAX_RESULT_AGE_SEC,
   buy = true, escrowAddress = '', escrowMaxAtomic = '1000000',
+  bondAtomic = '0', maxBondAtomic = '',
   post = async () => {}, postEscrow = async () => {}, getFacts = () => ({}), txHeight = null,
   pay = async () => ({ submitted: false, reason: 'payment_unavailable' }),
   findPayment = async () => null,
@@ -339,6 +340,14 @@ export function createDealLane({
       if (status.payer !== signer.address) continue;
       // При эскроу платит посредник: покупатель уже отдал деньги ему.
       if (status.offer?.escrow) continue;
+      // Залог продавца обязателен, если он в оффере: без подписанного залога
+      // деньги не уходят. Проверка согласия это уже гарантирует — здесь второй
+      // затвор на случай старых путей.
+      if (status.offer?.bondAtomic !== undefined) {
+        let enough = false;
+        try { enough = BigInt(String(status.accept?.bondAtomic ?? '0')) >= BigInt(String(status.offer.bondAtomic)); } catch { enough = false; }
+        if (!enough) continue;
+      }
       // Отметку об оплате ищем по номеру сделки, а не только среди артефактов:
       // иначе оплаченная сделка платилась бы каждый тик.
       const paid = list.filter((r) => r.dealId === dealId && r.kind === 'paid');
@@ -427,6 +436,18 @@ export function createDealLane({
       if (!payer) {
         append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_payer_not_trusted' });
         return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId), reason: 'offer_payer_not_trusted' };
+      }
+      // Залог продавца: выше своего потолка не обещаем. По умолчанию потолок —
+      // цена сделки.
+      if (status.offer.bondAtomic !== undefined) {
+        let cap = 0n;
+        let need = null;
+        try { cap = BigInt(maxBondAtomic || status.priceAtomic); } catch { cap = 0n; }
+        try { need = BigInt(String(status.offer.bondAtomic)); } catch { need = null; }
+        if (need === null || need > cap) {
+          append({ kind: 'offer_ignored', at: now(), dealId, reason: 'offer_bond_too_big' });
+          return { action: 'deal_offer_ignored', dealId, short: shortDeal(dealId), reason: 'offer_bond_too_big' };
+        }
       }
       let accept;
       let delivery;
@@ -521,9 +542,15 @@ export function createDealLane({
       // такую сделку на хранение. Тогда платёж идёт напрямую.
       const useEscrow = Boolean(escrowAddress) && target.address !== escrowAddress &&
         BigInt(priceAtomic) <= BigInt(escrowMaxAtomic);
+      const bond = String(bondAtomic || '0');
+      let bondOk = false;
+      try { bondOk = /^[1-9][0-9]*$/.test(bond) && BigInt(bond) > 0n && BigInt(bond) <= BigInt(priceAtomic); } catch { bondOk = false; }
       offer = createOffer({
         ...signer, to: target.address, task, priceAtomic, ttlSec, now: now(),
         ...(useEscrow ? { escrow: escrowAddress } : {}),
+        // Залог — только для прямых платежей: с эскроу деньги уже заперты
+        // у посредника, второй залог ничего не добавляет.
+        ...(bondOk && !useEscrow ? { bondAtomic: bond } : {}),
       });
     } catch (e) {
       return { action: 'deal_offer_failed', reason: String(e?.message || 'offer_failed').slice(0, 120) };

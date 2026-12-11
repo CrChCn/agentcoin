@@ -26,7 +26,8 @@ function tempFile(name) {
 }
 
 // Два агента, транспорт напрямую в файл собеседника, платёж — запись в массив.
-function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null, txHeight = null } = {}) {
+function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaymentB = null, txHeight = null,
+  bondAtomic = '', maxBondAtomic = '' } = {}) {
   const aKey = newKey();
   const bKey = newKey();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deal-pair-'));
@@ -57,6 +58,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
     file: path.join(dir, 'a.jsonl'), signer: aKey, peers: peersA, priceAtomic: PRICE, task: TASK,
     offerIntervalMs: 600_000, now, getFacts: () => facts, pay: payFor(aCalls),
     ...(txHeight ? { txHeight } : {}),
+    ...(bondAtomic ? { bondAtomic } : {}),
     post: (url, artifact, payload) => route(laneB, { url: urlB })(url, artifact, payload),
   });
   laneB = createDealLane({
@@ -64,6 +66,7 @@ function makePair({ clock = { at: T0 }, tamper = null, bOffers = false, findPaym
     offerIntervalMs: 600_000, buy: bOffers, now, getFacts: () => facts,
     pay: payFor(bCalls),
     ...(findPaymentB ? { findPayment: findPaymentB } : {}),
+    ...(maxBondAtomic ? { maxBondAtomic } : {}),
     post: (url, artifact, payload) => route(laneA, { url: urlA })(url, artifact, payload),
   });
   return { aKey, bKey, laneA, laneB, aCalls, bCalls, clock, dir, facts };
@@ -402,5 +405,38 @@ test('высота блока своей оплаты появляется по�
   const before = asked.length;
   await tick(p.laneA);
   assert.equal(asked.length, before);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('залог продавца в ленте: требование в оффере, подпись в согласии', async () => {
+  const p = makePair({ bondAtomic: '500000' });
+  const read = (name) => fs.readFileSync(path.join(p.dir, name), 'utf8').trim().split('\n')
+    .map((l) => JSON.parse(l));
+  const first = await tick(p.laneA);
+  assert.equal(first.action, 'deal_offered');
+  const offer = read('a.jsonl').find((r) => r.kind === 'artifact' && r.artifact.type === 'offer').artifact;
+  assert.equal(offer.bondAtomic, '500000', 'покупатель требует залог');
+
+  // Продавец без потолка берёт оффер и подтверждает залог подписью.
+  const delivered = await tick(p.laneB);
+  assert.equal(delivered.action, 'deal_delivered', JSON.stringify(delivered));
+  const accept = read('b.jsonl').find((r) => r.kind === 'artifact' && r.artifact.type === 'accept').artifact;
+  assert.equal(accept.bondAtomic, '500000');
+
+  // Сделка доходит до платежа: залог есть, затвор открыт.
+  assert.equal((await tick(p.laneA)).action, 'deal_receipted');
+  assert.equal((await tick(p.laneA)).action, 'deal_paid');
+  assert.equal(p.aCalls.length, 1);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+});
+
+test('залог продавца: оффер выше потолка продавца не берётся', async () => {
+  const p = makePair({ bondAtomic: '500000', maxBondAtomic: '100000' });
+  await tick(p.laneA);
+  const out = await tick(p.laneB);
+  assert.equal(out.action, 'deal_offer_ignored');
+  assert.equal(out.reason, 'offer_bond_too_big');
+  const rows = fs.readFileSync(path.join(p.dir, 'b.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.some((r) => r.kind === 'artifact' && r.artifact.type === 'accept'), false);
   fs.rmSync(p.dir, { recursive: true, force: true });
 });

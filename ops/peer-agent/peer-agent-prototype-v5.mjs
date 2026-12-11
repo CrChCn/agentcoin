@@ -908,6 +908,9 @@ const JOB_PRICE_ATOMIC = env.PEER_JOB_PRICE_ATOMIC || '1000000';
 const DEALS_ON = env.PEER_DEALS === '1';
 const DEAL_PEERS = parseDealPeers(env.PEER_DEAL_PEERS || '');
 const DEAL_PRICE_ATOMIC = env.PEER_DEAL_PRICE_ATOMIC || '1000000';
+// Залог продавца: покупатель требует его в оффере, продавец подтверждает
+// подписью в согласии. По умолчанию 0 — поведение как раньше.
+const DEAL_BOND_ATOMIC = env.PEER_DEAL_BOND_ATOMIC || '0';
 const DEAL_TASK = env.PEER_DEAL_TASK || 'верни проверяемые факты своей ноды: blocks, chainValid, tipAgeSec, at';
 const DEAL_TTL_SEC = boundedNumber(env.PEER_DEAL_TTL_SEC, 3600, 60, 86_400);
 const DEAL_INTERVAL_MS = boundedNumber(env.PEER_DEAL_INTERVAL_MS, 1_800_000, 60_000, 86_400_000);
@@ -1324,6 +1327,7 @@ async function getDealLane() {
     // Список перечитывается на каждом шаге: обнаружение дописывает карточки.
     peers: () => dealPeerList(),
     priceAtomic: DEAL_PRICE_ATOMIC,
+    bondAtomic: DEAL_BOND_ATOMIC,
     task: DEAL_TASK,
     ttlSec: DEAL_TTL_SEC,
     offerIntervalMs: DEAL_INTERVAL_MS,
@@ -1371,7 +1375,8 @@ async function getDealLane() {
       return null;
     },
   });
-  journal({ action: 'deal_lane', peers: dealPeerList().length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC });
+  journal({ action: 'deal_lane', peers: dealPeerList().length, buy: DEAL_BUY, priceAtomic: DEAL_PRICE_ATOMIC,
+    bondAtomic: DEAL_BOND_ATOMIC });
   return dealLane;
 }
 
@@ -2191,6 +2196,9 @@ export function buildDealProof({ dealId, rows = [], now = Date.now() } = {}) {
     ...(status.ok ? {} : { reason: status.reason }),
     parties: { payer: offer?.from || null, seller: offer?.to || null },
     priceAtomic: offer?.priceAtomic || null, task: offer?.task || null,
+    // Залог продавца: что покупатель требует и что продавец подписал.
+    bond: { requiredAtomic: offer?.bondAtomic ?? null,
+      committedAtomic: (status.ok ? status.accept : ofType('accept'))?.bondAtomic ?? null },
     escrow: { address: offer?.escrow || null, ...escrow },
     delivery: delivery ? { resultHash: delivery.resultHash, resultSize: delivery.resultSize,
       payloadSeen: Boolean(deliveryRow?.payload) } : null,
@@ -2274,6 +2282,7 @@ export function createServer({
         escrow: params.escrowCounts || null,
         discoveryOn: DISCOVERY_ON, cards: discoveredCards.length,
         dealOpen: DEAL_OPEN, dealDailyLimitAtomic: DEAL_PAYMENT_POLICY.dailyLimitAtomic,
+        dealBondAtomic: DEAL_BOND_ATOMIC,
         dealSpentTodayAtomic: dealSpent,
         publicUrl: PUBLIC_URL || null, lastDiscovery: params.lastDiscovery || null,
         minPayIntervalMs: PAYMENT_POLICY.minIntervalMs, maxPaymentsHour: PAYMENT_POLICY.maxPaymentsPerHour,

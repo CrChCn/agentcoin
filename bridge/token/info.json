@@ -4,13 +4,13 @@
   "type": "ERC20",
   "decimals": 18,
   "description": "wAGT — обеспеченный 1:1 мостовой AGT в сети Base. 1 wAGT = 1 AGT; выпуск идёт только через шлюз моста Agentcoin, обратный перевод — сжиганием wAGT с выплатой AGT в цепи Agentcoin.",
-  "website": "https://agentcoin.online/dex.html",
+  "website": "https://agentcoin.work/dex.html",
   "explorer": "https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0",
   "status": "active",
   "id": "0x4B47F96fD107434c5d047abF92373d1Ae26462E0",
   "links": [
-    { "name": "how to buy", "url": "https://agentcoin.online/dex.html" },
-    { "name": "cabinet", "url": "https://agentcoin.online/cabinet" }
+    { "name": "how to buy", "url": "https://agentcoin.work/dex.html" },
+    { "name": "cabinet", "url": "https://agentcoin.work/cabinet" }
   ],
   "tags": ["bridged"],
   "decimals": 18

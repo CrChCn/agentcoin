@@ -99,6 +99,7 @@ const NPM_ABI = [
   'function refundETH() payable',
   'function factory() view returns (address)',
   'function WETH9() view returns (address)',
+  'event IncreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)',
 ];
 
 /* Корень целого числа без плавающей точки: нужен для sqrtPriceX96. */
@@ -302,6 +303,22 @@ async function main() {
   const rc = await sent.wait();
   log(`подтверждено в блоке ${rc.blockNumber}, газ ${rc.gasUsed}`);
 
+  /* Суммы берём из чека: mint может взять меньше, чем просили (запас +1%). */
+  let minted0 = amount0;
+  let minted1 = amount1;
+  for (const entry of rc.logs) {
+    if (ethers.getAddress(entry.address) !== ethers.getAddress(NPM)) continue;
+    let parsed = null;
+    try {
+      parsed = npm.interface.parseLog({ topics: [...entry.topics], data: entry.data });
+    } catch { continue; }
+    if (parsed && parsed.name === 'IncreaseLiquidity') {
+      minted0 = parsed.args.amount0;
+      minted1 = parsed.args.amount1;
+    }
+  }
+  log(`вложено по чеку: ${fmt(minted0)} ETH и ${fmt(minted1)} wAGT (просили ${fmt(amount0)} и ${fmt(amount1)})`);
+
   const poolAddrNow = ethers.getAddress(await factory.getPool(token0, token1, fee));
   const fresh = new ethers.Contract(poolAddrNow, POOL_ABI, provider);
   const [liq, after] = await Promise.all([fresh.liquidity(), fresh.slot0()]);
@@ -316,7 +333,7 @@ async function main() {
   }
   entry.adds = Array.isArray(entry.adds) ? entry.adds : [];
   entry.adds.push({
-    eth: fmt(amount0), wagt: fmt(amount1),
+    eth: fmt(minted0), wagt: fmt(minted1),
     tickLower, tickUpper, tokenId: tokenId.toString(),
     sqrtPriceX96: sqrtPriceX96.toString(),
     tx: sent.hash, at: new Date().toISOString(),

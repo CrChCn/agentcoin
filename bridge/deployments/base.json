@@ -57,5 +57,22 @@
     "gateway.dstChainId == chainId сети": true,
     "gateway.agentcoinChainId == заданному": true,
     "gateway.threshold == заданному": true
-  }
+  },
+  "pools": [
+    {
+      "dex": "Uniswap V3",
+      "pool": "0xB311c8A7cfEC8898aCF8E30522338676fB91989f",
+      "token0": "WETH",
+      "token1": "wAGT",
+      "fee": 3000,
+      "sqrtPriceX96": "79228162514264337593543950336000",
+      "priceOneWagtInEth": 0.000001,
+      "seededEth": "0.005",
+      "seededWagt": "5000",
+      "tokenId": "6899269",
+      "liquidity": "5000000000000000000",
+      "tx": "0x34af42da47ca661e880c162b314f9ad66a915419b09aabfa2049251a2819c5a7",
+      "at": "2026-12-12T10:23:57.242Z"
+    }
+  ]
 }

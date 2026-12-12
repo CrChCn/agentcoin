@@ -12,6 +12,5 @@
     { "name": "how to buy", "url": "https://agentcoin.work/dex.html" },
     { "name": "cabinet", "url": "https://agentcoin.work/cabinet" }
   ],
-  "tags": ["bridged"],
-  "decimals": 18
+  "tags": ["bridged"]
 }

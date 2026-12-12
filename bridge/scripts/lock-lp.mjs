@@ -236,11 +236,20 @@ async function main() {
   const rc = await tx.wait();
   log(`подтверждено в блоке ${rc.blockNumber}, газ ${rc.usedGas ?? rc.gasUsed}`);
 
-  /* Проверка после отправки: NFT у нового адреса, ликвидность пула та же. */
-  const [ownerAfter, liqAfter] = await Promise.all([npmRead.ownerOf(TOKEN_ID), pool.liquidity()]);
+  /* Проверка после отправки: NFT у нового адреса, ликвидность пула та же.
+     Публичный RPC отвечает из разных узлов и иногда отдаёт старый блок,
+     поэтому читаем с повторами. Транзакция уже прошла — не падаем. */
+  let ownerAfter = ownerNow;
+  let liqAfter = poolLiquidity;
+  for (let i = 0; i < 10; i++) {
+    [ownerAfter, liqAfter] = await Promise.all([npmRead.ownerOf(TOKEN_ID), pool.liquidity()]);
+    if (String(ownerAfter).toLowerCase() === RECIPIENT.toLowerCase()) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  const verified = String(ownerAfter).toLowerCase() === RECIPIENT.toLowerCase();
   log(`владелец после: ${ownerAfter}`);
   log(`ликвидность пула: ${liqAfter} (было ${poolLiquidity})`);
-  if (ownerAfter.toLowerCase() !== RECIPIENT.toLowerCase()) die('после отправки NFT не у нового адреса — проверь вручную');
+  if (!verified) log('внимание: RPC ещё отдаёт старые данные. Транзакция прошла — проверь ownerOf позже.');
   if (liqAfter !== poolLiquidity) log('внимание: ликвидность пула изменилась (кто-то торговал в это время)');
 
   const doc = JSON.parse(fs.readFileSync(deployFile, 'utf8'));
@@ -261,6 +270,7 @@ async function main() {
     tickUpper: Number(pos.tickUpper),
     tx: tx.hash,
     block: rc.blockNumber,
+    verified,
     at: new Date().toISOString(),
   });
   fs.writeFileSync(deployFile, JSON.stringify(doc, null, 2) + '\n');

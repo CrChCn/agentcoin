@@ -112,3 +112,9 @@ nodekit-src.tgz
 srv/
 *.key
 *.token
+
+# Ключи подписантов федерации моста (никогда не коммитить)
+bridge/.signers.env
+bridge/.admin.env
+bridge/.treasury.env
+bridge/deployments/relay-state.json

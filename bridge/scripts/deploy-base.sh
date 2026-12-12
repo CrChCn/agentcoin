@@ -34,6 +34,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BRIDGE_DIR="$(cd "$HERE/.." && pwd)"
 ENV_FILE="${BRIDGE_ENV:-$BRIDGE_DIR/env.base}"
 
+# Защита от повторного деплоя: если контракты в этой сети уже есть, второй прогон
+# создаст НОВЫЕ адреса и сломает ссылки в сайте и документации.
+DEPLOY_FILE="$BRIDGE_DIR/deployments/$NET.json"
+if [ -f "$DEPLOY_FILE" ] && grep -q '"BridgeGateway"' "$DEPLOY_FILE" && [ "${FORCE_REDEPLOY:-}" != "1" ]; then
+  echo "error: мост в сети $NET уже развёрнут — см. $DEPLOY_FILE" >&2
+  echo "       Повторный запуск создаст новые контракты, старые останутся без ликвидности." >&2
+  echo "       Нужен именно новый деплой? Тогда: FORCE_REDEPLOY=1 bash bridge/scripts/deploy-base.sh $NET" >&2
+  exit 1
+fi
+
+
 if [ ! -f "$ENV_FILE" ]; then
   echo "error: нет файла $ENV_FILE" >&2
   echo "       скопируй шаблон: cp bridge/env.base.example bridge/env.base" >&2

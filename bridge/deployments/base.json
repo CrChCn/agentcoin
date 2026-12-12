@@ -22,10 +22,35 @@
     ],
     "threshold": 3,
     "pauser": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
-    "maxMintPerOp": "1000000000000000000000",
-    "windowVolumeCap": "10000000000000000000000",
-    "netOutstandingCap": "100000000000000000000000"
+    "maxMintPerOp": "10000000000000000000000",
+    "windowVolumeCap": "100000000000000000000000",
+    "netOutstandingCap": "800000000000000000000000"
   },
+  "mints": [
+    {
+      "amount": "800000000000000000000000",
+      "to": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "eventId": "0x0a55c3e0beae9fba4db6b12cba1f93d99eb0c15fe812bd9aef7d820b23afd434",
+      "lockTxid": "7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1",
+      "lockHeight": 101200,
+      "custody": "AGT85ee0f073931b0c22907dc7beea91552152943e2",
+      "tx": "0xdc39617224be811181bb51ce9633a8b37399e5939fd86d866f56901c1a936173",
+      "block": 69285226,
+      "at": "2026-12-12T02:50:00Z"
+    }
+  ],
+  "limitsHistory": [
+    {
+      "limits": ["800000", "800000", "800000"],
+      "tx": "0xb9b5184573131186589524ba438e514ae8e150a67430b12a58795ea5a6e6fe4c",
+      "block": 69257574
+    },
+    {
+      "limits": ["10000", "100000", "800000"],
+      "tx": "0x8a172d35792b64207074f89db24894289278fccf8cf179387f833f9778b7f336",
+      "block": 69285300
+    }
+  ],
   "checks": {
     "gateway.wag() == wAGT": true,
     "wAGT.hasRole(GATEWAY_ROLE, gateway)": true,

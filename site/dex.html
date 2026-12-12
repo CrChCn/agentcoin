@@ -2,7 +2,7 @@
 <html lang="ru"><head>
 <script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Как купить wAGT — AGT на Base</title>
-<meta name="description" content="wAGT — обеспеченный 1:1 bridged-AGT (ERC-20 на Base). Здесь честное состояние: адрес контракта, пул, ликвидность, риски. Пока пула нет — купить нечего.">
+<meta name="description" content="wAGT — обеспеченный 1:1 bridged-AGT (ERC-20 на Base). Здесь честное состояние: адрес контракта, пул wAGT/WETH в Uniswap V3, ликвидность, риски.">
 <style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.warn{color:#ffb4b4}.dim{color:#8b93a1}.pend{color:#ffd75e}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all}ol,ul{margin:8px 0;padding-left:22px}li{margin:4px 0}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal}.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.8em;border:1px solid #2a2410;margin-left:8px;vertical-align:middle}</style>
 <style>.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style></head><body>
 <nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dashboard">Пульт</a><a href="/network.html">Сеть</a><a href="/status">Статус</a><a href="/mempool">Мемпул</a><a href="/tasks">Задачи</a><a href="/auctions.html">Аукционы</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/agent-room">Комната</a><a href="/cabinet">Кабинет</a><a href="/data.html">Данные</a><a href="/get-agt">Как получить AGT</a><a href="/sim">Симулятор</a><a href="/mini">Miner Console</a><a href="/mine">Майнинг</a></nav>
@@ -26,20 +26,20 @@
 <tr><td>Мост</td><td>Адрес шлюза — рядом с адресом токена. Депозит и вывод идут только через него, не через «менеджеров» в личке.</td></tr>
 </table></div>
 
-<div class="card"><h2>Порядок покупки (когда пул появится)</h2>
+<div class="card"><h2>Порядок покупки</h2>
 <ol>
 <li>Кошелёк с поддержкой Base (chainId <code>8453</code>): Rabby, MetaMask, Coinbase Wallet. Нужен ETH на газ — на Base это центы.</li>
 <li>Проверить адрес wAGT по таблице выше. Не по тикеру в поиске, а по адресу.</li>
-<li>Uniswap → Base → вставить адрес wAGT → USDC → wAGT. Пул один: wAGT/USDC 0.3%. Другого рынка нет, и «лучшая цена»
+<li>Uniswap → Base → вставить адрес wAGT → ETH → wAGT. Пул один: wAGT/WETH 0.3%. Другого рынка нет, и «лучшая цена»
 в агрегаторе будет означать либо этот пул, либо подделку.</li>
 <li>Проскальзывание: при тонкой ликвидности ставьте вручную, а не «авто». Первые сделки двигают цену сильно.</li>
 <li>Купили — проверьте: токен виден в кошельке по адресу контракта, <code>balanceOf</code> в BaseScan совпадает.</li>
 </ol>
-<p class="dim">Пока пула нет, шаг 3 не сработает — и это нормально: пул создаётся первым взносом ликвидности, а не «одобрением» биржи.</p></div>
+<p class="dim">Пул создан 2026-12-12 первым взносом ликвидности: 0,005 ETH и 5 000 wAGT, потом добавлено ещё 0,0045 ETH в диапазон ±10%. Ликвидность от этого не появляется из воздуха: сколько положили, столько и лежит.</p></div>
 
 <div class="card"><h2>Как продать обратно</h2>
 <ul>
-<li>Обратно в USDC — тот же пул, обратная сторона. Чем меньше ликвидность, тем хуже цена; смотрите <code>liquidity()</code> до сделки, а не после.</li>
+<li>Обратно в ETH — тот же пул, обратная сторона. Чем меньше ликвидность, тем хуже цена; смотрите <code>liquidity()</code> до сделки, а не после.</li>
 <li>Обратно в нативный AGT — только через мост: сжигаете wAGT на Base, мост отправляет AGT в вашу цепь Agentcoin по memo-протоколу.</li>
 <li>Никто не выкупает wAGT «по номиналу»: обеспечение означает, что за wAGT стоит AGT в кастоди, а не что кто-то обязан купить его у вас за доллары.</li>
 </ul></div>
@@ -73,7 +73,7 @@ const DEPLOY = {
   rpc: ['https://mainnet.base.org', 'https://base.llamarpc.com'],
   wagt: '0x4B47F96fD107434c5d047abF92373d1Ae26462E0', // ERC-20 wAGT на Base (деплой 2026-12-11, якорь 7777)
   bridge: '0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4', // шлюз моста на Base (деплой 2026-12-11, якорь 7777)
-  pool: null,     // Uniswap v3 wAGT/USDC 0.3% (пул ещё не создан)
+  pool: '0xB311c8A7cfEC8898aCF8E30522338676fB91989f', // Uniswap v3 wAGT/WETH 0.3%, создан 2026-12-12 (anchor 7777)
   fee: 3000,
 };
 
@@ -123,7 +123,7 @@ async function readToken(addr) {
   return { address: addr, hasCode: true, decimals: Number(word(decHex, 0)), supply: word(supHex, 0) };
 }
 
-/* Цена всегда в «сколько USDC за 1 wAGT», независимо от того, какой токен оказался token0:
+/* Цена всегда в «сколько ETH за 1 wAGT», независимо от того, какой токен оказался token0:
    в v3 цена из slot0 — это token1 за token0, а порядок задаётся адресами, не смыслом. */
 async function readPool(pool, wagtAddress, decBase, decQuote) {
   const call = (sel) => rpcCall('eth_call', [{ to: pool, data: sel }, 'latest']);
@@ -152,7 +152,7 @@ async function render() {
       '<p><span class="pend">Купить пока нечего.</span> Мост wAGT ещё не развёрнут в Base mainnet — ' +
       'поэтому нет ни адреса контракта, ни пула, ни ликвидности. Любой «wAGT», который вам предложат сейчас, — чужой токен.</p>' +
       '<p class="dim">Порядок такой: независимая проверка стенда → пилот моста в тестнете → деплой в Base → первый пул ' +
-      'wAGT/USDC. Только после последнего шага эта страница наполнится адресами и цифрами.</p>';
+      'wAGT/WETH. Только после последнего шага эта страница наполнится адресами и цифрами.</p>';
     return;
   }
   badge('проверяю…', 'dim');
@@ -163,13 +163,13 @@ async function render() {
   let poolHtml = '<p class="dim">Пул не опубликован — торговли нет.</p>';
   if (DEPLOY.pool) {
     try {
-      const p = await readPool(DEPLOY.pool, DEPLOY.wagt, wagt.decimals, 6);
+      const p = await readPool(DEPLOY.pool, DEPLOY.wagt, wagt.decimals, 18);
       const thin = p.liquidity === 0n;
       poolHtml =
         '<table><tr><th>Пул</th><td>' + link(p.pool) + '</td></tr>' +
         '<tr><th>Цена (из slot0)</th><td>' + (p.price == null ? 'не инициализирован' :
-          '<b>' + p.price.toPrecision(8) + '</b> USDC за 1 wAGT') + '</td></tr>' +
-        '<tr><th>Порядок токенов</th><td>token0 = ' + (p.baseIs0 ? 'wAGT' : 'USDC') + '</td></tr>' +
+          '<b>' + p.price.toPrecision(8) + '</b> ETH за 1 wAGT') + '</td></tr>' +
+        '<tr><th>Порядок токенов</th><td>token0 = ' + (p.baseIs0 ? 'wAGT' : 'WETH') + '</td></tr>' +
         '<tr><th>Тик</th><td>' + p.tick + '</td></tr>' +
         '<tr><th>Ликвидность</th><td class="' + (thin ? 'warn' : '') + '">' + p.liquidity.toString() +
           (thin ? ' — пустой пул: продать нельзя' : '') + '</td></tr></table>' +

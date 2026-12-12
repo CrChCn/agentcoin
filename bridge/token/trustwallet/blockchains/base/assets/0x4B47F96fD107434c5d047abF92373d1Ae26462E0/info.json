@@ -1,0 +1,14 @@
+{
+  "name": "Wrapped AGT",
+  "symbol": "wAGT",
+  "type": "BASE",
+  "decimals": 18,
+  "status": "active",
+  "id": "0x4B47F96fD107434c5d047abF92373d1Ae26462E0",
+  "website": "https://agentcoin.work/dex.html",
+  "explorer": "https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0",
+  "description": "Wrapped AGT (wAGT) is a 1:1 bridge token for AGT on Base. Each wAGT is backed by one AGT held by the Agentcoin bridge gateway. Deposits of AGT mint wAGT; withdrawals burn wAGT and pay AGT on the Agentcoin chain.",
+  "links": [
+    { "name": "website", "url": "https://agentcoin.work/dex.html" }
+  ]
+}

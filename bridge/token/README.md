@@ -1,7 +1,8 @@
 # Значок wAGT в кошельках и обменниках
 
 wAGT: `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, сеть Base (chainId 8453).
-Файлы значка: `logo.png` и `trustwallet/base/<адрес>/logo.png` — 256×256, PNG с прозрачным фоном.
+Файлы значка: `logo.png` и `trustwallet/blockchains/base/assets/<адрес>/logo.png` —
+256×256, PNG с прозрачным фоном, 34 536 байт.
 
 Важно: MetaMask не берёт значок из контракта. Он показывает картинку только
 для токенов из своего каталога. Свой значок в MetaMask поставить нельзя.
@@ -35,15 +36,15 @@ wAGT: `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, сеть Base (chainId 8453)
 
 ## Шаг 2. Trust Wallet (главный путь, бесплатно, ждать 2–6 недель)
 
+Готовые файлы и текст заявки: `trustwallet/PR.md`.
+Скрипт для ветки и push в форк: `trustwallet/make-pr.sh`.
+
 Каталог Trust Wallet используют Trust Wallet, Rabby, Zerion, Uniswap, 1inch и другие.
 
-1. Форк `https://github.com/trustwallet/assets`.
-2. Скопировать папку `trustwallet/base/0x4B47F96fD107434c5d047abF92373d1Ae26462E0`
-   в форк по пути `blockchains/base/assets/0x4B47F96fD107434c5d047abF92373d1Ae26462E0`,
-   а `info.json` — в ту же папку.
-3. Коммит, push, Pull Request в `trustwallet/assets` по их шаблону.
-4. В описании PR: адрес, ссылка на сайт, ссылка на пул Uniswap V3
-   `0xB311c8A7cfEC8898aCF8E30522338676fB91989f`.
+1. Сначала попробовать приложение `https://assets.trustwallet.com` — их главный путь для новых токенов.
+2. Или форк `https://github.com/trustwallet/assets` и свой Pull Request.
+3. Запустить `trustwallet/make-pr.sh <логин>` — он соберёт ветку и напечатает ссылку.
+4. Подробности — в `trustwallet/PR.md`.
 
 Правила: файл `logo.png` ровно 256×256, прозрачный фон, меньше 100 КБ.
 Наш файл подходит: 256×256, прозрачный фон, 34 536 байт.

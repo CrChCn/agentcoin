@@ -57,13 +57,13 @@ import {
   ESCROW_PREFIX, HTLC_PREFIX, LARGE_TX_LIMIT,
   verifyEscrowTx, escrowReceiptDigest, escrowConfirmDigest,
   parseHtlcOpenMemo, verifyHtlcOpenTx, verifyHtlcTx,
-  addressFromPub, isRawPubHex, addressFromRawPub,
+  addressFromPub,
 } from '../../core.mjs';
 
+import { sha256, dsha, bech32Decode, swapScript, htlcScript, p2wshAddress } from '../btc.mjs';
+
 // ---------- общие утилиты ----------
-const sha256 = (b) => crypto.createHash('sha256').update(b).digest();
-const sha256d = (b) => sha256(sha256(b));
-const sha256dHex = (s) => sha256d(Buffer.from(s, 'utf8')).toString('hex');
+const sha256dHex = (s) => dsha(Buffer.from(s, 'utf8')).toString('hex');
 const nowSec = () => Math.floor(Date.now() / 1000);
 const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.trunc(Number(v) || 0)));
 
@@ -82,98 +82,12 @@ const str = (k, d = '') => { const v = flag(k); return v === null || v === true 
 const die = (msg, extra = {}) => { console.log(JSON.stringify({ ok: false, error: msg, ...extra }, null, 1)); process.exitCode = 2; };
 const out = (o) => console.log(JSON.stringify(o, null, 1));
 
-// ---------- BIP173: bech32 (свидетели версии 0) ----------
-const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
-const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-function polymod(values) {
-  let chk = 1;
-  for (const v of values) {
-    const top = chk >> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ v;
-    for (let i = 0; i < 5; i++) if ((top >> i) & 1) chk ^= GEN[i];
-  }
-  return chk;
-}
-const hrpExpand = (hrp) => [...[...hrp].map((c) => c.charCodeAt(0) >> 5), 0, ...[...hrp].map((c) => c.charCodeAt(0) & 31)];
-function convertBits(data, from, to, pad) {
-  let acc = 0, bits = 0; const ret = []; const maxv = (1 << to) - 1;
-  for (const v of data) {
-    if (v < 0 || v >> from) return null;
-    acc = (acc << from) | v; bits += from;
-    while (bits >= to) { bits -= to; ret.push((acc >> bits) & maxv); }
-  }
-  if (pad) { if (bits) ret.push((acc << (to - bits)) & maxv); }
-  else if (bits >= from || ((acc << (to - bits)) & maxv)) return null;
-  return ret;
-}
-function bech32Encode(hrp, witver, program) {
-  const data = [witver, ...convertBits(program, 8, 5, true)];
-  const mod = polymod([...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ 1; // константа 1 = bech32 (v0)
-  const checksum = [0, 1, 2, 3, 4, 5].map((i) => (mod >> (5 * (5 - i))) & 31);
-  return hrp + '1' + [...data, ...checksum].map((d) => CHARSET[d]).join('');
-}
-function bech32Decode(addr) {
-  const pos = addr.lastIndexOf('1');
-  if (pos < 1) return null;
-  const hrp = addr.slice(0, pos).toLowerCase();
-  const data = [...addr.slice(pos + 1)].map((c) => CHARSET.indexOf(c.toLowerCase()));
-  if (data.some((d) => d < 0)) return null;
-  if (polymod([...hrpExpand(hrp), ...data]) !== 1) return null;
-  const witver = data[0];
-  const program = convertBits(data.slice(1, -6), 5, 8, false);
-  return { hrp, witver, program: Buffer.from(program) };
-}
-
-// ---------- P2WSH-скрипт: продавец в любой момент / покупатель после CLTV ----------
-const OP = { IF: 0x63, ELSE: 0x67, ENDIF: 0x68, CHECKSIG: 0xac, CLTV: 0xb1, DROP: 0x75 };
-function pushData(hexOrBuf) {
-  const b = Buffer.isBuffer(hexOrBuf) ? hexOrBuf : Buffer.from(hexOrBuf, 'hex');
-  if (b.length > 75) throw new Error('push_too_long');
-  return Buffer.concat([Buffer.from([b.length]), b]);
-}
-function pushNum(n) {
-  if (!Number.isInteger(n) || n < 1 || n > 0xffffffff) throw new Error('bad_lock_value');
-  if (n <= 16) return Buffer.from([0x50 + n]);
-  const bytes = [];
-  let v = n;
-  while (v > 0) { bytes.push(v & 0xff); v = Math.floor(v / 256); }
-  if (bytes[bytes.length - 1] & 0x80) bytes.push(0);
-  return Buffer.concat([Buffer.from([bytes.length]), Buffer.from(bytes)]);
-}
-const isCompressedPub = (hex) => /^0[23][0-9a-fA-F]{64}$/.test(String(hex || ''));
-
-function buildSwapScript(sellerPub, buyerPub, lockHeight) {
-  if (!isCompressedPub(sellerPub)) throw new Error('seller_pub_must_be_33_byte_compressed_hex');
-  if (!isCompressedPub(buyerPub)) throw new Error('buyer_pub_must_be_33_byte_compressed_hex');
-  return Buffer.concat([
-    Buffer.from([OP.IF]), pushData(sellerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ELSE]), pushNum(lockHeight), Buffer.from([OP.CLTV, OP.DROP]),
-    pushData(buyerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ENDIF]),
-  ]);
-}
-function p2wshAddress(script, hrp = 'bc') {
-  const program = sha256(script);
-  return { address: bech32Encode(hrp, 0, program), program: program.toString('hex') };
-}
+// bech32, P2WSH-скрипты, подпись и комиссия — в одном модуле: bridge/btc.mjs
 
 // ---------- HTLC: тот же секрет на обеих сторонах ----------
 // Bitcoin: OP_IF OP_SHA256 <hash> OP_EQUALVERIFY <pub продавца> OP_CHECKSIG
 //          OP_ELSE <lock> OP_CLTV OP_DROP <pub покупателя> OP_CHECKSIG OP_ENDIF
 // AGT:      HTLC_<id>, memo открытия htlc:<id>:<hash>:<deadlineTs>:<worker>.
-const OPX = { SHA256: 0xa8, EQUALVERIFY: 0x88 };
-function buildHtlcScript(sellerPub, buyerPub, hashHex, lockHeight) {
-  if (!isCompressedPub(sellerPub)) throw new Error('seller_pub_must_be_33_byte_compressed_hex');
-  if (!isCompressedPub(buyerPub)) throw new Error('buyer_pub_must_be_33_byte_compressed_hex');
-  if (!/^[0-9a-f]{64}$/.test(String(hashHex || ''))) throw new Error('hash_must_be_sha256_32_byte_hex');
-  return Buffer.concat([
-    Buffer.from([OP.IF, OPX.SHA256]), pushData(hashHex), Buffer.from([OPX.EQUALVERIFY]),
-    pushData(sellerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ELSE]), pushNum(lockHeight), Buffer.from([OP.CLTV, OP.DROP]),
-    pushData(buyerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ENDIF]),
-  ]);
-}
 const newSecret = () => crypto.randomBytes(32).toString('hex');
 const agtOpenMemo = ({ id, hash, deadlineTs, worker }) => `htlc:${id}:${hash}:${Math.trunc(deadlineTs)}:${worker}`;
 const agtClaimMemo = (id, preimage) => `htlcpayout:${id}:${preimage}`;
@@ -199,9 +113,11 @@ function swapBinding({ btcTxid, sats, btcAddress, agtAmount }) {
 }
 
 // ---------- экономика маршрутов ----------
-// Оценки размеров: финансирование P2WSH (1 вход P2WPKH, 1 выход P2WSH) ≈ 110 vB,
-// трата P2WSH (1 вход по скрипту, 1 выход) ≈ 150 vB. Это оценка, не гарантия.
-const VSIZE = { fund: 110, spend: 150 };
+// Размеры считаются по фактическому witness (bridge/btc.mjs, vsizeOf), а не на глаз:
+// финансирование P2WSH (1 вход P2WPKH, 1 выход P2WSH) = 121–122 vB,
+// claim по скрипту 114 байт = 139 vB, refund по CLTV = 130 vB.
+// Живая трата мейннета с тем же witness (блок 979914): 139 vB, weight 556, комиссия 140 sats.
+const VSIZE = { fund: 122, spend: 139, refund: 130 };
 const MIN_SWAP_SATS = 50000;   // ниже майнерская комиссия съедает сделку
 const TIBTC_PCT = 0.2;         // tBTC минт/выкуп, threshold.network
 const UNI_PCT = 0.3;           // наш пул wAGT/ETH 0,3%
@@ -321,7 +237,7 @@ function cmdScript() {
   if (!lockHeight) return die('need --lock-height (номер блока Bitcoin, после которого покупатель может вернуть sats)');
   let script, addr;
   try {
-    script = buildSwapScript(sellerPub, buyerPub, lockHeight);
+    script = swapScript(sellerPub, buyerPub, lockHeight);
     addr = p2wshAddress(script, str('hrp', 'bc'));
   } catch (e) { return die(String(e.message || e)); }
   const dec = bech32Decode(addr.address);
@@ -448,7 +364,7 @@ function cmdHtlcTicket() {
   const hash = sha256(Buffer.from(preimage, 'hex')).toString('hex');
   let script, addr;
   try {
-    script = buildHtlcScript(sellerPub, buyerPub, hash, lockHeight);
+    script = htlcScript(sellerPub, buyerPub, hash, lockHeight);
     addr = p2wshAddress(script, str('hrp', 'bc'));
   } catch (e) { return die(String(e.message || e)); }
   const hours = clampInt(num('hours', 48), 1, 24 * 30);
@@ -559,14 +475,14 @@ function cmdAudit() {
 
   // 2. Наш скрипт детерминирован и отличается при смене ключа/замка.
   const pkA = '02' + '11'.repeat(32), pkB = '03' + '22'.repeat(32);
-  const s1 = buildSwapScript(pkA, pkB, 900000);
-  const s2 = buildSwapScript(pkA, pkB, 900000);
-  const s3 = buildSwapScript(pkA, pkB, 900001);
+  const s1 = swapScript(pkA, pkB, 900000);
+  const s2 = swapScript(pkA, pkB, 900000);
+  const s3 = swapScript(pkA, pkB, 900001);
   step('script_deterministic', s1.equals(s2), s1.length);
   step('script_changes_with_lock', !s1.equals(s3), null);
   const a1 = p2wshAddress(s1).address;
   step('address_is_bech32_v0_wsh', a1.startsWith('bc1q') && bech32Decode(a1)?.program.length === 32, a1.slice(0, 14) + '…');
-  step('script_rejects_bad_pubkey', (() => { try { buildSwapScript('zz', pkB, 900000); return false; } catch { return true; } })(), null);
+  step('script_rejects_bad_pubkey', (() => { try { swapScript('zz', pkB, 900000); return false; } catch { return true; } })(), null);
 
   // 3. Правила эскроу — те же функции, что у консенсуса.
   const emp = crypto.generateKeyPairSync('ed25519');
@@ -621,16 +537,16 @@ function cmdAudit() {
   // 6. HTLC: один секрет на два замка, правила — те же функции, что у консенсуса.
   const pre = crypto.randomBytes(32).toString('hex');
   const hsh = sha256(Buffer.from(pre, 'hex')).toString('hex');
-  const h1 = buildHtlcScript(pkA, pkB, hsh, 900000);
-  const h2 = buildHtlcScript(pkA, pkB, hsh, 900000);
-  const h3 = buildHtlcScript(pkA, pkB, sha256(Buffer.from('cd'.repeat(32), 'hex')).toString('hex'), 900000);
+  const h1 = htlcScript(pkA, pkB, hsh, 900000);
+  const h2 = htlcScript(pkA, pkB, hsh, 900000);
+  const h3 = htlcScript(pkA, pkB, sha256(Buffer.from('cd'.repeat(32), 'hex')).toString('hex'), 900000);
   step('htlc_script_deterministic', h1.equals(h2), h1.length);
   step('htlc_script_changes_with_hash', !h1.equals(h3), null);
   step('htlc_script_has_sha256_lock', h1.toString('hex').includes('a820' + hsh), null);
   const hAddr = p2wshAddress(h1).address;
   step('htlc_address_is_bech32_v0_wsh', hAddr.startsWith('bc1q') && bech32Decode(hAddr)?.program.length === 32, hAddr.slice(0, 14) + '…');
-  step('htlc_rejects_short_hash', (() => { try { buildHtlcScript(pkA, pkB, 'ab', 900000); return false; } catch { return true; } })(), null);
-  step('htlc_rejects_bad_pubkey', (() => { try { buildHtlcScript('zz', pkB, hsh, 900000); return false; } catch { return true; } })(), null);
+  step('htlc_rejects_short_hash', (() => { try { htlcScript(pkA, pkB, 'ab', 900000); return false; } catch { return true; } })(), null);
+  step('htlc_rejects_bad_pubkey', (() => { try { htlcScript('zz', pkB, hsh, 900000); return false; } catch { return true; } })(), null);
   const hid = 'a1b2c3d4e5', hDts = 1000 + 48 * HOUR, hAmt = 100;
   const hMemo = `htlc:${hid}:${hsh}:${hDts}:${wrkA}`;
   const hOpen = { from: empA, fromPub: empPub, to: HTLC_PREFIX + hid, amount: hAmt, nonce: 91, ts: 1000, memo: hMemo };

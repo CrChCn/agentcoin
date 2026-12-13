@@ -128,19 +128,27 @@ node bridge/scripts/btc-htlc.mjs claim  --key-file btc-key-seller.json \
 node bridge/scripts/btc-htlc.mjs refund --key-file btc-key-buyer.json \
   --utxo <txid:vout:sats> --to <bc1q…> --hash <hex> \
   --seller-pub <02…> --buyer-pub <02…> --lock-height <N>
+node bridge/scripts/btc-htlc.mjs verify-tx --txid <txid готовой сделки>
 node bridge/scripts/btc-htlc.mjs selftest
 ```
+
+Байты, BIP143, bech32, скрипты и комиссия лежат в одном модуле `bridge/btc.mjs`;
+`sats-swap.mjs` и `btc-htlc.mjs` берут их оттуда, копий больше нет.
 
 Что делает: ECDSA secp256k1 (RFC6979, low-S, DER), BIP143 sighash, witness-стеки
 обеих ветвей, сборка segwit-транзакции и её txid. Ключ читается из файла и не
 печатается; claim подписывает только продавец, refund — только покупатель.
 
-Проверка `selftest` — 15 из 15. Главное в ней: **реальная трата мейннета**
-(блок 979901, tx `9290173f…8059`) — наш sigHash `c3ea97d6…` совпал с сетью,
-опубликованная подпись проверена нашим кодом.
+Комиссия считается по фактическому witness: `ceil(vsize × ставка)`. Замеры по
+этому witness-раскладу: финансирование 121–122 vB, claim 139 vB, refund 130 vB.
 
-Не проверено на живом блоке: сверка на трате **P2WSH** (в восьми блоках такой
-траты не нашлось), сверка шла на P2WPKH-трате — тот же путь preimage.
+Проверка `selftest` — 23 из 23. Главное в ней: **реальная трата P2WSH по ветке
+claim** из мейннета — блок 979914, tx `7f601511…8e63e7`, witness `71+32+1+117`,
+вход 108 809 sats, выход 108 669, комиссия 140 sats, weight 556, vsize 139.
+Наш weight совпал с сетью, preimage дал хеш из скрипта, подпись проверена ключом
+`034ca347…a3ce`. Второй вектор — P2WPKH-трата блока 979901 (sigHash совпал).
+Та же проверка готовой сделки с сетью: `verify-tx --txid <txid>`.
+
 Транзакция не отправляется автоматически: готовый `hex` надо отправить на
 `POST https://mempool.space/api/tx`.
 

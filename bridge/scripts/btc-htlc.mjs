@@ -2,36 +2,34 @@
 /* ============================================================
    btc-htlc — подпись и сборка биткоин-стороны замка HTLC.
 
-   До этого инструмента биткоин-ветка была только «на бумаге»: скрипт и
-   witness-стеки печатались, но подписать и собрать транзакцию было нечем.
-   Здесь P2WSH-замок AGT↔BTC доводится до готовой транзакции:
+   Байты, BIP143, bech32, скрипты и комиссия живут в одном модуле
+   bridge/btc.mjs. Здесь только команды.
+
+   Замок P2WSH AGT↔BTC:
 
      OP_IF OP_SHA256 <hash> OP_EQUALVERIFY <pub продавца> OP_CHECKSIG
      OP_ELSE <lock> OP_CLTV OP_DROP <pub покупателя> OP_CHECKSIG OP_ENDIF
 
    КОМАНДЫ
-     keygen                                  ключ + P2WPKH-адрес (ключ в файл, не в чат)
-     claim                                   забрать по секрету (ветка продавца)
-     refund                                  вернуть после CLTV (ветка покупателя)
-     verify-tx                               проверить witness-подпись готовой tx
-     selftest                                BIP143-векторы + сквозная сборка
+     keygen        ключ + P2WPKH-адрес (ключ в файл, не в чат)
+     claim         забрать по секрету (ветка продавца)
+     refund        вернуть после CLTV (ветка покупателя)
+     verify-tx     проверить claim на ГОТОВОЙ сделке: witness, подпись, комиссия
+     selftest      BIP143-вектор, живая трата P2WSH из мейннета, сквозная сборка
 
-   КЛЮЧИ: приватный ключ читается из файла (--key-file) и никогда не печатается.
+   КЛЮЧИ: приватный ключ читается из файла (--key-file) и не печатается.
    ПОДПИСЬ: ECDSA secp256k1, детерминированная (RFC6979), low-S, DER.
-   СЕТЬ: по умолчанию только сборка. Отправка — флаг --push (реальные деньги).
-   Зависимости: @noble/secp256k1 и @noble/hashes уже лежат в bridge/node_modules.
+   КОМИССИЯ: ceil(vsize × ставка), где vsize считается по фактическому witness.
+   СЕТЬ: только сборка. Отправка — вручную, POST /tx на mempool.space.
    ============================================================ */
 'use strict';
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const secp = require('@noble/secp256k1');
-const nobleHmac = require('@noble/hashes/hmac').hmac;
-const nobleSha256 = require('@noble/hashes/sha256').sha256;
-secp.utils.hmacSha256Sync = (key, ...msgs) => nobleHmac(nobleSha256, key, secp.utils.concatBytes(...msgs));
+import {
+  sha256, parseTx, txidOf, weightOf, vsizeOf, sighashV0, feeOf,
+  bech32Decode, hash160, p2wpkhAddress, p2wpkhSpk, htlcScript, p2wshSpk, buildSpend,
+  utxoFrom, pubkeyOf, newPrivateKey, verifySig, verifyClaimInput,
+} from '../btc.mjs';
 
 const args = new Map();
 for (let i = 2; i < process.argv.length; i++) {
@@ -47,177 +45,22 @@ const str = (k, d = '') => { const v = flag(k); return v === null || v === true 
 const out = (o) => console.log(JSON.stringify(o, null, 1));
 const die = (m, e = {}) => { out({ ok: false, error: m, ...e }); process.exitCode = 2; };
 
-// ---------- байты ----------
-const sha256 = (b) => crypto.createHash('sha256').update(b).digest();
-const dsha = (b) => sha256(sha256(b));
-const revHex = (hex) => Buffer.from(hex, 'hex').reverse();
-const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
-const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(Math.trunc(n))); return b; };
-function varint(n) {
-  if (n < 0xfd) return Buffer.from([n]);
-  if (n <= 0xffff) { const b = Buffer.alloc(3); b[0] = 0xfd; b.writeUInt16LE(n, 1); return b; }
-  if (n <= 0xffffffff) { const b = Buffer.alloc(5); b[0] = 0xfe; b.writeUInt32LE(n, 1); return b; }
-  const b = Buffer.alloc(9); b[0] = 0xff; b.writeBigUInt64LE(BigInt(n), 1); return b;
-}
-const varbytes = (b) => Buffer.concat([varint(b.length), b]);
-const serIn = (i) => Buffer.concat([revHex(i.txid), u32(i.vout), varbytes(i.scriptSig || Buffer.alloc(0)), u32(i.sequence)]);
-const serOut = (o) => Buffer.concat([u64(o.value), varbytes(o.script)]);
-function serTx(tx, { witness = false } = {}) {
-  const body = tx.ins.map(serIn);
-  const head = witness ? Buffer.concat([u32(tx.version), Buffer.from([0x00, 0x01])]) : u32(tx.version);
-  const outs = Buffer.concat([varint(tx.outs.length), ...tx.outs.map(serOut)]);
-  const parts = [head, varint(body.length), ...body, outs];
-  if (witness) {
-    for (const i of tx.ins) {
-      const w = i.witness || [];
-      parts.push(varint(w.length), ...w.map((item) => varbytes(Buffer.isBuffer(item) ? item : Buffer.from(item))));
-    }
-  }
-  parts.push(u32(tx.lockTime));
-  return Buffer.concat(parts);
-}
-const txidOf = (tx) => Buffer.from(dsha(serTx(tx))).reverse().toString('hex');
-
-// ---------- BIP143 ----------
-function sighashV0(tx, idx, scriptCode, amountSats) {
-  const prevouts = Buffer.concat(tx.ins.map((i) => Buffer.concat([revHex(i.txid), u32(i.vout)])));
-  const seqs = Buffer.concat(tx.ins.map((i) => u32(i.sequence)));
-  const outs = Buffer.concat(tx.outs.map(serOut));
-  const inp = tx.ins[idx];
-  return Buffer.from(dsha(Buffer.concat([
-    u32(tx.version),
-    dsha(prevouts),
-    dsha(seqs),
-    revHex(inp.txid), u32(inp.vout),
-    varbytes(scriptCode),
-    u64(amountSats),
-    u32(inp.sequence),
-    dsha(outs),
-    u32(tx.lockTime),
-    u32(1), // SIGHASH_ALL
-  ])));
-}
-
-// ---------- bech32 (только segwit v0) ----------
-const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
-const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-const polymod = (v) => { let chk = 1; for (const x of v) { const top = chk >> 25; chk = ((chk & 0x1ffffff) << 5) ^ x; for (let i = 0; i < 5; i++) if ((top >> i) & 1) chk ^= GEN[i]; } return chk; };
-const hrpExpand = (hrp) => [...[...hrp].map((c) => c.charCodeAt(0) >> 5), 0, ...[...hrp].map((c) => c.charCodeAt(0) & 31)];
-function convertBits(data, from, to, pad) {
-  let acc = 0, bits = 0; const ret = []; const maxv = (1 << to) - 1;
-  for (const v of data) { acc = (acc << from) | v; bits += from; while (bits >= to) { bits -= to; ret.push((acc >> bits) & maxv); } }
-  if (pad) { if (bits) ret.push((acc << (to - bits)) & maxv); } else if (bits >= from) return null;
-  return ret;
-}
-function bech32Decode(addr) {
-  const p = addr.lastIndexOf('1');
-  if (p < 1) return null;
-  const hrp = addr.slice(0, p).toLowerCase();
-  const data = [...addr.slice(p + 1).toLowerCase()].map((c) => CHARSET.indexOf(c));
-  if (data.some((d) => d < 0)) return null;
-  if (polymod([...hrpExpand(hrp), ...data]) !== 1) return null;
-  const prog = convertBits(data.slice(1, -6), 5, 8, false);
-  if (!prog) return null;
-  return { hrp, witver: data[0], program: Buffer.from(prog) };
-}
-function bech32Encode(hrp, witver, program) {
-  const data = [witver, ...convertBits(program, 8, 5, true)];
-  const mod = polymod([...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ 1;
-  const sum = [0, 1, 2, 3, 4, 5].map((i) => (mod >> (5 * (5 - i))) & 31);
-  return hrp + '1' + [...data, ...sum].map((d) => CHARSET[d]).join('');
-}
-const hash160 = (buf) => crypto.createHash('ripemd160').update(sha256(buf)).digest();
-const p2wpkhAddress = (pub, hrp = 'bc') => bech32Encode(hrp, 0, hash160(pub));
-const p2wpkhSpk = (pub) => Buffer.concat([Buffer.from([0x00, 0x14]), hash160(pub)]);
-
-// ---------- HTLC-скрипт ----------
-const OP = { IF: 0x63, ELSE: 0x67, ENDIF: 0x68, CHECKSIG: 0xac, CLTV: 0xb1, DROP: 0x75, SHA256: 0xa8, EQUALVERIFY: 0x88 };
-const push = (b) => { const buf = Buffer.isBuffer(b) ? b : Buffer.from(b, 'hex'); return Buffer.concat([Buffer.from([buf.length]), buf]); };
-function pushNum(n) {
-  if (!Number.isInteger(n) || n < 1 || n > 0xffffffff) throw new Error('bad_lock_value');
-  if (n <= 16) return Buffer.from([0x50 + n]);
-  const bytes = []; let v = n;
-  while (v > 0) { bytes.push(v & 0xff); v = Math.floor(v / 256); }
-  if (bytes[bytes.length - 1] & 0x80) bytes.push(0);
-  return Buffer.concat([Buffer.from([bytes.length]), Buffer.from(bytes)]);
-}
-const isCompressedPub = (h) => /^0[23][0-9a-f]{64}$/.test(String(h || ''));
-function htlcScript(sellerPub, buyerPub, hashHex, lockHeight) {
-  if (!isCompressedPub(sellerPub)) throw new Error('seller_pub_must_be_33_byte_compressed_hex');
-  if (!isCompressedPub(buyerPub)) throw new Error('buyer_pub_must_be_33_byte_compressed_hex');
-  if (!/^[0-9a-f]{64}$/.test(String(hashHex || ''))) throw new Error('hash_must_be_sha256_32_byte_hex');
-  return Buffer.concat([
-    Buffer.from([OP.IF, OP.SHA256]), push(hashHex), Buffer.from([OP.EQUALVERIFY]),
-    push(sellerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ELSE]), pushNum(lockHeight), Buffer.from([OP.CLTV, OP.DROP]),
-    push(buyerPub), Buffer.from([OP.CHECKSIG]),
-    Buffer.from([OP.ENDIF]),
-  ]);
-}
-const p2wshSpk = (script) => Buffer.concat([Buffer.from([0x00, 0x20]), sha256(script)]);
-
-function scripCodeFor(witnessScript) { return witnessScript; }
-
-// адрес получателя → scriptPubKey
-function toSpk(to, hrp = 'bc') {
-  if (String(to).startsWith('script:')) return Buffer.from(String(to).slice(7), 'hex');
-  const dec = bech32Decode(String(to));
-  if (!dec || dec.hrp !== hrp || dec.witver !== 0) throw new Error('to_must_be_segwit_v0_or_script:hex');
-  if (dec.program.length === 20) return Buffer.concat([Buffer.from([0x00, 0x14]), dec.program]);
-  if (dec.program.length === 32) return Buffer.concat([Buffer.from([0x00, 0x20]), dec.program]);
-  throw new Error('bad_witness_program_length');
-}
+// Живая трата P2WSH по ветке claim: блок 979914, tx 7f601511…8e63e7.
+// Вход 108 809 sats, выход 108 669, комиссия 140 sats, weight 556, vsize 139.
+export const LIVE_CLAIM = {
+  txid: '7f601511414a9048adb9fe0e74088f8d58e795657f13f8959d89cbf6768e63e7',
+  height: 979914,
+  prevoutValue: 108809,
+  esploraWeight: 556,
+  feeSats: 140,
+  hex: '02000000000101039096347eb4a8cb25ef725a328949a6ff58c820ada91a673baefc33416bc9d70000000000fdffffff017da8010000000000160014e703354fd4ab5ffab12867907a8d0755b0b8ea9704473044022048ccc43d53b65f47e6c3d4bd7ff17dcd43d541c4f3bd3963c984571763f487ad022068aedc21c130e2440e472a82ad891aba23e5299f3bd206a61d7123386d4fd2df01202b67b7ad7958f53f92ecb7aa3a3c15417ab99b9cafa2715c4947c31d8a6b8cec0101756382012088a82004db7fe4f6e97767eff125c38b0f8cf4944a5574888734d71abd6979d6d4908d8821034ca347b0eacdfadc9be09fbf4b0064ffcd4f4b48e4cead840db533320c50a3ce6703daf30eb17521028057a7ab99e1ff5dc9185942f14b8f4a018e65d305fb5970e86dcf8f56062dd968ac00000000',
+};
 
 // ---------- ключи ----------
-function loadKey(path) {
-  if (!path) throw new Error('need --key-file (создать: keygen)');
-  const j = JSON.parse(fs.readFileSync(path, 'utf8'));
-  const priv = Buffer.from(String(j.privkey || j.privateKeyHex || ''), 'hex');
-  if (priv.length !== 32) throw new Error('key_file_has_no_32_byte_privkey');
-  const pub = Buffer.from(secp.getPublicKey(priv, true));
-  return { priv, pub };
-}
-function signWitness(tx, idx, script, amountSats, priv) {
-  const h = sighashV0(tx, idx, script, amountSats);
-  const der = Buffer.from(secp.signSync(h, priv, { der: true }));
-  return Buffer.concat([der, Buffer.from([0x01])]);
-}
-
-// ---------- сборка сделки ----------
-function utxoFrom(spec) {
-  const m = /^([0-9a-f]{64}):(\d+):(\d+)$/.exec(String(spec || ''));
-  if (!m) throw new Error('utxo_must_be_txid:vout:amountSats');
-  return { txid: m[1], vout: Number(m[2]), amount: Number(m[3]) };
-}
-function buildSpend({ utxo, keyFile, preimage, hash, sellerPub, buyerPub, lockHeight, to, feeRate, kind, hrp }) {
-  const { priv, pub } = loadKey(keyFile);
-  // Защита от подписи не тем ключом: claim — только продавец, refund — только покупатель.
-  const expectPub = kind === 'claim' ? sellerPub : buyerPub;
-  if (pub.toString('hex') !== expectPub) throw new Error(`key_does_not_match_${kind === 'claim' ? 'seller' : 'buyer'}`);
-  const script = htlcScript(sellerPub, buyerPub, hash, lockHeight);
-  const spk = p2wshSpk(script);
-  const fee = Math.max(1, Math.ceil((110 + (kind === 'claim' ? 220 : 220)) * Math.max(1, feeRate)));
-  const value = utxo.amount - fee;
-  if (value < 546) throw new Error(`amount_too_small: utxo ${utxo.amount}, fee ${fee}`);
-  const tx = {
-    version: 2,
-    lockTime: kind === 'refund' ? lockHeight : 0,
-    ins: [{ txid: utxo.txid, vout: utxo.vout, scriptSig: Buffer.alloc(0), sequence: kind === 'refund' ? 0xfffffffe : 0xffffffff, witness: [] }],
-    outs: [{ value, script: toSpk(to, hrp) }],
-  };
-  const sig = signWitness(tx, 0, script, utxo.amount, priv);
-  tx.ins[0].witness = kind === 'claim'
-    ? [sig, Buffer.from(preimage, 'hex'), Buffer.from([0x01]), script]
-    : [sig, Buffer.alloc(0), script];
-  const hex = serTx(tx, { witness: true }).toString('hex');
-  return { tx, hex, txid: txidOf(tx), fee, value, script, spk, sig, pub, spkHash: sha256(script).toString('hex'), utxo };
-}
-
-// ---------- команды ----------
 function cmdKeygen() {
   const label = str('label', 'htlc');
-  const priv = crypto.randomBytes(32);
-  const pub = Buffer.from(secp.getPublicKey(priv, true));
+  const priv = newPrivateKey();
+  const pub = pubkeyOf(priv);
   const hrp = str('hrp', 'bc');
   const file = str('key-file', `btc-key-${label}.json`);
   if (fs.existsSync(file) && !flag('force')) return die('key_file_exists', { file, hint: 'добавь --force, чтобы перезаписать' });
@@ -225,6 +68,7 @@ function cmdKeygen() {
   out({ ok: true, cmd: 'keygen', file, address: p2wpkhAddress(pub, hrp), pubkey: pub.toString('hex'), note: 'приватный ключ только в файле; файл в git не попадёт' });
 }
 
+// ---------- траты ----------
 function cmdClaim() {
   try {
     const preimage = str('preimage');
@@ -237,13 +81,13 @@ function cmdClaim() {
       lockHeight: num('lock-height', 0), to: str('to'),
       feeRate: num('fee-rate', 5), kind: 'claim', hrp: str('hrp', 'bc'),
     });
-    const res = {
-      ok: true, cmd: 'claim', txid: r.txid, hex: r.hex, feeSats: r.fee, valueSats: r.value,
+    out({
+      ok: true, cmd: 'claim', txid: r.txid, hex: r.hex,
+      feeSats: r.fee, valueSats: r.value, vsize: r.vsize, feeRate: +r.feeRate.toFixed(2),
+      feeBasis: 'фактический witness: ceil(vsize × ставка)',
       witnessScript_sha256: r.spkHash, outputSpk: r.spk.toString('hex'),
       note: 'подпись продавца + preimage; секрет теперь публичен — покупатель забирает AGT',
-    };
-    if (flag('push')) res.broadcast = 'ждёт отправки: используй POST /tx на mempool.space с полем hex';
-    out(res);
+    });
   } catch (e) { die(String(e.message || e)); }
 }
 
@@ -259,9 +103,61 @@ function cmdRefund() {
       lockHeight, to: str('to'), feeRate: num('fee-rate', 5), kind: 'refund', hrp: str('hrp', 'bc'),
     });
     out({
-      ok: true, cmd: 'refund', txid: r.txid, hex: r.hex, feeSats: r.fee, valueSats: r.value,
+      ok: true, cmd: 'refund', txid: r.txid, hex: r.hex,
+      feeSats: r.fee, valueSats: r.value, vsize: r.vsize, feeRate: +r.feeRate.toFixed(2),
       lockTime: lockHeight, sequence: '0xfffffffe',
       note: `транзакция действительна только с блока ${lockHeight}; до него сеть её не примет`,
+    });
+  } catch (e) { die(String(e.message || e)); }
+}
+
+// ---------- проверка готовой сделки ----------
+async function cmdVerifyTx() {
+  const api = str('btc-api', 'https://mempool.space/api');
+  const want = str('txid');
+  let hex = str('hex');
+  let prevValues = [];
+  let reported = null;
+  try {
+    if (!hex) {
+      if (!/^[0-9a-f]{64}$/.test(want)) return die('need --txid (64 hex) или --hex <raw>');
+      const [jr, hr] = await Promise.all([fetch(`${api}/tx/${want}`), fetch(`${api}/tx/${want}/hex`)]);
+      if (!jr.ok || !hr.ok) return die('btc_tx_not_found', { status: jr.status, txid: want });
+      const j = await jr.json();
+      hex = (await hr.text()).trim();
+      prevValues = (j.vin || []).map((v) => Number(v.prevout?.value ?? NaN));
+      reported = { weight: j.weight ?? null, fee: j.fee ?? null, blockHeight: j.status?.block_height ?? null };
+    } else {
+      const one = num('prev-amount', 0);
+      prevValues = one ? [one] : [];
+    }
+    const tx = parseTx(hex);
+    const txid = txidOf(tx);
+    const claims = [];
+    for (let i = 0; i < tx.ins.length; i++) {
+      if ((tx.ins[i].witness || []).length !== 4) continue;
+      const amount = Number(prevValues[i]);
+      claims.push({
+        input: i, prevoutValue: Number.isFinite(amount) ? amount : null,
+        ...verifyClaimInput(tx, i, Number.isFinite(amount) ? amount : 0),
+      });
+    }
+    const feeKnown = prevValues.length === tx.ins.length && prevValues.every((v) => Number.isFinite(v));
+    const fee = feeKnown ? feeOf(tx, prevValues) : null;
+    const weight = weightOf(tx);
+    const vsize = vsizeOf(tx);
+    out({
+      ok: claims.length > 0 && claims.every((c) => c.ok) && (!reported?.weight || reported.weight === weight),
+      cmd: 'verify-tx', txid, txidMatchesRequest: want ? txid === want : null,
+      inputs: tx.ins.length, outputs: tx.outs.length,
+      weight, vsize, witnessBytes: tx.ins.reduce((a, i) => a + (i.witness || []).reduce((b, x) => b + x.length, 0), 0),
+      esplora: reported, fee: fee && {
+        inSats: fee.inSats, outSats: fee.outSats, feeSats: fee.feeSats,
+        vsize: fee.vsize, feeRate: +fee.feeRate.toFixed(2),
+        basis: 'фактический witness: вход − выход, ставка на vsize',
+      },
+      claims,
+      verdict: claims.length === 0 ? 'no_claim_input' : claims.every((c) => c.ok) ? 'claim_verified' : 'claim_rejected',
     });
   } catch (e) { die(String(e.message || e)); }
 }
@@ -271,9 +167,7 @@ function cmdSelftest() {
   const checks = [];
   const step = (name, pass, detail = null) => checks.push({ name, pass: Boolean(pass), detail });
 
-  // 1–2. BIP143 на РЕАЛЬНОЙ трате P2WPKH из мейннета (блок 979901, tx 9290173f…8059).
-  // Ожидаемый sigHash взят из сети: опубликованная подпись сходится с ним и с ключом
-  // из witness. Это проверка всей сборки preimage на живых данных, а не по памяти.
+  // 1–3. BIP143 на РЕАЛЬНОЙ трате P2WPKH из мейннета (блок 979901, tx 9290173f…8059).
   const live = {
     version: 2, lockTime: 0,
     ins: [
@@ -298,21 +192,32 @@ function cmdSelftest() {
     ins: live.ins.map((i) => ({ txid: i.txid, vout: i.vout, scriptSig: Buffer.alloc(0), sequence: i.sequence, witness: [] })),
     outs: live.outs,
   };
-  const scriptCodeLive = Buffer.concat([Buffer.from('76a914', 'hex'), liveSpk.subarray(2), Buffer.from('88ac', 'hex')]);
+  const scriptCodeLive = Buffer.concat([Buffer.from('76a914', 'hex'), Buffer.from(live.prevSpk.slice(4), 'hex'), Buffer.from('88ac', 'hex')]);
   const hLive = sighashV0(txLive, 0, scriptCodeLive, live.amount);
   step('mainnet_sighash_matches', hLive.toString('hex') === live.sighash, hLive.toString('hex'));
-  const sigLive = Buffer.from(live.sig, 'hex');
-  step('mainnet_signature_verifies', secp.verify(sigLive.subarray(0, -1), hLive, livePub), null);
-  // 3. bech32 P2WPKH: официальный вектор BIP173
+  step('mainnet_signature_verifies', verifySig(Buffer.from(live.sig, 'hex'), hLive, livePub), null);
+
+  // 4. bech32 P2WPKH: официальный вектор BIP173 и обратный разбор.
   const g = Buffer.from('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', 'hex');
   const addr = p2wpkhAddress(g);
   step('bip173_p2wpkh', addr === 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', addr);
+  step('bech32_decode_roundtrip', Boolean(bech32Decode(addr)?.program.equals(hash160(g))), bech32Decode(addr)?.program.toString('hex'));
 
-  // 4. Замок: скрипт, адрес, подпись обеих веток
+  // 5. Живая трата P2WSH по ветке claim: witness 71+32+1+117, скрипт с OP_SHA256.
+  const liveTx = parseTx(LIVE_CLAIM.hex);
+  step('live_claim_txid_matches', txidOf(liveTx) === LIVE_CLAIM.txid, txidOf(liveTx));
+  step('live_claim_weight_matches_esplora', weightOf(liveTx) === LIVE_CLAIM.esploraWeight, { ours: weightOf(liveTx), esplora: LIVE_CLAIM.esploraWeight, vsize: vsizeOf(liveTx) });
+  const liveClaim = verifyClaimInput(liveTx, 0, LIVE_CLAIM.prevoutValue);
+  step('live_claim_signature_and_preimage', liveClaim.ok, { hash: liveClaim.hash, signer: liveClaim.signer, reasons: liveClaim.reason });
+  const liveFee = feeOf(liveTx, [LIVE_CLAIM.prevoutValue]);
+  step('live_claim_fee_from_witness', liveFee.feeSats === LIVE_CLAIM.feeSats, liveFee);
+  step('live_claim_fee_rate_real', Math.abs(liveFee.feeRate - LIVE_CLAIM.feeSats / vsizeOf(liveTx)) < 1e-9, +liveFee.feeRate.toFixed(2));
+
+  // 6. Замок: скрипт, адрес, подпись обеих веток.
   const privZ = Buffer.from('11'.repeat(32), 'hex');
   const privY = Buffer.from('22'.repeat(32), 'hex');
-  const pubZ = Buffer.from(secp.getPublicKey(privZ, true)).toString('hex');
-  const pubY = Buffer.from(secp.getPublicKey(privY, true)).toString('hex');
+  const pubZ = pubkeyOf(privZ).toString('hex');
+  const pubY = pubkeyOf(privY).toString('hex');
   const hashZ = sha256(Buffer.from('ab'.repeat(32), 'hex')).toString('hex');
   const scriptZ = htlcScript(pubZ, pubY, hashZ, 900000);
   // 114 байт: IF+SHA256+push32+EQUALVERIFY+push33+CHECKSIG+ELSE+pushNum(4)+CLTV+DROP+push33+CHECKSIG+ENDIF
@@ -324,7 +229,7 @@ function cmdSelftest() {
   const tmpSeller = `btc-key-selftest-seller-${process.pid}.json`;
   const tmpBuyer = `btc-key-selftest-buyer-${process.pid}.json`;
   const utxo = { txid: '33'.repeat(32), vout: 0, amount: 100000 };
-  const toAddr = p2wpkhAddress(pubY);
+  const toAddr = p2wpkhAddress(pubkeyOf(privY));
   let claim, refund, wrongKeyRejected = false;
   try {
     fs.writeFileSync(tmpSeller, JSON.stringify({ privkey: privZ.toString('hex') }), { mode: 0o600 });
@@ -337,12 +242,15 @@ function cmdSelftest() {
     try { fs.unlinkSync(tmpSeller); } catch { /* уже нет */ }
     try { fs.unlinkSync(tmpBuyer); } catch { /* уже нет */ }
   }
-  step('claim_signed_and_verifies', Boolean(claim) && secp.verify(claim.sig.subarray(0, -1), sighashV0(claim.tx, 0, claim.script, utxo.amount), Buffer.from(pubZ, 'hex')), null);
+  step('claim_signed_and_verifies', Boolean(claim) && verifySig(claim.sig, sighashV0(claim.tx, 0, claim.script, utxo.amount), Buffer.from(pubZ, 'hex')), null);
   step('claim_witness_shape', claim.tx.ins[0].witness.length === 4 && claim.tx.ins[0].witness[2].equals(Buffer.from([1])), null);
   step('claim_txid_is_64_hex', /^[0-9a-f]{64}$/.test(claim.txid), claim.txid);
+  // Главное: комиссия считается по фактическому witness, а не по оценке 110+220 vB.
+  step('claim_fee_matches_vsize', claim.fee === Math.ceil(claim.vsize * 5), { fee: claim.fee, vsize: claim.vsize, rate: +(claim.fee / claim.vsize).toFixed(2) });
+  step('claim_vsize_matches_live_spend', Math.abs(claim.vsize - vsizeOf(liveTx)) <= 3, { ours: claim.vsize, live: vsizeOf(liveTx) });
   step('refund_uses_cltv', refund.tx.lockTime === 900000 && refund.tx.ins[0].sequence === 0xfffffffe, { lockTime: refund.tx.lockTime, seq: refund.tx.ins[0].sequence });
   step('refund_witness_shape', refund.tx.ins[0].witness.length === 3 && refund.tx.ins[0].witness[1].length === 0, null);
-  step('refund_signed_and_verifies', secp.verify(refund.sig.subarray(0, -1), sighashV0(refund.tx, 0, refund.script, utxo.amount), Buffer.from(pubY, 'hex')), null);
+  step('refund_signed_and_verifies', verifySig(refund.sig, sighashV0(refund.tx, 0, refund.script, utxo.amount), Buffer.from(pubY, 'hex')), null);
   step('wrong_key_rejected', wrongKeyRejected, null);
   step('claim_and_refund_differ', claim.hex !== refund.hex, null);
 
@@ -357,8 +265,9 @@ const main = () => {
     case 'keygen': return cmdKeygen();
     case 'claim': return cmdClaim();
     case 'refund': return cmdRefund();
+    case 'verify-tx': return cmdVerifyTx();
     case 'selftest': return cmdSelftest();
-    default: return die(`unknown_command: ${cmd}`, { commands: ['keygen', 'claim', 'refund', 'selftest'] });
+    default: return die(`unknown_command: ${cmd}`, { commands: ['keygen', 'claim', 'refund', 'verify-tx', 'selftest'] });
   }
 };
-main();
+Promise.resolve().then(main).catch((e) => die('crash', { detail: String(e && e.message || e) }));

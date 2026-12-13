@@ -39,6 +39,7 @@ import { Blockchain, createWallet, signTransaction, verifyTransaction,
   // R-01/R-02: единая сеть + version-gate + read-only preflight поверхности
   networkChainId, txDigestV2Activation, chainNonceKeysOf, unitsOfAmountBigInt,
   isCanonicalAddress, escProofSchemaError, verifyTxAny, txSigningDigestV2,
+  coreP0ActivationHeight, htlcActivationHeight,
   addressFromPub, isRawPubHex, addressFromRawPub, rawPubKeyObject,
     // MINING-V2: интервал блока и окно ретарджета зависят от высоты (30 с/10 → 600 с/2016)
   blockIntervalSecAt, blocksUntilRetarget,
@@ -52,7 +53,7 @@ import { addPeer, loadPeers, syncAll, gossipTx, peerMetaStatus, peerStrike, setS
 import { FALLBACK_SEED_URLS, resolveDnsSeeds, seedHostsFromEnv } from './seeds.mjs';
 import { walletHistory, walletEstimate } from './wallet-api.mjs';
 import { WsHub, connectClient, findLivePeerLink, primePeerAliases, samePeerUrl } from './ws.mjs';
-import { ESCROW_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut, parseEscrowOpenMemo } from './core.mjs';
+import { ESCROW_PREFIX, HTLC_PREFIX, escrowReceiptDigest, escrowConfirmDigest, findEscrowOpen, escrowPaidOut, parseEscrowOpenMemo } from './core.mjs';
 import { lsagSign, lsagVerify, pointFromPubKeyPEM } from './ring-signature.mjs';
 import { CommunityChat } from './community.mjs';
 import { CloudLedger } from './cloud-hooks.mjs';
@@ -1002,7 +1003,17 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     });
   }
 
-  if (p === '/info') return json(res, 200, { ...bc.info(), node: PUBLIC_URL });
+  if (p === '/info') {
+    // Видимость порогов перед хардфорком: на всех нодах должно быть ОДНО число,
+    // иначе блок с HTLC-замком расколет сеть. null = правило выключено.
+    const actOf = (fn) => { try { const v = fn({}); return Number.isFinite(v) ? v : null; } catch { return 'invalid_env'; } };
+    let htlcNow = null;
+    try { const v = htlcActivationHeight({}); htlcNow = Number.isFinite(v) && bc.chain.length >= v; } catch { htlcNow = 'invalid_env'; }
+    return json(res, 200, {
+      ...bc.info(), node: PUBLIC_URL,
+      activations: { coreP0: actOf(coreP0ActivationHeight), htlc: actOf(htlcActivationHeight), htlcActiveNow: htlcNow },
+    });
+  }
 
   // --- публичный срез балансов (витрины: balancesTb) ---
   if (p === '/balances') {
@@ -1416,7 +1427,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const proofErr = escProofSchemaError(tx);
     if (proofErr) { out.format.ok = false; out.format.error = proofErr; return json(res, 200, out); }
     if (typeof tx.from === 'string' && tx.from.startsWith(ESCROW_PREFIX)) { out.format.ok = false; out.format.error = 'escrow_from_is_internal'; return json(res, 200, out); }
-    if (!isCanonicalAddress(tx.to)) { out.format.ok = false; out.format.error = 'bad_recipient'; return json(res, 200, out); }
+    if (!isCanonicalAddress(tx.to) && !String(tx.to).startsWith(HTLC_PREFIX)) { out.format.ok = false; out.format.error = 'bad_recipient'; return json(res, 200, out); }
     const v2 = tx && tx.digestVersion === 2;
     if (v2) {
       // v2 сигнатура проверяется только на активном пороге (тот же роут что у приёма)
@@ -1453,7 +1464,11 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   if (p === '/tx' && req.method === 'POST') {
     const tx = await body(req);
-    if (!verifyTransaction(tx)) {
+    // HTLC-расход (claim/refund) подписи не имеет по замыслу: право даёт sha256-прообраз
+    // или таймлок над адресом, зафиксированным при открытии. Приём — единым верификатором;
+    // до активации порога AGT_HTLC_HEIGHT он вернёт false (htlc не существует).
+    const htlcSpend = typeof tx?.from === 'string' && tx.from.startsWith(HTLC_PREFIX);
+    if (!(htlcSpend ? verifyTxAny(tx, bc.chain, { height: bc.chain.length }) : verifyTransaction(tx))) {
       // P0-2 (аудит AUDIT-20261018-01, воспроизведено): раньше registerAttack('spoof_signature',
       // tx.from) банил ЗАЯВЛЕННЫЙ (неподтверждённый) адрес — любой мог забанить чужой кошелёк
       // одним запросом с плохой подписью. Теперь отказ без банов/санкций к from.

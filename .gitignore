@@ -113,6 +113,9 @@ srv/
 *.key
 *.token
 
+# HTLC-своп: файл с секретом (preimage). Кто его видит, открывает ОБА замка — никогда в git
+swap-secret-*.json
+
 # Ключи подписантов федерации моста (никогда не коммитить)
 bridge/.signers.env
 bridge/.admin.env

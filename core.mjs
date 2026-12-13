@@ -462,6 +462,142 @@ export function verifyEscrowTx(tx, chain, opts = {}) {
   return { ok: true, kind: 'escrefund', escId };
 }
 
+// ===== HTLC (hashlock-эскроу) — смена консенсуса, порог AGT_HTLC_HEIGHT =====
+// Зачем: ESCROW_* требует ДВУХ подписей (работник + работодатель) — это арбитр, которого
+// в атомарном свопе с Bitcoin нет. HTLC убирает подписи: право на выплату даёт ЗНАНИЕ
+// 32-байтного секрета (sha256-прообраз), ровно как OP_SHA256 в P2WSH-скрипте Bitcoin.
+// Один и тот же секрет открывает ОБА замка → своп атомарен без посредника.
+// Это новая форма tx (новая консенсус-семантика), поэтому:
+//   • по умолчанию ВЫКЛЮЧЕНА: env не задан → Infinity → адреса HTLC_* не существует,
+//     ни один легаси-блок и легаси-tx не меняют своего вердикта (полная совместимость);
+//   • ЯВНО некорректное значение → бросок (fail-closed, как CORE-P0 п.5): ноды не
+//     расходятся молча на «выключено»;
+//   • включается ОДНОВРЕМЕННО на всех нодах на согласованной высоте. Нода со старым
+//     кодом отвергнет блок с HTLC-tx → это хардфорк, а не тихое обновление.
+// Формат (три tx-типа, консенсус-различимы по from/memo):
+//   open:   employer → HTLC_<id>, memo htlc:<id>:<sha256(preimage)>:<deadlineTs>:<worker>
+//   claim:  HTLC_<id> → worker,  memo htlcpayout:<id>:<preimage>   (без подписи)
+//   refund: HTLC_<id> → employer, memo htlcrefund:<id>             (после deadlineTs)
+// Защита: адрес получателя claim зафиксирован при открытии → подсмотреть секрет в мемпуле
+// и увести деньги нельзя, можно только ускорить СВОЮ выплату. Возврат после дедлайна
+// гарантирует, что деньги не запираются навсегда. Двойная трата невозможна: правило
+// overdraft_htlc считается по всей цепи, второй расход того же замка отвергается.
+export const HTLC_PREFIX = 'HTLC_';
+
+export function htlcActivationHeight(opts = {}) {
+  const raw = opts.htlcActivation !== undefined ? opts.htlcActivation : process.env.AGT_HTLC_HEIGHT;
+  if (raw === undefined || raw === null || raw === '') return Infinity;
+  if (raw === Infinity) return Infinity;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`AGT_HTLC_HEIGHT_invalid: ${JSON.stringify(String(raw))} — задано явно, но не целое в [1, MAX_SAFE_INTEGER] (fail-closed)`);
+  }
+  return n;
+}
+
+export function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+export function htlcHashOf(preimageHex) {
+  if (!/^[a-f0-9]{64}$/.test(String(preimageHex || ''))) return null;
+  return sha256Hex(Buffer.from(preimageHex, 'hex'));
+}
+export function htlcPreimageMatches(preimageHex, hashHex) {
+  const h = htlcHashOf(preimageHex);
+  return Boolean(h) && h === hashHex;
+}
+export function htlcIdOk(id) {
+  return typeof id === 'string' && /^[a-f0-9]{10,32}$/.test(id);
+}
+
+export function parseHtlcOpenMemo(memo, htlcId) {
+  if (typeof memo !== 'string' || !memo.startsWith('htlc:')) return null;
+  const p = memo.split(':');
+  if (p.length !== 5) return null;
+  const id = p[1];
+  if (!htlcIdOk(id)) return null;
+  if (htlcId !== undefined && htlcId !== null && id !== String(htlcId)) return null;
+  const hash = p[2];
+  if (!/^[a-f0-9]{64}$/.test(hash)) return null;
+  if (!/^\d{1,12}$/.test(p[3])) return null;
+  const worker = p[4];
+  if (!isCanonicalAddress(worker)) return null;
+  return { htlcId: id, hash, deadlineTs: Number(p[3]), worker };
+}
+
+// Открытие замка в цепи. Открытием считается только tx, реально отправившая деньги
+// на HTLC_<id>: подложный мемо на чужой адрес замком не становится.
+export function findHtlcOpen(chain, htlcId) {
+  for (const blk of chain || []) {
+    const height = Number(blk?.height ?? 0);
+    for (const tx of blk?.txs || []) {
+      if (String(tx?.to || '') !== HTLC_PREFIX + String(htlcId)) continue;
+      const p = parseHtlcOpenMemo(tx.memo, htlcId);
+      if (!p) continue;
+      return { openTx: tx, hash: p.hash, deadlineTs: p.deadlineTs, worker: p.worker, employer: tx.from, height };
+    }
+  }
+  return null;
+}
+
+export function htlcPaidOut(chain, htlcId, excludeMemo = null) {
+  let paid = 0;
+  for (const blk of chain || []) {
+    for (const tx of blk.txs || []) {
+      if (!tx?.from || !String(tx.from).startsWith(HTLC_PREFIX)) continue;
+      if (String(tx.from).slice(HTLC_PREFIX.length) !== htlcId) continue;
+      if (excludeMemo && tx.memo === excludeMemo) continue;
+      if (typeof tx.amount === 'number') paid += tx.amount;
+    }
+  }
+  return paid;
+}
+
+// Открытие: подписанная tx работодателя на HTLC_<id>. Идемпотентности нет — один id, один
+// замок (иначе два разных секрета на одном адресе сделали бы возврат и выплату спорными).
+export function verifyHtlcOpenTx(tx, chain, opts = {}) {
+  if (!tx || !String(tx.to || '').startsWith(HTLC_PREFIX)) return { ok: false, reason: 'not_htlc_open' };
+  const htlcId = String(tx.to).slice(HTLC_PREFIX.length);
+  if (!htlcIdOk(htlcId)) return { ok: false, reason: 'bad_htlc_id' };
+  if (!isCanonicalAddress(tx.from)) return { ok: false, reason: 'htlc_employer_not_canonical' };
+  if (tx.escProof !== undefined) return { ok: false, reason: 'htlc_escproof_forbidden' };
+  if (typeof tx.amount !== 'number' || !Number.isFinite(tx.amount) || tx.amount <= 0) return { ok: false, reason: 'htlc_bad_amount' };
+  const p = parseHtlcOpenMemo(tx.memo, htlcId);
+  if (!p) return { ok: false, reason: 'htlc_open_memo_invalid' };
+  if (findHtlcOpen(chain, htlcId)) return { ok: false, reason: 'htlc_id_reused' };
+  return { ok: true, kind: 'htlc-open', htlcId, hash: p.hash, worker: p.worker, deadlineTs: p.deadlineTs };
+}
+
+// Расход замка: claim по секрету (без подписи) или refund по таймлоку.
+export function verifyHtlcTx(tx, chain, opts = {}) {
+  if (!tx || typeof tx.from !== 'string' || !tx.from.startsWith(HTLC_PREFIX)) return { ok: false, reason: 'not_htlc_tx' };
+  const htlcId = tx.from.slice(HTLC_PREFIX.length);
+  if (!htlcIdOk(htlcId)) return { ok: false, reason: 'bad_htlc_id' };
+  const memo = String(tx.memo || '');
+  const open = findHtlcOpen(chain, htlcId);
+  if (!open) return { ok: false, reason: `htlc_open_tx_not_found_in_chain:${htlcId}` };
+  if (open.openTx?.fromPub && addressOfPub(open.openTx.fromPub) !== open.employer) return { ok: false, reason: 'htlc_open_pub_mismatch' };
+  if (typeof tx.amount !== 'number' || !Number.isFinite(tx.amount) || tx.amount <= 0) return { ok: false, reason: 'htlc_bad_amount' };
+  const paidBefore = htlcPaidOut(chain, htlcId, memo);
+  if (paidBefore + tx.amount > open.openTx.amount + 1e-9) return { ok: false, reason: 'overdraft_htlc', opened: open.openTx.amount, paidBefore, tried: tx.amount };
+  const claim = memo.match(/^htlcpayout:([a-f0-9]{10,32}):([a-f0-9]{64})$/);
+  if (claim) {
+    if (claim[1] !== htlcId) return { ok: false, reason: 'htlcpayout_memo_mismatch' };
+    if (tx.to !== open.worker) return { ok: false, reason: 'htlc_payout_to_wrong_worker', expected: open.worker };
+    if (!htlcPreimageMatches(claim[2], open.hash)) return { ok: false, reason: 'htlc_preimage_invalid' };
+    return { ok: true, kind: 'htlc-claim', htlcId };
+  }
+  const refund = memo.match(/^htlcrefund:([a-f0-9]{10,32})$/);
+  if (refund) {
+    if (refund[1] !== htlcId) return { ok: false, reason: 'htlcrefund_memo_mismatch' };
+    if (tx.to !== open.employer) return { ok: false, reason: 'htlc_refund_to_wrong_employer', expected: open.employer };
+    const tipTs = chain.length ? (chain[chain.length - 1].header?.timestamp || 0) : 0;
+    if (!(tipTs > open.deadlineTs)) return { ok: false, reason: 'htlc_deadline_not_passed', deadlineTs: open.deadlineTs, tipTs };
+    return { ok: true, kind: 'htlc-refund', htlcId };
+  }
+  return { ok: false, reason: 'missing_htlc_memo' };
+}
+
 // Единая точка проверки ЛЮБОЙ tx (обычная или эскроу-расход):
 // вся внутренняя валидация внутри Blockchain идёт через неё.
 // R-01 (6274233515 п.2/3): Тора версии digest — fail-closed как C-8: unset → Infinity
@@ -496,6 +632,16 @@ export function txDigestV2Activation(opts = {}) {
   return n;
 }
 export function verifyTxAny(tx, chain = null, opts = {}) {
+  // HTLC: расход замка подписи не имеет (её даёт секрет/таймлок над зафиксированным
+  // адресом). Роут до подписи, но только с высоты активации — до порога tx не проходит.
+  if (tx && typeof tx.from === 'string' && tx.from.startsWith(HTLC_PREFIX)) {
+    if (!chain) return false;
+    const hH = (opts && opts.height !== undefined) ? opts.height : chain.length;
+    let actH;
+    try { actH = htlcActivationHeight(opts || {}); } catch { return false; }
+    if (!(hH >= actH)) return false;
+    return Boolean(verifyHtlcTx(tx, chain, opts)?.ok);
+  }
   if (tx && typeof tx.from === 'string' && tx.from.startsWith(ESCROW_PREFIX)) {
     if (!chain) return false;
     return Boolean(verifyEscrowTx(tx, chain, opts)?.ok);
@@ -1607,12 +1753,20 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
     if (coreP0 && SYSTEM_TX_FROMS.has(tx.from)) return 'system_spend_forbidden';
     if (!coreP0 && tx.from === 'AGENT_REWARD_POOL') continue; // legacy: до активации системные tx пропускались по имени
     if (!tx.from || !tx.to || typeof tx.amount !== 'number' || tx.amount <= 0) return 'tx_bad_fields';
+    // HTLC-открытие проверяется на ЛЮБОМ активном пороге, но само правило живёт только
+    // с высоты AGT_HTLC_HEIGHT: до неё адрес HTLC_* не существует (htlc_not_active),
+    // после — мемо/секрет/дедлайн/уникальность id проверяются самой цепью.
+    if (String(tx.to).startsWith(HTLC_PREFIX)) {
+      if (!(block.height >= htlcActivationHeight(opts))) return 'htlc_not_active';
+      const hO = verifyHtlcOpenTx(tx, chain, { ...opts, height: block.height });
+      if (!hO.ok) return hO.reason;
+    }
     if (coreP0) {
       if (!Number.isFinite(tx.amount)) return 'tx_bad_amount';
       // MINER-GUARD: получатель обычной tx обязан быть каноническим адресом
       // (эскроу-open платят в ESCROW_<id> — свои правила); предотвращает создание
       // «сиротских» адресов-опечаток операторными и XML-инструментами
-      if (!isCanonicalAddress(tx.to) && !String(tx.to).startsWith(ESCROW_PREFIX)) return 'tx_bad_recipient';
+      if (!isCanonicalAddress(tx.to) && !String(tx.to).startsWith(ESCROW_PREFIX) && !String(tx.to).startsWith(HTLC_PREFIX)) return 'tx_bad_recipient';
       // R-01 (6274233515 п.2/3/friendly): единый version-routing txid/подписи/2sig.
       // hybrid прееффикс: v2 нужна ТОЛЬКО на активном пороге; до порога — v1 и только.
       const txV2 = tx.digestVersion === 2;
@@ -1621,6 +1775,7 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
         if ((tx.chainId ?? networkChainId()) !== networkChainId()) return 'tx_network_mismatch';
       }
       if (txV2 && tx.from && String(tx.from).startsWith(ESCROW_PREFIX)) return 'escrow_digest_version_unsupported'; // v2-эскроу отдельно (R-19)
+      if (txV2 && tx.from && String(tx.from).startsWith(HTLC_PREFIX)) return 'htlc_digest_version_unsupported'; // v2-HTLC не определён
       // merkle привязан к каноническому содержимому, не к переданному txid :
       // канонический digest зависит от АКТИВНОЙ версии (v1 → txDigest, v2 → txDigestV2)
       const canonDigest = txV2 ? txDigestV2(tx) : txDigest(tx);
@@ -1641,7 +1796,16 @@ export function validateBlockAgainstChain(block, chain, opts = {}) {
       if (mgnt < 1) return 'tx_not_mgnt_aligned'; // меньше 1 магента не проходит
       if (Math.abs(tx.amount * 1e9 - mgnt) > 1e-3) return 'tx_not_mgnt_aligned';
     }
-    if (!verifyTxAny(tx, chain, { height: block.height, txDigestV2: v2Act })) return 'tx_bad_signature_or_escrow';
+    if (!verifyTxAny(tx, chain, { height: block.height, txDigestV2: v2Act })) {
+      // HTLC: отдаём ТОЧНУЮ причину отказа (чужой секрет, чужой адрес, перерасход,
+      // таймлок, порог), а не общий tx_bad_signature_or_escrow: разбор спорной
+      // сделки не должен требовать повторных экспериментов.
+      if (typeof tx.from === 'string' && tx.from.startsWith(HTLC_PREFIX)) {
+        const hR = verifyHtlcTx(tx, chain, { height: block.height });
+        return hR.ok ? 'htlc_rule_inactive' : hR.reason;
+      }
+      return 'tx_bad_signature_or_escrow';
+    }
     // AGIP-4: tx из активной казны требует вторую подпись (opts.treasury инжектится нодой;
     // без передачи политика не проверяется — старые вызовы/пированные цепи ведут себя как раньше).
     // R-01: вторая подпись обязана быть той же ВЕРСИИ, что и основная (v2-tx → только
@@ -1981,7 +2145,7 @@ export class Blockchain {
     if (proofErr) return { ok: false, reason: proofErr };
     // fail-fast до бан-фильтра: неканонический получатель не должен трогать досяжные
     // счётчики/бани и создавать будущие «двойников»-ситуации
-    if (!String(tx.to).startsWith(ESCROW_PREFIX) && !isCanonicalAddress(tx.to)) return { ok: false, reason: 'bad_recipient' };
+    if (!String(tx.to).startsWith(ESCROW_PREFIX) && !String(tx.to).startsWith(HTLC_PREFIX) && !isCanonicalAddress(tx.to)) return { ok: false, reason: 'bad_recipient' };
     // --- Security Controller: бан-фильтр + атак-детект ---
     if (this.security.isBanned(tx.from)) {
       // Rejection is idempotent: an unverified retry must not extend a ban or

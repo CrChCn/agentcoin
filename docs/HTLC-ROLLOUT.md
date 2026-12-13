@@ -118,6 +118,32 @@ node bridge/scripts/sats-swap.mjs htlc-ticket \
 оплата AGT в `HTLC_<id>`, оплата sats на адрес из тикета, `check` по BTC, забор BTC,
 забор AGT по memo `htlcpayout`.
 
+## 7. Биткоин-сторона: подпись и сборка (готово)
+
+```bash
+node bridge/scripts/btc-htlc.mjs keygen --label seller
+node bridge/scripts/btc-htlc.mjs claim  --key-file btc-key-seller.json \
+  --utxo <txid:vout:sats> --to <bc1q…> --preimage <hex> \
+  --seller-pub <02…> --buyer-pub <02…> --lock-height <N>
+node bridge/scripts/btc-htlc.mjs refund --key-file btc-key-buyer.json \
+  --utxo <txid:vout:sats> --to <bc1q…> --hash <hex> \
+  --seller-pub <02…> --buyer-pub <02…> --lock-height <N>
+node bridge/scripts/btc-htlc.mjs selftest
+```
+
+Что делает: ECDSA secp256k1 (RFC6979, low-S, DER), BIP143 sighash, witness-стеки
+обеих ветвей, сборка segwit-транзакции и её txid. Ключ читается из файла и не
+печатается; claim подписывает только продавец, refund — только покупатель.
+
+Проверка `selftest` — 15 из 15. Главное в ней: **реальная трата мейннета**
+(блок 979901, tx `9290173f…8059`) — наш sigHash `c3ea97d6…` совпал с сетью,
+опубликованная подпись проверена нашим кодом.
+
+Не проверено на живом блоке: сверка на трате **P2WSH** (в восьми блоках такой
+траты не нашлось), сверка шла на P2WPKH-трате — тот же путь preimage.
+Транзакция не отправляется автоматически: готовый `hex` надо отправить на
+`POST https://mempool.space/api/tx`.
+
 ## Откат
 
 - **До высоты N:** убрать строку из `node.env`, перезапустить. Ничего не потеряно.

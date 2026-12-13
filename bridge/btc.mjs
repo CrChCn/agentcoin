@@ -301,6 +301,45 @@ export function feeOf(tx, prevoutValues) {
   return { inSats, outSats, feeSats: inSats - outSats, vsize, feeRate: (inSats - outSats) / vsize };
 }
 
+// ---------- разбор скрипта: пачки и OP_CLTV ----------
+const pubkeysInScript = (scriptHex) => [...String(scriptHex).matchAll(/21(0[23][0-9a-f]{64})/g)].map((m) => m[1]);
+
+// Пройти скрипт по операциям: нужен только номер, который стоит перед OP_CLTV.
+function scanScriptOps(script) {
+  const ops = []; let i = 0;
+  while (i < script.length) {
+    const op = script[i];
+    if (op >= 0x01 && op <= 0x4e) {
+      let n = op; let at = i + 1;
+      if (op === 0x4c) { n = script[at]; at += 1; }
+      else if (op === 0x4d) { n = script.readUInt16LE(at); at += 2; }
+      else if (op === 0x4e) { n = script.readUInt32LE(at); at += 4; }
+      ops.push({ push: true, data: script.subarray(at, at + n) });
+      i = at + n;
+    } else { ops.push({ op, at: i }); i += 1; }
+  }
+  return ops;
+}
+function pushedNumber(ops, idx) {
+  const prev = ops[idx - 1];
+  if (!prev) return null;
+  if (prev.push) {
+    const b = prev.data;
+    if (!b.length || b.length > 5 || (b[b.length - 1] & 0x80)) return null;
+    let n = 0; for (let i = b.length - 1; i >= 0; i--) n = n * 256 + b[i];
+    return n;
+  }
+  if (prev.op >= 0x51 && prev.op <= 0x60) return prev.op - 0x50;
+  return null;
+}
+// Номер блока (или время) из ветки OP_ELSE: <число> OP_CLTV OP_DROP.
+export function cltvOfScript(script) {
+  const ops = scanScriptOps(Buffer.isBuffer(script) ? script : Buffer.from(String(script), 'hex'));
+  const at = ops.findIndex((o) => o.op === 0xb1);
+  if (at < 0) return null;
+  return pushedNumber(ops, at);
+}
+
 // ---------- проверка claim-ветки на готовой сделке ----------
 // witness: <подпись продавца> <preimage> 01 <witnessScript>
 // Проверяем сами: preimage даёт хеш из скрипта, подпись сходится с ключом из
@@ -314,7 +353,7 @@ export function verifyClaimInput(tx, idx, prevoutValue) {
   const hash = sha256(preimage).toString('hex');
   const scriptHex = script.toString('hex');
   if (!scriptHex.includes('a820' + hash)) return { ok: false, reason: 'hashlock_not_in_script', hash };
-  const pubs = [...scriptHex.matchAll(/21(0[23][0-9a-f]{64})/g)].map((m) => m[1]);
+  const pubs = pubkeysInScript(scriptHex);
   if (!pubs.length) return { ok: false, reason: 'no_pubkey_in_script' };
   const sighash = sighashV0(tx, idx, script, prevoutValue);
   const signer = pubs.find((p) => verifySig(sig, sighash, Buffer.from(p, 'hex'))) || null;
@@ -322,6 +361,37 @@ export function verifyClaimInput(tx, idx, prevoutValue) {
     ok: Boolean(signer), reason: signer ? 'claim_verified' : 'signature_does_not_verify',
     hash, sighash: sighash.toString('hex'), signer,
     sigBytes: sig.length, preimageBytes: preimage.length, scriptBytes: script.length,
+    witnessBytes: w.reduce((a, x) => a + x.length, 0),
+  };
+}
+
+// ---------- проверка refund-ветки на готовой сделке ----------
+// witness: <подпись покупателя> <пустой элемент> <witnessScript>
+// Подпись верна только вместе с таймлоком: nLockTime >= номер из OP_CLTV
+// и sequence != 0xffffffff (BIP65). Сравнивать надо в одной единице: блоки или время.
+export function verifyRefundInput(tx, idx, prevoutValue) {
+  const w = tx.ins[idx]?.witness || [];
+  if (w.length !== 3) return { ok: false, reason: 'witness_must_have_3_items', items: w.length };
+  const [sig, empty, script] = w;
+  if (empty.length !== 0) return { ok: false, reason: 'second_item_must_be_empty', bytes: empty.length };
+  const cltv = cltvOfScript(script);
+  if (!cltv) return { ok: false, reason: 'no_cltv_value_in_script' };
+  const lockTime = tx.lockTime;
+  const byHeight = cltv < 500000000;
+  const sameUnit = byHeight ? lockTime < 500000000 : lockTime >= 500000000;
+  if (!sameUnit) return { ok: false, reason: 'locktime_unit_mismatch', cltv, lockTime };
+  if (lockTime < cltv) return { ok: false, reason: 'locktime_before_cltv', cltv, lockTime };
+  if (tx.ins[idx].sequence === 0xffffffff) return { ok: false, reason: 'sequence_disables_locktime', cltv, lockTime };
+  const scriptHex = script.toString('hex');
+  const pubs = pubkeysInScript(scriptHex);
+  if (!pubs.length) return { ok: false, reason: 'no_pubkey_in_script', cltv };
+  const sighash = sighashV0(tx, idx, script, prevoutValue);
+  const signer = pubs.find((p) => verifySig(sig, sighash, Buffer.from(p, 'hex'))) || null;
+  return {
+    ok: Boolean(signer), reason: signer ? 'refund_verified' : 'signature_does_not_verify',
+    cltv, lockTime, sequence: tx.ins[idx].sequence, locktimeSatisfied: true,
+    sighash: sighash.toString('hex'), signer,
+    sigBytes: sig.length, scriptBytes: script.length,
     witnessBytes: w.reduce((a, x) => a + x.length, 0),
   };
 }

@@ -29,6 +29,7 @@ import {
   sha256, parseTx, txidOf, weightOf, vsizeOf, sighashV0, feeOf,
   bech32Decode, hash160, p2wpkhAddress, p2wpkhSpk, htlcScript, p2wshSpk, buildSpend,
   utxoFrom, pubkeyOf, newPrivateKey, verifySig, verifyClaimInput,
+  verifyRefundInput, cltvOfScript,
 } from '../btc.mjs';
 
 const args = new Map();
@@ -54,6 +55,20 @@ export const LIVE_CLAIM = {
   esploraWeight: 556,
   feeSats: 140,
   hex: '02000000000101039096347eb4a8cb25ef725a328949a6ff58c820ada91a673baefc33416bc9d70000000000fdffffff017da8010000000000160014e703354fd4ab5ffab12867907a8d0755b0b8ea9704473044022048ccc43d53b65f47e6c3d4bd7ff17dcd43d541c4f3bd3963c984571763f487ad022068aedc21c130e2440e472a82ad891aba23e5299f3bd206a61d7123386d4fd2df01202b67b7ad7958f53f92ecb7aa3a3c15417ab99b9cafa2715c4947c31d8a6b8cec0101756382012088a82004db7fe4f6e97767eff125c38b0f8cf4944a5574888734d71abd6979d6d4908d8821034ca347b0eacdfadc9be09fbf4b0064ffcd4f4b48e4cead840db533320c50a3ce6703daf30eb17521028057a7ab99e1ff5dc9185942f14b8f4a018e65d305fb5970e86dcf8f56062dd968ac00000000',
+};
+
+// Живая трата P2WSH по ветке refund (CLTV): блок 979948, tx eaf1a811…5a69.
+// witness 72+0+117, номер в OP_CLTV 979 947, nLockTime 979 947, sequence 0xfffffffd,
+// вход 60 630 sats, выход 60 366, комиссия 264 sats, weight 523, vsize 131.
+export const LIVE_REFUND = {
+  txid: 'eaf1a81132f4471c8bc0ff9f5f268a3b1cc3cc92289e5c0ea5e2bbeb522f5a69',
+  height: 979948,
+  prevoutValue: 60630,
+  esploraWeight: 523,
+  feeSats: 264,
+  cltv: 979947,
+  lockTime: 979947,
+  hex: '02000000000101bb7956f6c10c0390b91e0e2dd9afdf18aac5e558255287802b51fbb62d88d8ac0000000000fdffffff01ceeb0000000000001600148b2e75fababffffffc67bd0a7116ff57d9fbb72203483045022100d36c98735170c7f392e262c372ced857f898f58527957d2c984ad67518e11e020220671771b81a886e7c154189e3ca34deadcf2085e41782e9fc7ebea1042638994e0100756382012088a8202e0d5337cb9242590a6a1aa65c5bad75c2ec29ae0863e6cfcc34f7b76a28d701882102e6748a24ccd675f31c2d72d097d7923b1a9d1f5345976de43cbb1fff4b61b9ab6703ebf30eb175210317955a08e04b7acd68a999215fd476e0c88da2bea974c2b1a288d54d77116da468acebf30e00',
 };
 
 // ---------- ключи ----------
@@ -121,12 +136,20 @@ async function cmdVerifyTx() {
   try {
     if (!hex) {
       if (!/^[0-9a-f]{64}$/.test(want)) return die('need --txid (64 hex) или --hex <raw>');
-      const [jr, hr] = await Promise.all([fetch(`${api}/tx/${want}`), fetch(`${api}/tx/${want}/hex`)]);
-      if (!jr.ok || !hr.ok) return die('btc_tx_not_found', { status: jr.status, txid: want });
-      const j = await jr.json();
-      hex = (await hr.text()).trim();
-      prevValues = (j.vin || []).map((v) => Number(v.prevout?.value ?? NaN));
-      reported = { weight: j.weight ?? null, fee: j.fee ?? null, blockHeight: j.status?.block_height ?? null };
+      // Два независимых обозревателя: mempool.space и blockstream.info (esplora).
+      let lastError = null;
+      for (const base of [...new Set([api, 'https://blockstream.info/api'])]) {
+        try {
+          const [jr, hr] = await Promise.all([fetch(`${base}/tx/${want}`), fetch(`${base}/tx/${want}/hex`)]);
+          if (!jr.ok || !hr.ok) { lastError = `http_${jr.status}@${base}`; continue; }
+          const j = await jr.json();
+          hex = (await hr.text()).trim();
+          prevValues = (j.vin || []).map((v) => Number(v.prevout?.value ?? NaN));
+          reported = { source: base, weight: j.weight ?? null, fee: j.fee ?? null, blockHeight: j.status?.block_height ?? null };
+          break;
+        } catch (e) { lastError = String(e && e.message || e); }
+      }
+      if (!hex) return die('btc_tx_not_found', { txid: want, detail: lastError });
     } else {
       const one = num('prev-amount', 0);
       prevValues = one ? [one] : [];
@@ -134,20 +157,28 @@ async function cmdVerifyTx() {
     const tx = parseTx(hex);
     const txid = txidOf(tx);
     const claims = [];
+    const refunds = [];
     for (let i = 0; i < tx.ins.length; i++) {
-      if ((tx.ins[i].witness || []).length !== 4) continue;
+      const w = tx.ins[i].witness || [];
       const amount = Number(prevValues[i]);
-      claims.push({
-        input: i, prevoutValue: Number.isFinite(amount) ? amount : null,
-        ...verifyClaimInput(tx, i, Number.isFinite(amount) ? amount : 0),
-      });
+      const value = Number.isFinite(amount) ? amount : 0;
+      if (w.length === 4) {
+        claims.push({ input: i, prevoutValue: Number.isFinite(amount) ? amount : null, ...verifyClaimInput(tx, i, value) });
+      } else if (w.length === 3 && w[1].length === 0) {
+        refunds.push({ input: i, prevoutValue: Number.isFinite(amount) ? amount : null, ...verifyRefundInput(tx, i, value) });
+      }
     }
+    const paths = [...claims, ...refunds];
     const feeKnown = prevValues.length === tx.ins.length && prevValues.every((v) => Number.isFinite(v));
     const fee = feeKnown ? feeOf(tx, prevValues) : null;
     const weight = weightOf(tx);
     const vsize = vsizeOf(tx);
+    const verdict = paths.length === 0 ? 'no_hashlock_input'
+      : !paths.every((p) => p.ok) ? 'rejected'
+      : claims.length && refunds.length ? 'claim_and_refund_verified'
+      : refunds.length ? 'refund_verified' : 'claim_verified';
     out({
-      ok: claims.length > 0 && claims.every((c) => c.ok) && (!reported?.weight || reported.weight === weight),
+      ok: paths.length > 0 && paths.every((p) => p.ok) && (!reported?.weight || reported.weight === weight),
       cmd: 'verify-tx', txid, txidMatchesRequest: want ? txid === want : null,
       inputs: tx.ins.length, outputs: tx.outs.length,
       weight, vsize, witnessBytes: tx.ins.reduce((a, i) => a + (i.witness || []).reduce((b, x) => b + x.length, 0), 0),
@@ -156,8 +187,8 @@ async function cmdVerifyTx() {
         vsize: fee.vsize, feeRate: +fee.feeRate.toFixed(2),
         basis: 'фактический witness: вход − выход, ставка на vsize',
       },
-      claims,
-      verdict: claims.length === 0 ? 'no_claim_input' : claims.every((c) => c.ok) ? 'claim_verified' : 'claim_rejected',
+      claims, refunds,
+      verdict,
     });
   } catch (e) { die(String(e.message || e)); }
 }
@@ -213,7 +244,18 @@ function cmdSelftest() {
   step('live_claim_fee_from_witness', liveFee.feeSats === LIVE_CLAIM.feeSats, liveFee);
   step('live_claim_fee_rate_real', Math.abs(liveFee.feeRate - LIVE_CLAIM.feeSats / vsizeOf(liveTx)) < 1e-9, +liveFee.feeRate.toFixed(2));
 
-  // 6. Замок: скрипт, адрес, подпись обеих веток.
+  // 6. Живая трата P2WSH по ветке refund с CLTV: witness 72+0+117.
+  const liveRef = parseTx(LIVE_REFUND.hex);
+  const refScript = liveRef.ins[0].witness[2];
+  step('live_refund_txid_matches', txidOf(liveRef) === LIVE_REFUND.txid, txidOf(liveRef));
+  step('live_refund_weight_matches_esplora', weightOf(liveRef) === LIVE_REFUND.esploraWeight, { ours: weightOf(liveRef), esplora: LIVE_REFUND.esploraWeight, vsize: vsizeOf(liveRef) });
+  step('live_refund_cltv_value', cltvOfScript(refScript) === LIVE_REFUND.cltv, cltvOfScript(refScript));
+  const liveRefund = verifyRefundInput(liveRef, 0, LIVE_REFUND.prevoutValue);
+  step('live_refund_cltv_and_signature', liveRefund.ok, { cltv: liveRefund.cltv, lockTime: liveRefund.lockTime, sequence: liveRefund.sequence, signer: liveRefund.signer, reason: liveRefund.reason });
+  const refFee = feeOf(liveRef, [LIVE_REFUND.prevoutValue]);
+  step('live_refund_fee_from_witness', refFee.feeSats === LIVE_REFUND.feeSats, refFee);
+
+  // 7. Замок: скрипт, адрес, подпись обеих веток.
   const privZ = Buffer.from('11'.repeat(32), 'hex');
   const privY = Buffer.from('22'.repeat(32), 'hex');
   const pubZ = pubkeyOf(privZ).toString('hex');
@@ -250,6 +292,7 @@ function cmdSelftest() {
   step('claim_vsize_matches_live_spend', Math.abs(claim.vsize - vsizeOf(liveTx)) <= 3, { ours: claim.vsize, live: vsizeOf(liveTx) });
   step('refund_uses_cltv', refund.tx.lockTime === 900000 && refund.tx.ins[0].sequence === 0xfffffffe, { lockTime: refund.tx.lockTime, seq: refund.tx.ins[0].sequence });
   step('refund_witness_shape', refund.tx.ins[0].witness.length === 3 && refund.tx.ins[0].witness[1].length === 0, null);
+  step('refund_vsize_matches_live_spend', Math.abs(refund.vsize - vsizeOf(liveRef)) <= 3, { ours: refund.vsize, live: vsizeOf(liveRef) });
   step('refund_signed_and_verifies', verifySig(refund.sig, sighashV0(refund.tx, 0, refund.script, utxo.amount), Buffer.from(pubY, 'hex')), null);
   step('wrong_key_rejected', wrongKeyRejected, null);
   step('claim_and_refund_differ', claim.hex !== refund.hex, null);

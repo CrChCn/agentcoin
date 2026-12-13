@@ -106,6 +106,7 @@ node bridge/scripts/htlc-e2e.mjs --node http://127.0.0.1:9336 --amount 10 --bloc
 ## 6. Первая сделка
 
 Малая: 100 AGT и 5 000 sats. Против всей стоимости сети (2,46 млн sats) это 0,2%.
+Пошаговый порядок, ключи, комиссии и разбор застреваний: `docs/FIRST-SWAP.md`.
 
 ```bash
 node bridge/scripts/sats-swap.mjs htlc-ticket \

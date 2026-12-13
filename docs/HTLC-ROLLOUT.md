@@ -44,7 +44,7 @@ curl -s http://127.0.0.1:9335/info | grep -A3 activations
 
 ```bash
 node bridge/scripts/htlc-rollout.mjs plan --lead-hours 72 --round 1000
-# пример: 113000, это 2026-12-16 08:45 UTC
+# пересчёт 13.12.2026, вершина 104 350: 113000, это 2026-12-16 09:59 UTC
 ```
 
 На каждой ноде в `/etc/agentcoin/node.env` добавить одну строку:

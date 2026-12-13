@@ -75,6 +75,22 @@ node bridge/scripts/htlc-rollout.mjs check --height 113000
 
 После перехода высоты N `htlcActiveNow` станет `true`. Это и есть включение.
 
+## 4b. Проверка живой цепи (сделано 13.12.2026)
+
+```bash
+curl -s -o chain.json "https://node1.agentcoin.work/chain/snapshot?format=json"
+node bridge/scripts/chain-verify.mjs --file chain.json --from 31648
+node bridge/scripts/chain-verify.mjs --file chain.json --from 31648 --htlc-height 1
+```
+
+Результат: **71 885 блоков** (h31 648 … h103 532) — **0 отказов** в обоих режимах,
+эмиссия 5 176 600 AGT, отрицательных балансов 0, 46 с на прогон.
+
+Ниже h31 648 повторная проверка невозможна по устройству старой истории: у ранних tx
+пустой `fromPub` (подпись нечем проверить), coinbase txid вида `coinbase-<N>`.
+Это и есть граница доверия `AGT_ASSUME_VALID_HEIGHT`: на нодах её значение должно
+быть не выше 31 648.
+
 ## 5. Проверка на тестовой ноде (до мейннета)
 
 На любой ноде с активным порогом, без реальных денег:

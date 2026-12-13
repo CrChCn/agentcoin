@@ -1018,7 +1018,9 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   // --- публичный срез балансов (витрины: balancesTb) ---
   if (p === '/balances') {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 200);
-    if (!balancesSnapshot.data || Date.now() - balancesSnapshot.at > 5000) {
+    // ?fresh=1 — снять кеш сейчас: после быстрого майнинга 5-секундный снимок врёт,
+    // и проверка сделки читает балансы, которых уже нет (или ещё нет).
+    if (url.searchParams.get('fresh') === '1' || !balancesSnapshot.data || Date.now() - balancesSnapshot.at > 5000) {
       // Целые балансы рядом с legacy-float: balanceExact — точная decimal-строка
       // из BigInt-юнитов (без пыли 145.54999999999998), balance — прежний float.
       const exact = bc.balancesExact();

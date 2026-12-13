@@ -1,8 +1,20 @@
 # Первая сделка: 100 AGT ↔ 5 000 sats
 
-Условия: три ноды на новом коде, `check` = `ready_to_activate`, высота 113 000
-(примерно 2026-12-16 09:59 UTC). До этой высоты правило `HTLC_<id>` не действует
-и сделка невозможна.
+Условия: три ноды на новом коде, `check` = `ready_to_activate`, высота активации
+**104 800**. Правило `HTLC_<id>` включено с этой высоты на всех трёх нодах
+(`AGT_HTLC_HEIGHT=104800` в `/etc/agentcoin-node.env`).
+
+## Состояние на 13.12.2026 14:19 UTC
+
+| шаг | состояние |
+|---|---|
+| тикет `d5d9ab9d7e` | создан 10:42 UTC, секрет в `swap-secret.json` |
+| AGT-замок | **открыт** в блоке 104 801, tx `f75e560e57ee…7619`, `verifiedOnChain: true` |
+| продавец | 1000 → 900 AGT |
+| `HTLC_d5d9ab9d7e` | 100 AGT |
+| дедлайн AGT | 2026-12-23 14:19 UTC |
+| BTC-замок | **пуст**, 0 sats на `bc1qexj6ty…6che`, платёж 5 000 sats ещё не сделан |
+| замок BTC до высоты | 980 971 (на 13.12 вершина 979 997, то есть ~7 суток) |
 
 ## Кто есть кто
 
@@ -120,7 +132,7 @@ node bridge/scripts/sats-swap.mjs htlc-claim --secret-file swap-secret-<id>.json
 
 | что видно | кто решает | что делать |
 |---|---|---|
-| `htlcActiveNow: false` на ноде | оба | правило не действует, ждать высоту 113 000; `htlc-rollout check` |
+| `htlcActiveNow: false` на ноде | оба | правило не действует, ждать высоту 104 800; `htlc-rollout check` |
 | AGT-открытие отклонено `htlc-open` | продавец | смотреть `error`: `deadline_too_soon`, `preimage_does_not_match_hash`, `htlc_id_already_funded`, `htlc_not_active_on_node`, `insufficient_agt` |
 | покупатель не заплатил BTC за 48 ч | продавец | `htlc-refund` после дедлайна, 100 AGT вернутся |
 | BTC-платёж без подтверждений или с RBF | продавец | не подписывать claim, ждать 3 подтверждения |
@@ -137,6 +149,6 @@ node bridge/scripts/sats-swap.mjs htlc-claim --secret-file swap-secret-<id>.json
 ```bash
 node bridge/scripts/btc-htlc.mjs selftest            # 29 из 29
 node bridge/scripts/sats-swap.mjs audit              # 42 из 42
-node bridge/scripts/htlc-rollout.mjs check --height 113000   # ready_to_activate
+node bridge/scripts/htlc-rollout.mjs check --height 104800   # ready_to_activate
 node bridge/scripts/btc-htlc.mjs verify-tx --txid <btc tx>   # claim/refund на живых данных
 ```

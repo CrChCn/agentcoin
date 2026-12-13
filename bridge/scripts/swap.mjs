@@ -16,8 +16,13 @@
    КОМАНДЫ
      run      весь своп: тикет → AGT-замок → ждать BTC → 3 подтверждения →
               забрать sats → забрать AGT (dry-run по умолчанию)
+     fund     платёж в BTC-замок из своего UTXO (когда нет отдельного кошелька покупателя)
      status   только чтение: что уже сделано и что ждём (работает на закрытой сделке)
      refund   возврат своей стороны после таймлока (dry-run по умолчанию)
+
+   ОДНА КОМАНДА. run --fund-utxo <txid:vout:sats> сам финансирует замок:
+   если у покупателя нет отдельного кошелька, деньги на BTC-сторону берутся
+   из своего UTXO (P2WPKH → P2WSH-замок + сдача). Подпись проверяется до отправки.
 
    КЛЮЧИ И СЕКРЕТ. Читаются из файлов (--keys, --ticket, --secret-file) и
    не печатаются. Секрет публикуется сам, в witness забора BTC — так и задумано.
@@ -43,7 +48,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { sha256, bech32Decode, pubkeyOf, p2wpkhAddress } from '../btc.mjs';
+import {
+  sha256, bech32Decode, pubkeyOf, p2wpkhAddress, hash160,
+  sighashV0, signWitness, verifySig, p2wpkhSpk, toSpk, serTx, txidOf, vsizeOf,
+} from '../btc.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -129,6 +137,35 @@ async function balances() {
   return m;
 }
 
+// Баланс замка считается по цепи, а не берётся из /balances.
+// Причина: /balances отдаёт только 200 самых крупных адресов (node.mjs режет limit
+// до 200), и замок с малой суммой там просто не виден. Ноль из такого списка —
+// это «не показали», а не «пусто». Для денег такая разница недопустима.
+async function htlcVault(id, maxPages = 60) {
+  const target = HTLC_PREFIX + id;
+  const info = await jget(`${NODE}/info`);
+  let height = Number(info.json && info.json.blocks);
+  if (!Number.isFinite(height) || height <= 0) throw new Error(`node_info_failed:${info.status}`);
+  let balance = 0, foundOpen = false, scanned = 0;
+  for (let page = 0; page < maxPages && height > 0; page++) {
+    const from = Math.max(0, height - 1000);
+    const r = await jget(`${NODE}/blocks?from=${from}&limit=1000`);
+    const blocks = r.json && r.json.blocks;
+    if (!Array.isArray(blocks)) throw new Error(`blocks_unavailable:${r.status}`);
+    for (const blk of blocks) {
+      for (const tx of blk.txs || []) {
+        if (tx.to === target) { balance += Number(tx.amount) || 0; foundOpen = true; }
+        else if (tx.from === target) balance -= Number(tx.amount) || 0;
+      }
+    }
+    scanned += blocks.length;
+    if (foundOpen) break;
+    height = from;
+  }
+  if (!foundOpen) return { ok: false, error: 'htlc_open_not_found', scanned };
+  return { ok: true, balance: Math.round(balance * 1e9) / 1e9, scanned };
+}
+
 // ---------- тикет и ключи ----------
 function readJson(p, what) {
   if (!p) throw new Error(`${what}: путь не задан`);
@@ -205,13 +242,15 @@ async function stageTicket(tk, id) {
 
 async function stageAgtLock(tk, bal) {
   stageHeader(2, 'AGT-замок');
-  const vault = bal[HTLC_PREFIX + tk.swapId] || 0;
-  const employer = bal[tk.agt.employer] || 0;
-  const worker = bal[tk.agt.worker] || 0;
-  const state = vault >= tk.agt.amount ? 'открыт' : vault > 0 ? `частично ${vault}` : 'пуст (закрыт или ещё не открыт)';
-  say(`      ${HTLC_PREFIX + tk.swapId}  ${vault} из ${tk.agt.amount} AGT — ${state}`);
-  say(`      продавец ${tk.agt.employer.slice(0, 12)}… ${employer} AGT   покупатель ${tk.agt.worker.slice(0, 12)}… ${worker} AGT`);
-  return { stage: 'agt_lock', ok: true, vault, employerBalance: employer, workerBalance: worker };
+  let vault = null;
+  try { const v = await htlcVault(tk.swapId); vault = v.ok ? v.balance : null; } catch { vault = null; }
+  // Балансы сторон — только справка: их нет в топ-200 /balances, значит «неизвестно», не ноль.
+  const employer = bal && bal[tk.agt.employer] !== undefined ? bal[tk.agt.employer] : null;
+  const worker = bal && bal[tk.agt.worker] !== undefined ? bal[tk.agt.worker] : null;
+  const state = vault === null ? 'неизвестен (нет ответа цепи)' : vault >= tk.agt.amount ? 'открыт' : vault > 0 ? `частично ${vault}` : 'пуст (закрыт или ещё не открыт)';
+  say(`      ${HTLC_PREFIX + tk.swapId}  ${vault === null ? '?' : vault} из ${tk.agt.amount} AGT — ${state}`);
+  say(`      продавец ${tk.agt.employer.slice(0, 12)}… ${employer === null ? '?' : employer} AGT   покупатель ${tk.agt.worker.slice(0, 12)}… ${worker === null ? '?' : worker} AGT`);
+  return { stage: 'agt_lock', ok: vault !== null, vault, employerBalance: employer, workerBalance: worker };
 }
 
 async function stageBtcPayment(tk, btcTxid) {
@@ -306,21 +345,18 @@ async function cmdStatus() {
   const claim = out.stages.find((s) => s.stage === 'btc_claim');
   if (fund && claim && claim.ok && fund.sats) {
     const totalFee = (fund.feeSats || 0) + (claim.feeSats || 0);
+    const w = out.stages.find((s) => s.stage === 'agt_lock');
     out.summary = {
       satsIn: fund.sats, satsOut: claim.valueSats, feesSats: totalFee,
       feesPct: +((totalFee / fund.sats) * 100).toFixed(2),
-      agtMoved: `100 → ${_workerOf(out)}`,
+      agtAmount: tk.agt.amount,
+      workerBalance: w ? w.workerBalance : null,
     };
     say('');
-    say(`ИТОГ: ${fund.sats} sats → ${claim.valueSats} sats (комиссии ${totalFee}, ${out.summary.feesPct}%), 100 AGT у покупателя`);
+    say(`ИТОГ: ${fund.sats} sats → ${claim.valueSats} sats (комиссии ${totalFee}, ${out.summary.feesPct}%), ${tk.agt.amount} AGT у покупателя`);
   }
   out.ok = out.stages.every((s) => s.ok !== false);
   return print(out);
-}
-
-function _workerOf(out) {
-  const s = out.stages.find((x) => x.stage === 'agt_lock');
-  return s && s.workerBalance !== null ? `покупатель ${s.workerBalance} AGT` : '—';
 }
 
 function print(o) {
@@ -336,7 +372,8 @@ function print(o) {
 
 // ---------- run: весь своп ----------
 function loadOrCreateTicket(opts) {
-  if (opts.ticketPath) return { ticket: readJson(opts.ticketPath, 'тикет'), created: false };
+  // create=true — тикет надо собрать (--new), а не прочитать по пути.
+  if (opts.ticketPath && !opts.create) return { ticket: readJson(opts.ticketPath, 'тикет'), created: false };
   const created = child('sats-swap.mjs', [
     'htlc-ticket',
     '--seller-pub', opts.sellerPub, '--buyer-pub', opts.buyerPub,
@@ -366,6 +403,68 @@ async function waitFor(fn, { minutes, everySec, label }) {
     say(`      … ${label}: ждём ${everySec} с (${last && last.reason ? last.reason : 'нет условия'})`);
     await new Promise((r) => setTimeout(r, everySec * 1000));
   }
+}
+
+// ---------- финансирование BTC-замка ----------
+// Обычно платит покупатель своим кошельком. Если у него только один UTXO
+// в нашем же кошельке, платёж собирается здесь: P2WPKH → P2WSH-замок + сдача.
+// Все проверки идут ДО отправки: подпись, сумма, адрес замка, сдача.
+function buildFunding({ utxoSpec, to, amount, keyFile, feeRate }) {
+  const m = /^([0-9a-f]{64}):(\d+):(\d+)$/.exec(String(utxoSpec || ''));
+  if (!m) throw new Error('--fund-utxo: нужно txid:vout:sats');
+  const utxo = { txid: m[1], vout: Number(m[2]), amount: Number(m[3]) };
+  const key = readJson(keyFile, 'ключ финансирования');
+  const priv = Buffer.from(key.privkey, 'hex');
+  const pub = pubkeyOf(priv);
+  // scriptCode для P2WPKH: OP_DUP OP_HASH160 <hash160(pub)> OP_EQUALVERIFY OP_CHECKSIG
+  const scriptCode = Buffer.concat([Buffer.from('76a914', 'hex'), hash160(pub), Buffer.from('88ac', 'hex')]);
+  const lockSpk = toSpk(to);
+  const changeSpk = p2wpkhSpk(pub);
+  const rate = Math.max(1, Number(feeRate) || 1);
+  const tx = {
+    version: 2, lockTime: 0,
+    ins: [{ txid: utxo.txid, vout: utxo.vout, scriptSig: Buffer.alloc(0), sequence: 0xffffffff, witness: [] }],
+    outs: [],
+  };
+  let fee = 0, sig = null;
+  for (let i = 0; i < 10; i++) {
+    const change = utxo.amount - amount - fee;
+    if (change < 546) throw new Error(`change_below_dust:${change}`);
+    tx.outs = [{ value: amount, script: lockSpk }, { value: change, script: changeSpk }];
+    sig = signWitness(tx, 0, scriptCode, utxo.amount, priv);
+    tx.ins[0].witness = [sig, pub];
+    const want = Math.max(1, Math.ceil(vsizeOf(tx) * rate));
+    if (want === fee) break;
+    fee = want;
+  }
+  const h = sighashV0(tx, 0, scriptCode, utxo.amount);
+  const checks = {
+    signature: verifySig(sig, h, pub),
+    sumPlusFee: tx.outs.reduce((s, o) => s + o.value, 0) + fee === utxo.amount,
+    lockOutput: tx.outs[0].value === amount && tx.outs[0].script.equals(lockSpk),
+    changeAboveDust: tx.outs[1].value >= 546,
+  };
+  return {
+    ok: Object.values(checks).every(Boolean), checks,
+    txid: txidOf(tx), hex: serTx(tx, { witness: true }).toString('hex'),
+    vsize: vsizeOf(tx), fee, change: tx.outs[1].value, amount, to, utxo,
+  };
+}
+
+async function fundLock({ utxoSpec, to, amount, keyFile, feeRate }) {
+  const b = buildFunding({ utxoSpec, to, amount, keyFile, feeRate });
+  say(`      финансирование замка: ${amount} sats`);
+  say(`      собрано: ${b.txid}  ${b.vsize} vB  комиссия ${b.fee}  сдача ${b.change}`);
+  if (!b.ok) {
+    const bad = Object.entries(b.checks).filter(([, v]) => !v).map(([k]) => k);
+    say(`      проверки не прошли: ${bad.join(', ')}`);
+    return { ...b, sent: false };
+  }
+  if (!EXECUTE) { say('      dry-run: не отправлено'); return { ...b, sent: false }; }
+  const r = await jpost(`${BTCPROBE}/tx`, b.hex, true);
+  if (r.status !== 200) throw new Error(`btc_fund_send_failed:${r.status}:${r.text}`);
+  say(`      отправлено: ${b.txid}`);
+  return { ...b, sent: true };
 }
 
 async function cmdRun() {
@@ -403,7 +502,7 @@ async function cmdRun() {
     }
     const r = loadOrCreateTicket({
       ticketPath, secretPath, sellerPub, buyerPub, employer, worker, agt, sats,
-      lockHeight, tipHeight: tip, hours: num('hours', 48),
+      lockHeight, tipHeight: tip, hours: num('hours', 48), create: true,
     });
     ticket = r.ticket; warnings = r.warnings;
     say(`тикет ${ticket.swapId} создан, секрет в ${secretPath}`);
@@ -422,9 +521,11 @@ async function cmdRun() {
   let bal = await balances().catch(() => null);
 
   // 2. AGT-замок
-  if (bal) {
-    out.stages.push(await stageAgtLock(ticket, bal));
-    if (EXECUTE && (bal[HTLC_PREFIX + ticket.swapId] || 0) < ticket.agt.amount) {
+  {
+    const s2 = await stageAgtLock(ticket, bal);
+    out.stages.push(s2);
+    const inVault = s2.vault === null ? 0 : s2.vault;
+    if (EXECUTE && inVault < ticket.agt.amount) {
       const open = child('htlc-open.mjs', [
         '--from', ticket.agt.employer, '--id', ticket.swapId, '--worker', ticket.agt.worker,
         '--amount', String(ticket.agt.amount), '--secret-file', ticket.secretFile || secretPath,
@@ -433,9 +534,10 @@ async function cmdRun() {
       ]);
       say(`      открытие замка: ${open.json && open.json.ok ? 'ok' : 'ошибка'}`);
       if (!open.json || !open.json.ok) return die('agt_lock_failed', { reply: open.json || open.stdout });
+      s2.ok = true;   // замка ещё не было — это не ошибка, а шаг: только что открыли
       out.stages.push({ stage: 'agt_lock_open', ok: true, txid: open.json.txid, height: open.json.height });
     } else if (!EXECUTE) {
-      say(`      dry-run: открытие не нужно или не выполняется (в замке ${bal[HTLC_PREFIX + ticket.swapId] || 0} AGT)`);
+      say(`      dry-run: открытие не выполняется (в замке ${inVault} AGT)`);
     }
   }
 
@@ -451,6 +553,21 @@ async function cmdRun() {
     }
   } else {
     stageHeader(3, 'платёж Bitcoin');
+    // --fund-utxo: заплатить в замок своими руками, до ожидания.
+    if (flag('fund-utxo') || flag('utxo')) {
+      const pre = await jget(`${BTCPROBE}/address/${ticket.btc.address}/utxo`);
+      const has = Array.isArray(pre.json) && pre.json.some((x) => Number(x.value) >= ticket.btc.sats);
+      if (has) say('      оплата уже есть: финансирование не нужно');
+      else {
+        const f = await fundLock({
+          utxoSpec: str('fund-utxo', str('utxo')), to: ticket.btc.address, amount: ticket.btc.sats,
+          keyFile: str('fund-key-file', buyerKey), feeRate: SAT_PER_VB,
+        });
+        out.stages.push({ stage: 'btc_fund', ok: f.ok, sent: f.sent, txid: f.txid, feeSats: f.fee });
+        if (!f.ok) return die('btc_fund_failed', { checks: f.checks });
+        if (!EXECUTE) { say('      dry-run: дальше не идём'); return print(out); }
+      }
+    }
     const find = async () => {
       const u = await jget(`${BTCPROBE}/address/${ticket.btc.address}/utxo`);
       const list = Array.isArray(u.json) ? u.json : [];
@@ -557,8 +674,11 @@ async function cmdRefund() {
   // Сумма возврата — только из цепи. В тикете лежит задуманная сумма, а в замке
   // может лежать меньше (часть уже выплачена) или больше (долив). Нода и есть истина.
   let vault;
-  try { vault = Number((await balances())[HTLC_PREFIX + tk.swapId] || 0); }
-  catch (e) { return die('node_balances_failed', { node: NODE, detail: String(e.message || e) }); }
+  try {
+    const v = await htlcVault(tk.swapId);
+    if (!v.ok) return die('htlc_open_not_found_in_chain', { id: tk.swapId, scanned: v.scanned });
+    vault = v.balance;
+  } catch (e) { return die('chain_read_failed', { node: NODE, detail: String(e.message || e) }); }
 
   const tip = nowSec();
   const out = { ok: true, cmd: 'refund', swapId: tk.swapId, dryRun: !EXECUTE, memo: `htlcrefund:${tk.swapId}`, vault };
@@ -586,8 +706,26 @@ async function cmdRefund() {
   return print(out);
 }
 
+// ---------- fund: только платёж в BTC-замок ----------
+async function cmdFund() {
+  const ticketPath = str('ticket') || (KEYS ? path.join(KEYS, 'ticket.json') : '');
+  let tk = null;
+  if (ticketPath) { try { tk = readJson(ticketPath, 'тикет'); } catch { tk = null; } }
+  const to = str('to') || (tk && tk.btc && tk.btc.address) || '';
+  const amount = num('amount', tk && tk.btc ? tk.btc.sats : 0);
+  if (!to) return die('нужны --to (адрес BTC-замка) или --ticket');
+  if (!amount) return die('нужны --amount или --ticket с суммой');
+  const fundKey = str('fund-key-file', keyFile('btc-key-buyer.json') || (KEYS ? path.join(KEYS, 'btc-key-buyer.json') : ''));
+  try {
+    const r = await fundLock({ utxoSpec: str('fund-utxo', str('utxo')), to, amount, keyFile: fundKey, feeRate: SAT_PER_VB });
+    say(`      ${amount} sats → ${to}`);
+    return print({ ok: r.ok, cmd: 'fund', dryRun: !EXECUTE, txid: r.txid, feeSats: r.fee, changeSats: r.change, sent: r.sent, checks: r.checks });
+  } catch (e) { return die(String(e.message || e)); }
+}
+
 // ---------- старт ----------
 if (cmd === 'status') await cmdStatus();
+else if (cmd === 'fund') await cmdFund();
 else if (cmd === 'run') await cmdRun();
 else if (cmd === 'refund') await cmdRefund();
 else die(`неизвестная команда: ${cmd} (есть run, status, refund)`);

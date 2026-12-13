@@ -32,10 +32,24 @@ node bridge/scripts/sats-swap.mjs htlc-ticket \
 В ответе: `swapId`, адрес BTC-замка, скрипт, `openMemo`, `deadlineTs`, `secret.file`.
 Файл `swap-secret-<id>.json` — единственная копия секрета.
 
-**2. Продавец кладёт 100 AGT в `HTLC_<id>`** с memo `htlc:<id>:<hash>:<deadlineTs>:<worker>`.
-Подписанная tx идёт на `POST /tx`, ждёт блок.
-Готовой CLI-команды для этого шага пока нет: `agt-lock.mjs` принимает только адреса вида
-`AGT` + 40 hex. Это единственный шаг без готовой команды.
+**2. Продавец кладёт 100 AGT в `HTLC_<id>`.**
+
+```bash
+node bridge/scripts/htlc-open.mjs \
+  --from AGT<продавца> --id <swapId> --worker AGT<покупателя> \
+  --amount 100 --hours 48 \
+  --secret-file swap-secret-<id>.json \
+  --wallets ~/agt-swap-keys/wallets.json --execute
+```
+
+До отправки скрипт проверяет: формат id и адресов, memo (разбирает его тем же кодом,
+что консенсус), совпадение секрета и хеша, дедлайн (в будущем на час, не дальше 30 суток),
+активность правила на ноде, баланс продавца, пустой замок, белый список для сумм больше
+100 AGT и подпись ключом именно этого адреса. Без `--execute` — только просмотр и preflight
+ноды. В ответе важно `height` и `verifiedOnChain: true`; при `warning` tx ещё в очереди —
+второй замок не открывать, сначала проверить этот.
+Ключ продавца лежит в файле `--wallets` (по умолчанию `AGT_WALLETS`) в виде
+`{ "AGT…": { "privKey": "…", "pub": "…" } }`.
 
 **3. Покупатель платит 5 000 sats** на адрес BTC-замка из тикета. Любой кошелёк, один выход.
 
@@ -66,6 +80,7 @@ node bridge/scripts/sats-swap.mjs htlc-claim --secret-file swap-secret-<id>.json
 
 | файл | у кого | что будет при потере |
 |---|---|---|
+| `wallets.json` (ключ AGT продавца) | продавец | открыть и вернуть AGT будет нечем |
 | `btc-key-seller.json` | продавец | sats вернутся покупателю по таймлоку |
 | `btc-key-buyer.json` | покупатель | sats останутся у продавца после его claim |
 | `swap-secret-<id>.json` | продавец до шага 4 | деньги вернутся по таймлокам, сделка не состоится |
@@ -106,7 +121,7 @@ node bridge/scripts/sats-swap.mjs htlc-claim --secret-file swap-secret-<id>.json
 | что видно | кто решает | что делать |
 |---|---|---|
 | `htlcActiveNow: false` на ноде | оба | правило не действует, ждать высоту 113 000; `htlc-rollout check` |
-| AGT-открытие отклонено `POST /tx` | продавец | читать причину в ответе: memo, дедлайн, сумма, `htlc_id_reused` |
+| AGT-открытие отклонено `htlc-open` | продавец | смотреть `error`: `deadline_too_soon`, `preimage_does_not_match_hash`, `htlc_id_already_funded`, `htlc_not_active_on_node`, `insufficient_agt` |
 | покупатель не заплатил BTC за 48 ч | продавец | `htlc-refund` после дедлайна, 100 AGT вернутся |
 | BTC-платёж без подтверждений или с RBF | продавец | не подписывать claim, ждать 3 подтверждения |
 | продавец не забрал BTC до `lock-height` | покупатель | `btc-htlc refund --key-file btc-key-buyer.json`, 650 sats при 5 sat/vB |

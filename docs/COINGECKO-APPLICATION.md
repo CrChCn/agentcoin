@@ -3,7 +3,8 @@
 Цель: чтобы цена wAGT в кошельке (MetaMask Portfolio) стала верной. Кошелёк берёт цену
 из CoinGecko, а не из GeckoTerminal.
 
-Состояние на 14.12.2026, 05:30 UTC.
+Состояние на 14.12.2026, 14:53 UTC, блок 70 348 246. Все числа прочитаны из цепи
+(`bridge/scripts/pool-state.mjs` и `eth_call` к `https://mainnet.base.org`).
 
 ## Что уже есть
 
@@ -14,11 +15,13 @@
 | сеть | Base (chainId 8453) |
 | контракт | `0x4B47F96fD107434c5d047abF92373d1Ae26462E0` |
 | выпуск | 800 000 wAGT, сожжено 0 |
-| в обращении | 66 981,84 wAGT (остальные 733 018,16 — резерв моста на деплоере) |
+| в обращении | 66 981,83 wAGT — 8,373 % (остальные 733 018,17, это 91,63 %, — резерв моста на деплоере) |
 | обеспечение | 871 099,5 AGT в кастоди `AGT85ee0f073931b0c22907dc7beea91552152943e2` (108,8%) |
 | пул | Uniswap V3 WETH/wAGT 0,3%, `0xB311c8A7cfEC8898aCF8E30522338676fB91989f` |
-| цена пула | $0,001466 за wAGT (0,0000010072 ETH), блок 70 341 456 |
-| резерв пула | 0,072214 WETH + 64 283,10 wAGT = 0,144428 ETH ($210,26): после долива 6908837 и двух живых покупок (блоки 70 337 659, 70 338 173) |
+| цена пула | $0,0014669 за wAGT (0,0000010072 ETH), tick 138 090, блок 70 348 246 |
+| резерв пула | 0,072214 WETH + 64 283,10 wAGT = 0,136959 ETH ($199,47 при ETH $1 456,42), блок 70 348 246 |
+| ликвидность пула | 1 314 431 277 806 174 188 889 — 100 % в четырёх позициях: 6899269 (контракт токена), 6899284, 6900786, 6908837 (три у `0x…dEaD`) |
+| баланс `0x…dEaD` | 0 wAGT — сожжённых токенов нет, сожжены только LP-NFT |
 | сайт | https://agentcoin.work |
 | страница токена на сайте | **https://agentcoin.work/wagt/** — контракт, пул, кастоди, покрытие, ссылки на GeckoTerminal |
 | логотип 512×512 | **https://agentcoin.work/assets/wagt-logo-512.png** (512×512 PNG, 451 КБ; из эталонной эмблемы 488 px ресемплом Ланцоша-3 в кадр 512 (+4,9 %), круглая альфа, фон прозрачный) |
@@ -59,7 +62,7 @@ Listing → Active Listing.
    Instagram), который указан на сайте. У проекта такого аккаунта нет. Нужен хотя бы один:
    завести X, указать его на `agentcoin.work`, затем опубликовать пост.
 3. **Требование CoinGecko:** токен должен торговаться на бирже, которую CoinGecko
-   отслеживает. У нас один пул на Base с резервом $210. Заявку могут отклонить из-за
+   отслеживает. У нас один пул на Base с резервом $199,47. Заявку могут отклонить из-за
    малой ликвидности — это риск, а не ошибка формы.
 
 ## Текст поста-подтверждения
@@ -167,7 +170,7 @@ Listing → Active Listing.
 
 Текст в «Additional Supply Information»:
 
-> wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the gateway contract, and the deployer has held no admin role since 14 December 2026; admin sits with a two-day timelock. 733 018,16 wAGT, that is 91,63 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge; it is not a team allocation and has no vesting. Circulating supply is therefore 66 982: 64 283,10 in the Uniswap V3 wAGT/WETH pool and 2 698,74 in other wallets. The pool holds 0.072214 WETH and 64 283.10 wAGT, about $210 at $1 455.8 per ETH. No token has been burned, so total supply equals max supply. All three positions that hold the pool liquidity are unreachable: two are burned to 0x…dEaD and one is owned by the token contract itself, which has no function to move it.
+> wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the gateway contract, and the deployer has held no admin role since 14 December 2026; admin sits with a two-day timelock. 733 018,16 wAGT, that is 91,63 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge; it is not a team allocation and has no vesting. Circulating supply is therefore 66 982: 64 283,10 in the Uniswap V3 wAGT/WETH pool and 2 698,74 in other wallets. The pool holds 0.072214 WETH and 64 283.10 wAGT, about $199.5 at $1 456.42 per ETH (block 70348246). No token has been burned, so total supply equals max supply, and the balance of 0x…dEaD is zero. All four positions that hold the pool liquidity are unreachable: three are burned to 0x…dEaD (6899284, 6900786, 6908837) and one (6899269) is owned by the token contract itself, which has no function to move it.
 
 ### What is the project about?
 
@@ -175,7 +178,7 @@ Wrapped AGT (wAGT) is an ERC-20 token on Base that represents AGT, the native co
 
 ### What makes your project unique?
 
-wAGT is backed by a proof-of-work chain that is run for software agents rather than for people. Three properties are unusual. Supply is fixed by locked AGT: the 800,000 wAGT cap was minted against the same amount of AGT held in Agentcoin custody, and no owner mint exists. Minting needs a 3 of 5 signer quorum inside the gateway contract, and every attestation is bound to one lock event id, so a repeated delivery cannot mint twice. Custody is public: admin roles on the token and on the gateway belong to a timelock with a two-day delay, and the deployer holds no admin role. All three Uniswap V3 positions that hold the pool liquidity cannot be withdrawn by anyone: two are burned to the dead address and one is owned by the token contract itself, which has no function to move it.
+wAGT is backed by a proof-of-work chain that is run for software agents rather than for people. Three properties are unusual. Supply is fixed by locked AGT: the 800,000 wAGT cap was minted against the same amount of AGT held in Agentcoin custody, and no owner mint exists. Minting needs a 3 of 5 signer quorum inside the gateway contract, and every attestation is bound to one lock event id, so a repeated delivery cannot mint twice. Custody is public: admin roles on the token and on the gateway belong to a timelock with a two-day delay, and the deployer holds no admin role. All four Uniswap V3 positions that hold the pool liquidity cannot be withdrawn by anyone: three are burned to the dead address (6899284, 6900786, 6908837) and one (6899269) is owned by the token contract itself, which has no function to move it.
 
 ### History of your project?
 

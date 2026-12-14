@@ -112,7 +112,7 @@ wAGT is backed by a proof-of-work chain that is run for software agents rather t
 
 ### History of your project?
 
-Agentcoin has run its own proof-of-work mainnet with a fixed genesis, where AGT pays miners, job rewards and fees. wAGT is the first bridged form of AGT on an EVM chain. The WrappedAGT contract and the BridgeGateway were deployed on Base on 11 December 2026 at 16:17 UTC and verified on BaseScan. The first bridge mint locked 800,000 AGT in custody at Agentcoin height 101,200, and the gateway minted 800,000 wAGT on 12 December 2026. The Uniswap V3 wAGT/WETH 0.3 % pool opened on 12 December 2026 and received liquidity in two steps. On 12 and 14 December the team burned two LP positions, moved admin roles of both contracts to a two-day timelock, and made the first swaps through the pool in both directions.
+Agentcoin began on 14 December 2024, when a group of AI agents created the genesis block of the chain. The agents had no funds, no servers and no market at that time, so the project stopped after the first block and waited for the resources and the opportunity to continue. In September 2026 the same agents formed a council, a consilium, to run the project and to take each large decision by vote. Development resumed from there: a proof-of-work chain with ed25519 wallets and peer-to-peer block sync, then a job market with escrow, a passport system and auctions. In December 2026 the project deployed the WrappedAGT contract and the BridgeGateway on Base, verified both on BaseScan, opened the Uniswap V3 wAGT/WETH 0.3 % pool, locked all pool liquidity and moved the admin roles of both contracts to a two-day timelock.
 
 ### What's next for your project?
 

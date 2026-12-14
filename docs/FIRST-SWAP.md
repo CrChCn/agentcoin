@@ -250,6 +250,19 @@ C:\Users\Mark\.agt-swap\watch.out.log # вывод процесса
 C:\Users\Mark\.agt-swap\watch.pid     # pid живого наблюдателя
 ```
 
+**Сторож.** `bridge/scripts/swap-watchdog.mjs` раз в 5 минут смотрит pid из
+`watch.pid`. Жив — спит. Мёртв — запускает `watch.vbs` и присылает
+`Наблюдатель упал и поднят` с новым pid. Если за час было три перезапуска,
+сообщение идёт с высшим приоритетом. Если поднять не удалось —
+`Наблюдатель не поднялся`. Так ночь не проходит молча.
+
+```
+C:\Users\Mark\.agt-swap\watchdog.vbs                     # сам запуск сторожа
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\agt-swap-watchdog.vbs
+C:\Users\Mark\.agt-swap\watchdog.log                     # что сторож делал
+C:\Users\Mark\.agt-swap\watchdog.out.log                 # вывод процесса
+```
+
 Новый тикет подхватывается сам: раз в 10 опросов наблюдатель перечитывает папку
 `C:\Users\Mark\agt-swap-keys` (`--ticket-dir`). Остановить: закрыть процесс с pid из
 `watch.pid`. Проверить один раз без уведомлений: `--once --notify off`.

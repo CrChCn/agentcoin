@@ -275,6 +275,40 @@ Best regards,
 >
 > Canonical deployment: we cannot show a factory we do not have. wAGT is our own bridged asset, not a wrapped asset of a known protocol. Please tell us which single signal still fails, and whether the timelock and the 100 % locked liquidity are enough.
 
+## Ответ Uniswap Labs (14.12.2026, 13:44)
+
+Тикет `262667` закрыт автоответом поддержки: «If you have any questions or concerns about warnings on specific tokens, please reach out to the Blockaid support center… Uniswap Labs is not able to adjust warnings on specific tokens.»
+
+Что это значит:
+
+- Uniswap Labs метку не снимает и не снимала никогда. Единственный вход — Blockaid.
+- Повторять письма в Uniswap бессмысленно. Тикет `262667` можно считать закрытым.
+- В `Uniswap Data API` остаются свои признаки (`INSUFFICIENT_LOCKED_LIQUIDITY`, `EXIT_SCAM_RISK`, `CONCENTRATED_SUPPLY_DISTRIBUTION`). Они считаются по данным Uniswap и обновляются сами, когда их индексатор видит новый TVL.
+
+## Заявка в Blockaid, вторая отправка (14.12.2026)
+
+Форма: https://report.blockaid.io → **Developer** (проверка проекта) или **Mistake** (ложное срабатывание). Заполнение: Chain — Base, Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Wallet — `app.uniswap.org`, Email — твой адрес.
+
+Текст для поля Description (1 502 знака, лимит 2 000):
+
+```text
+Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. Since my first report I changed what your team asked for.
+
+1) Admin is no longer on the deployer. 0xfac3…6333 holds no DEFAULT_ADMIN_ROLE on the token and none on the gateway. Both are controlled by timelock 0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15 (OpenZeppelin TimelockController 5.6.1, 2-day delay; code and script in https://github.com/CrChCn/agentcoin). Grant 0xab7fc529…37f84 and renounce 0x199d8994…fbdf2 on the token; grant 0x9c3a4a9c…90386 and renounce 0x7073d626…5fdb1 on the gateway. Mint needs 3 of 5 gateway signers and the deployer holds no mint role.
+
+2) Liquidity is 100 % locked. Pool 0xB311c8A7cfEC8898aCF8E30522338676fB91989f. 6899284 and 6900786 are at 0x…dEaD (0x435d42e0…a48b block 69492456; 0xbb8404dd…46f2e block 70284455). 6899269 is owned by the token contract, and WrappedAGT has only mint and burnWithRecipient, so no key can move it. New position 6908837 (0.01 ETH + 9 573.83 wAGT, 0xa9993fc5…10f4, block 70328154) also went to 0x…dEaD. pool.liquidity() = 1314431277806174188889 and all of it sits in these four positions.
+
+3) Pool depth is now $198.50: 0.069623 WETH and 66 852.85 wAGT.
+
+4) Flow in both directions: buy 0x732adece…78a3fa (0.0002 ETH → 198.72 wAGT) and sell 0x7677c252…8c8a47 (200 wAGT → 0.00020008 WETH).
+
+5) Supply: 742 697 of 800 000 wAGT stays on the deployer because it is the freshly minted backing for 800 000 AGT locked in custody, and it leaves as users bridge. Burning it would break the 1:1 backing.
+
+We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of a known protocol. Please tell me which single signal still fails.
+```
+
+Если ответят снова отказом — спрашивать только одно: какой сигнал остался. Дальше менять нечего, кроме раздачи выпуска через реальные бриджи.
+
 ## Статус
 
 - 12.12.2026, 18:55: Uniswap Labs подтвердил получение письма, номер тикета **262667**. Это автоответ, решения в нём нет. Часы поддержки: пн–пт, 8:00–19:00 EST (16:00–03:00 МСК), то есть ответ может прийти в рабочий день, а не в выходной.

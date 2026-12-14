@@ -210,3 +210,46 @@ node bridge/scripts/sats-swap.mjs audit              # 42 из 42
 node bridge/scripts/htlc-rollout.mjs check --height 104800   # ready_to_activate
 node bridge/scripts/btc-htlc.mjs verify-tx --txid <btc tx>   # claim/refund на живых данных
 ```
+
+## Наблюдатель и уведомления
+
+`bridge/scripts/swap-watch.mjs` следит за сделками и присылает новость на телефон.
+Он только читает цепь и ноду: ничего не подписывает, ключи и секреты не открывает
+(файлы с именами `secret`, `key`, `wallet` не читает вообще).
+
+**Что сообщает:**
+
+| событие | заголовок сообщения |
+|---|---|
+| оплата пришла в замок BTC | `Оплата пришла: <id>` |
+| каждое подтверждение | `Подтверждения 1/3: <id>`, затем `Хватает подтверждений` |
+| sats забраны | `Sats забраны: <id>` + txid забора |
+| AGT выданы | `AGT выданы: <id> — сделка закрыта` |
+| нет ответа сети | `Сбой проверки: <id>` |
+
+**Куда идут уведомления:** в канал `agt-swap-k3v9m2qh7x` на `https://ntfy.sh`
+(подписка: https://ntfy.sh/agt-swap-k3v9m2qh7x). Канал без пароля, поэтому его имя —
+и есть секрет: кто знает имя, тот видит новости. Ключи туда не уходят, только адреса,
+txid и суммы. Сменить канал: `--notify ntfy:<новый-канал>` или `SWAP_NOTIFY`.
+Своя доставка (почта, телеграм): `--notify-cmd "<команда>"`, текст придёт на вход.
+
+**Автозапуск** (Windows, при входе в систему, без окна):
+
+```
+C:\Users\Mark\.agt-swap\watch.vbs                     # сам запуск
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\agt-swap-watch.vbs   # копия в автозагрузке
+```
+
+Настройки запуска лежат в `watch.vbs`: папка тикетов, опрос 60 с, состояние,
+замок от второго экземпляра, лог.
+
+```
+C:\Users\Mark\.agt-swap\state.json    # о чём уже сообщено, переживает перезапуск
+C:\Users\Mark\.agt-swap\watch.log     # те же строки, что в уведомлениях
+C:\Users\Mark\.agt-swap\watch.out.log # вывод процесса
+C:\Users\Mark\.agt-swap\watch.pid     # pid живого наблюдателя
+```
+
+Новый тикет подхватывается сам: раз в 10 опросов наблюдатель перечитывает папку
+`C:\Users\Mark\agt-swap-keys` (`--ticket-dir`). Остановить: закрыть процесс с pid из
+`watch.pid`. Проверить один раз без уведомлений: `--once --notify off`.

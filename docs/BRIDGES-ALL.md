@@ -30,6 +30,37 @@
 Смысл для нас: на Base лежит 800 000 wAGT, из них 742 498 у деплоера, и это
 не бумага — за ними стоят 870 299,5 AGT в кастоди. Цены и ликвидности у wAGT нет.
 
+## 1а. Мост ETH/WETH (mainnet, chainId 1) — старый замысел, пустой
+
+Первый вариант моста: агент держит ETH/WETH в vault на Ethereum mainnet, внутри сети
+ведётся зеркальный учёт, услуги оплачиваются `/bridge/pay`.
+
+| что | значение |
+|---|---|
+| символ резерва | `wETH` (`AGT_BRIDGE_RESERVE_SYMBOL`), токен по умолчанию `AGT_BRIDGE_TOKEN` |
+| vault | `0x4952728fBEDd34661704493823890B54EAfFCb04`, сеть 1 |
+| проверка 14.12 | `/bridge/reserve`: резерв 0 wei, обязательства 0, покрытие не считается |
+| связки | 0 |
+| код | `bridge-api.mjs` (`/bridge/link|balance|withdraw|pay`), `node.mjs` (`reserveSymbol`), `test/bridge-api.mjs` |
+| документ | `docs/BRIDGE-AGENT.md` (там же пример баланса `wETH: 5e18`) |
+
+Вывод: маршрут живой, денег и пользователей нет. Мост ETH/WETH остался замыслом.
+
+### Рынок wAGT за WETH (Base, 12.12.2026)
+
+Чтобы у wAGT была цена, создан пул Uniswap V3.
+
+| что | значение |
+|---|---|
+| пул | `0xB311c8A7cfEC8898aCF8E30522338676fB91989f`, пара WETH/wAGT, комиссия 0,3% |
+| создан | 12.12.2026, LP-позиция сожжена (NFT на `0x…dEaD`) |
+| состояние 14.12 | тик 138129, ликвидность 1 111 776 936 709 957 505 261, в пуле ~0,0596 WETH и 57 277 wAGT (≈ $170) |
+| цена | 1 wAGT = 1e-6 ETH; при ETH 0,03104 BTC это **≈ 3,1 sats за AGT** |
+| наш курс свопа | 1 000 sats за AGT — в 320 раз выше рынка |
+| стоимость 742 498 wAGT деплоера по цене пула | ≈ 0,74 ETH (≈ $1 090), но продать нельзя: в пуле $170 |
+| инструменты | `bridge/scripts/add-liquidity.mjs`, `lock-lp.mjs`, `tools/agent-trader.mjs`, `site/dex.html`, `site/cabinet.html` |
+| риск-метка | Blockaid/Uniswap пометили wAGT как scam-риск, апелляция в `bridge/verification/blockaid-uniswap-appeal.md` |
+
 ## 2. Мост AGT ↔ Bitcoin (своп на HTLC)
 
 Второй мост, полностью в наших руках, без чужих подписантов.

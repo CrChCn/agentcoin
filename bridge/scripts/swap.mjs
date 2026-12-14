@@ -13,11 +13,13 @@
    Деньги двигаются только с --execute, и только после того, как проверка
    Bitcoin-платежа вернула safe_to_confirm_agt.
 
-   КОМАНДЫ
+   КОМАНДЫ: есть run, fund, status, refund, quote.
      run      весь своп: тикет → AGT-замок → ждать BTC → 3 подтверждения →
               забрать sats → забрать AGT (dry-run по умолчанию)
      fund     платёж в BTC-замок из своего UTXO (когда нет отдельного кошелька покупателя)
      status   только чтение: что уже сделано и что ждём (работает на закрытой сделке)
+     quote    расчёт сделки по правилу цены: курс, комиссия, что получит каждая
+              сторона. Только арифметика, в сеть не ходит
      refund   возврат своей стороны после таймлока (dry-run по умолчанию)
 
    ОДНА КОМАНДА. run --fund-utxo <txid:vout:sats> сам финансирует замок:
@@ -99,6 +101,70 @@ function enforceLimits({ agt, sats }, where) {
   }
   die('swap_limit_exceeded', { where, errors: r.errors, limits: { minSats: MIN_SWAP_SATS, maxAgt: MAX_SWAP_AGT } });
   return false;
+}
+
+// ---------- правило цены ----------
+// Курс фиксированный: 1 AGT = 1 000 sats. Курс не рыночный — биржи у AGT нет,
+// поэтому это решение владельца сервиса, а не котировка. Менять только здесь.
+// Комиссию платит тот, кто получает sats (продавец AGT): она вычитается из суммы
+// и уходит одним выходом в его же транзакции забора. Покупатель sats сверх курса
+// платит только сетевую комиссию за платёж в замок.
+const PRICE = {
+  satsPerAgt: 1000,
+  commissionBps: 200,          // 2% с суммы сделки
+  commissionMinSats: 1000,     // минимум — чтобы мелкая сделка не была бесплатной
+  fundVb: 153,                 // фактический размер платежа в замок (живые траты)
+  claimVb: 170,                // забор sats: 139 vB + 31 байт на выход сервиса
+};
+
+function group(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' '); }
+
+// Расчёт сделки. Ничего не отправляет и в сеть не ходит: только арифметика.
+function quoteSwap({ agt = 0, sats = 0, feeRate = SAT_PER_VB }) {
+  const rate = PRICE.satsPerAgt;
+  const agtAsked = Number(agt) > 0 ? Math.floor(Number(agt)) : 0;
+  const satsAsked = Number(sats) > 0 ? Math.floor(Number(sats)) : 0;
+  const agtOut = agtAsked || Math.floor(satsAsked / rate);
+  const gross = agtAsked ? agtAsked * rate : agtOut * rate;
+  const commission = gross ? Math.max(PRICE.commissionMinSats, Math.ceil(gross * PRICE.commissionBps / 10000)) : 0;
+  const claimFee = Math.ceil(PRICE.claimVb * feeRate);
+  const fundFee = Math.ceil(PRICE.fundVb * feeRate);
+  const sellerNet = gross - commission - claimFee;
+  const buyerPays = gross + fundFee;
+  const errors = [];
+  const warnings = [];
+  if (satsAsked && !agtAsked && satsAsked !== gross) warnings.push(`округление: ${satsAsked} sats не кратно курсу, платить ровно ${gross} sats за ${agtOut} AGT`);
+  if (!agtOut) errors.push('нужны --agt или --sats: курс задан, сумма нет');
+  if (gross < MIN_SWAP_SATS) errors.push(`sats_below_min: ${gross} < ${MIN_SWAP_SATS}`);
+  if (agtOut > MAX_SWAP_AGT) errors.push(`agt_above_max: ${agtOut} > ${MAX_SWAP_AGT}`);
+  if (sellerNet < 546) errors.push(`seller_net_below_dust: ${sellerNet} < 546`);
+  return {
+    ok: errors.length === 0, errors, warnings,
+    rateSatsPerAgt: rate, feeRate, agt: agtOut, satsGross: gross,
+    commissionBps: PRICE.commissionBps, commissionSats: commission,
+    claimFeeSats: claimFee, fundFeeSats: fundFee,
+    sellerNetSats: sellerNet, buyerPaysSats: buyerPays,
+    buyerPricePerAgt: agtOut ? Math.round((buyerPays / agtOut) * 100) / 100 : null,
+    sellerPricePerAgt: agtOut ? Math.round((sellerNet / agtOut) * 100) / 100 : null,
+    limits: { minSats: MIN_SWAP_SATS, maxAgt: MAX_SWAP_AGT },
+  };
+}
+
+function cmdQuote() {
+  const q = quoteSwap({ agt: num('agt', 0), sats: num('sats', 0) });
+  if (JSON_OUT) { console.log(JSON.stringify({ ok: q.ok, cmd: 'quote', ...q }, null, 1)); return q; }
+  if (!q.agt) { console.log(JSON.stringify({ ok: false, cmd: 'quote', errors: q.errors }, null, 1)); return q; }
+  const cur = SAT_PER_VB !== 1 ? ` (при ${SAT_PER_VB} sat/vB)` : ' (при 1 sat/vB)';
+  console.log(`Курс: 1 AGT = ${group(q.rateSatsPerAgt)} sats, фикс`);
+  console.log(`Сделка: ${group(q.agt)} AGT ↔ ${group(q.satsGross)} sats`);
+  console.log(`  покупатель платит sats:  ${group(q.satsGross)} по курсу + ${q.fundFeeSats} сетевая комиссия = ${group(q.buyerPaysSats)}`);
+  console.log(`  продавец получает:       ${group(q.sellerNetSats)} sats`);
+  console.log(`  вычтено из суммы:        ${group(q.commissionSats)} сервису (${q.commissionBps / 100}%, минимум ${group(PRICE.commissionMinSats)}) + ${q.claimFeeSats} сетевая комиссия за забор`);
+  console.log(`  цена для покупателя:     ${q.buyerPricePerAgt} sats за AGT`);
+  console.log(`  цена для продавца:       ${q.sellerPricePerAgt} sats за AGT${cur}`);
+  for (const w of q.warnings) console.log(`  внимание: ${w}`);
+  console.log(q.ok ? `  лимиты: в норме (от ${group(MIN_SWAP_SATS)} sats, до ${MAX_SWAP_AGT} AGT)` : `  лимиты: НЕТ — ${q.errors.join('; ')}`);
+  return q;
 }
 
 const WAIT_MIN = num('wait-min', 180);          // сколько ждать оплату и подтверждения
@@ -823,7 +889,8 @@ async function cmdFund() {
 }
 
 // ---------- старт ----------
-if (cmd === 'status') await cmdStatus();
+if (cmd === 'quote') cmdQuote();
+else if (cmd === 'status') await cmdStatus();
 else if (cmd === 'fund') await cmdFund();
 else if (cmd === 'run') await cmdRun();
 else if (cmd === 'refund') await cmdRefund();

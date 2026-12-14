@@ -253,7 +253,7 @@ function utxoFrom(spec) {
 }
 export { utxoFrom };
 
-export function buildSpend({ utxo, keyFile, priv, preimage, hash, sellerPub, buyerPub, lockHeight, to, feeRate = 5, kind = 'claim', hrp = 'bc' }) {
+export function buildSpend({ utxo, keyFile, priv, preimage, hash, sellerPub, buyerPub, lockHeight, to, feeRate = 5, kind = 'claim', hrp = 'bc', serviceAddress = '', serviceSats = 0 }) {
   if (kind !== 'claim' && kind !== 'refund') throw new Error('kind_must_be_claim_or_refund');
   const key = priv ? { priv: Buffer.from(priv, 'hex'), pub: pubkeyOf(priv) } : loadKey(keyFile);
   // Защита от подписи не тем ключом: claim — только продавец, refund — только покупатель.
@@ -262,6 +262,10 @@ export function buildSpend({ utxo, keyFile, priv, preimage, hash, sellerPub, buy
   const script = htlcScript(sellerPub, buyerPub, hash, lockHeight);
   const spk = toSpk(to, hrp);
   const rate = Math.max(1, Number(feeRate) || 5);
+  // Второй выход — комиссия сервиса. Только при заборе по секрету: тогда
+  // продавец получает сумму минус комиссию и минус сетевую комиссию.
+  const service = kind === 'claim' && serviceAddress ? Math.round(Number(serviceSats) || 0) : 0;
+  const serviceSpk = service > 0 ? toSpk(serviceAddress, hrp) : null;
 
   // Один и тот же witness, но комиссия = ceil(vsize × ставка). Значение выхода
   // входит в подпись, поэтому подписываем заново, пока vsize не перестанет меняться.
@@ -269,12 +273,12 @@ export function buildSpend({ utxo, keyFile, priv, preimage, hash, sellerPub, buy
     version: 2,
     lockTime: kind === 'refund' ? lockHeight : 0,
     ins: [{ txid: utxo.txid, vout: utxo.vout, scriptSig: Buffer.alloc(0), sequence: kind === 'refund' ? 0xfffffffe : 0xffffffff, witness: [] }],
-    outs: [{ value: utxo.amount - 1, script: spk }],
+    outs: serviceSpk ? [{ value: utxo.amount - 1, script: spk }, { value: service, script: serviceSpk }] : [{ value: utxo.amount - 1, script: spk }],
   };
   let sig = null, fee = 0;
   for (let i = 0; i < 8; i++) {
-    const value = utxo.amount - fee;
-    if (value < 546) throw new Error(`amount_too_small: utxo ${utxo.amount}, fee ${fee}`);
+    const value = utxo.amount - fee - service;
+    if (value < 546) throw new Error(`amount_too_small: utxo ${utxo.amount}, fee ${fee}, service ${service}`);
     tx.outs[0].value = value;
     sig = signWitness(tx, 0, script, utxo.amount, key.priv);
     tx.ins[0].witness = kind === 'claim'
@@ -284,11 +288,11 @@ export function buildSpend({ utxo, keyFile, priv, preimage, hash, sellerPub, buy
     if (want === fee) break;
     fee = want;
   }
-  const value = utxo.amount - fee;
+  const value = utxo.amount - fee - service;
   const vsize = vsizeOf(tx);
   return {
     tx, hex: serTx(tx, { witness: true }).toString('hex'), txid: txidOf(tx),
-    fee, value, vsize, feeRate: fee / vsize,
+    fee, value, vsize, feeRate: fee / vsize, serviceSats: service,
     script, spk, sig, pub: key.pub, spkHash: sha256(script).toString('hex'), utxo,
   };
 }

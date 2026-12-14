@@ -86,6 +86,9 @@ const MIN_CONF = num('min-conf', 3);
 // комиссии съедают сделку. --ignore-limits нужен только для малых проверок.
 const MIN_SWAP_SATS = 50000;
 const MAX_SWAP_AGT = 100;
+// Адрес комиссии сервиса. Забор sats платит продавцу сумму минус комиссия,
+// остаток уходит сюда вторым выходом в той же транзакции.
+const SERVICE_BTC = str('service-address', process.env.SWAP_SERVICE_BTC || 'bc1q79fwtak08qsvahhwlkjfqwka6adskl0vgzjyfn');
 function checkSwapLimits({ agt, sats }) {
   const errors = [];
   if (!(Number(sats) >= MIN_SWAP_SATS)) errors.push(`sats_below_min: ${sats} < ${MIN_SWAP_SATS}`);
@@ -767,15 +770,20 @@ async function cmdRun() {
   // 5. Забор sats. Публикация секрета — и есть сигнал покупателю.
   if (!pay || pay.outputN === null || pay.outputN === undefined) return die('btc_output_not_found');
   const payoutTo = to || addressOfKey(sellerKey);
+  const gross = Number(ticket.btc.sats) || 0;
+  const commission = gross ? Math.max(PRICE.commissionMinSats, Math.ceil(gross * PRICE.commissionBps / 10000)) : 0;
+  const serviceOk = Boolean(SERVICE_BTC) && commission > 0 && SERVICE_BTC !== payoutTo;
   const claim = child('btc-htlc.mjs', [
     'claim', '--key-file', sellerKey, '--utxo', `${payTxid}:${pay.outputN}:${pay.sats}`,
     '--to', payoutTo, '--preimage', String(secret.preimage),
     '--seller-pub', c.pubs.sellerPub, '--buyer-pub', c.pubs.buyerPub,
     '--lock-height', String(ticket.btc.lockHeight), '--fee-rate', String(SAT_PER_VB),
+    ...(serviceOk ? ['--service-address', SERVICE_BTC, '--service-sats', String(commission)] : []),
   ]);
   if (!claim.json || !claim.json.ok) return die('btc_claim_build_failed', { reply: claim.json || claim.stdout });
   stageHeader(5, 'забор sats');
   say(`      собрано: ${claim.json.txid}  ${claim.json.vsize} vB  комиссия ${claim.json.feeSats}  на выходе ${claim.json.valueSats}`);
+  if (serviceOk) say(`      комиссия сервиса ${commission} sats → ${SERVICE_BTC}`);
   say(`      секрет совпадает с хешем: ${String(secret.preimage).slice(0, 8)}… → подтверждён сборкой witness`);
   if (!EXECUTE) {
     say('      dry-run: не отправлено');

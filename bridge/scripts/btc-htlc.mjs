@@ -95,10 +95,11 @@ function cmdClaim() {
       preimage, hash, sellerPub: str('seller-pub'), buyerPub: str('buyer-pub'),
       lockHeight: num('lock-height', 0), to: str('to'),
       feeRate: num('fee-rate', 5), kind: 'claim', hrp: str('hrp', 'bc'),
+      serviceAddress: str('service-address'), serviceSats: num('service-sats', 0),
     });
     out({
       ok: true, cmd: 'claim', txid: r.txid, hex: r.hex,
-      feeSats: r.fee, valueSats: r.value, vsize: r.vsize, feeRate: +r.feeRate.toFixed(2),
+      feeSats: r.fee, valueSats: r.value, serviceSats: r.serviceSats || 0, vsize: r.vsize, feeRate: +r.feeRate.toFixed(2),
       feeBasis: 'фактический witness: ceil(vsize × ставка)',
       witnessScript_sha256: r.spkHash, outputSpk: r.spk.toString('hex'),
       note: 'подпись продавца + preimage; секрет теперь публичен — покупатель забирает AGT',

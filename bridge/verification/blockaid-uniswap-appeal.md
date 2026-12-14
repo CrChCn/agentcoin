@@ -289,7 +289,7 @@ Best regards,
 
 Форма: https://report.blockaid.io → **Developer** (проверка проекта) или **Mistake** (ложное срабатывание). Заполнение: Chain — Base, Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Wallet — `app.uniswap.org`, Email — твой адрес.
 
-Текст для поля Description (1 502 знака, лимит 2 000):
+Текст для поля Description (1 713 знаков, лимит 2 000):
 
 ```text
 Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. Since my first report I changed what your team asked for.

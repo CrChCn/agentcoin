@@ -25,6 +25,7 @@
      POOL_WAGT   сколько wAGT вложить при создании пула (по умолчанию 5000)
      POOL_FEE    комиссия пула в сотых долях bip (3000 = 0.3%)
      POOL_SPAN   ширина диапазона при добавлении, % от цены (по умолчанию 10)
+     POOL_TO     кому уйдёт позиция: адрес или слово dead (сжигание). По умолчанию — владелец ключа
      BASE_RPC_URL, BRIDGE_DEPLOYMENT — как у mint-base.mjs
      BRIDGE_SIGNER_KEYS или bridge/.signers.env — ключ владельца wAGT
 
@@ -68,6 +69,9 @@ const log = (line) => process.stdout.write(line + '\n');
 const ethText = String(arg('eth', process.env.POOL_ETH || '0.005'));
 const wagtText = String(arg('wagt', process.env.POOL_WAGT || '5000'));
 const spanPct = Number(arg('span', process.env.POOL_SPAN || '10'));
+const toArg = String(arg('to', process.env.POOL_TO || ''));
+const DEAD = '0x000000000000000000000000000000000000dEaD';
+const recipientArg = toArg === 'dead' ? DEAD : toArg ? ethers.getAddress(toArg) : null;
 const fee = Number(arg('fee', process.env.POOL_FEE || '3000'));
 if (!/^\d+(\.\d{1,18})?$/.test(ethText)) die(`--eth «${ethText}»: нужно число`);
 if (!/^\d+(\.\d{1,18})?$/.test(wagtText)) die(`--wagt «${wagtText}»: нужно число`);
@@ -291,12 +295,14 @@ async function main() {
   const params = {
     token0, token1, fee, tickLower, tickUpper,
     amount0Desired: amount0, amount1Desired: amount1,
-    amount0Min: 0, amount1Min: 0,
-    recipient: owner.w.address,
+    /* Позиция возьмёт часть запаса (у amount1 он +1%), поэтому минимум считаем от точной суммы. */
+    amount0Min: (amount0 * 995n) / 1000n, amount1Min: ((amount1 * 100n) / 101n * 995n) / 1000n,
+    recipient: recipientArg || owner.w.address,
     deadline: Math.floor(Date.now() / 1000) + 1200,
   };
   const [tokenId] = await npm.connect(owner.w).mint.staticCall(params, { value: amount0 });
-  log(`\nпроверка mint прошла: tokenId ${tokenId}`);
+  log(`\nпозиция уйдёт на ${recipientArg || owner.w.address}`);
+  log(`проверка mint прошла: tokenId ${tokenId}`);
 
   const sent = await npm.connect(owner.w).mint(params, { value: amount0 });
   log(`mint:       ${sent.hash}`);
@@ -335,6 +341,7 @@ async function main() {
   entry.adds.push({
     eth: fmt(minted0), wagt: fmt(minted1),
     tickLower, tickUpper, tokenId: tokenId.toString(),
+    recipient: recipientArg || owner.w.address,
     sqrtPriceX96: sqrtPriceX96.toString(),
     tx: sent.hash, at: new Date().toISOString(),
   });

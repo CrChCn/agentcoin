@@ -63,6 +63,7 @@ const MEMORY = {
     tickets: 'C:/Users/Mark/agt-swap-keys',
     watchState: 'C:/Users/Mark/.agt-swap/state.json',
   },
+  doc: 'docs/MEMORY-FULL.md',
   notes: [
     'ключи марта скомпрометированы: не пополнять, не подписывать',
     '595 sats на bc1qhvww... снять нельзя: после комиссии ниже минимума 546',
@@ -268,6 +269,8 @@ function cmdMemory() {
   console.log('');
   console.log('Что помню о прошлом');
   for (const n of MEMORY.notes) console.log(`  · ${n}`);
+  console.log('');
+  console.log(`Полная память с октября — ${MEMORY.doc} (хронология 647 коммитов, деньги, сделки, уроки).`);
 }
 
 if (cmd === 'status') await cmdStatus();

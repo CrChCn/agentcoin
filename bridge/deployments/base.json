@@ -132,5 +132,20 @@
         }
       ]
     }
-  ]
+  ],
+  "governance": {
+    "timelock": "0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15",
+    "contract": "AgencyTimelock (OpenZeppelin TimelockController 5.6.1)",
+    "minDelaySeconds": 172800,
+    "proposer": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "executor": "any address after delay",
+    "deployTx": "0x2d973dd26602c02edf51f466381cfe47b5139f6a843dd5be245f38b555e89779",
+    "adminMovedAt": "2026-12-14T11:25:10.756Z",
+    "rolesAfter": {
+      "wagtAdmin": "0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15",
+      "gatewayAdmin": "0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15",
+      "deployerAdmin": false,
+      "deployerPauser": true
+    }
+  }
 }

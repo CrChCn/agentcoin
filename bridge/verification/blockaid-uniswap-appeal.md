@@ -189,8 +189,8 @@ Best regards,
 | Баланс деплоера `0xfac3…6333` | 742 697,04 wAGT — 92,84 % |
 | Баланс контракта токена | 0 wAGT |
 | Баланс пула | 57 079,02 wAGT |
-| `hasRole(DEFAULT_ADMIN_ROLE, деплоер)` на токене | true |
-| `hasRole(DEFAULT_ADMIN_ROLE, деплоер)` на шлюзе | true |
+| `hasRole(DEFAULT_ADMIN_ROLE, деплоер)` на токене | false — admin у таймлока с 14.12.2026 |
+| `hasRole(DEFAULT_ADMIN_ROLE, деплоер)` на шлюзе | false — admin у таймлока с 14.12.2026 |
 | `ownerOf(6899269)` | `0x4B47…62E0` — контракт токена, не заблокирована |
 | `ownerOf(6899284)` | `0x…dEaD` — сожжена |
 | `ownerOf(6900786)` | `0x…dEaD` — сожжена 14.12.2026, блок 70 284 455 |
@@ -220,12 +220,55 @@ Best regards,
 
 Почему 6899269 не переводится: NFT принадлежит самому контракту `WrappedAGT`. В `bridge/contracts/WrappedAGT.sol` только `mint` (через `GATEWAY_ROLE`) и `burnWithRecipient`; вызова `transferFrom` у NPM нет. Никто, включая деплоера и админа, не может ни перевести эту позицию, ни убрать из неё ликвидность. Это замок сильнее сжигания.
 
-Для Blockaid: ликвидность пула теперь заблокирована на 100 %. Остаётся пункт про 92,84 % выпуска на деплоере и `DEFAULT_ADMIN`.
+Для Blockaid: ликвидность пула теперь заблокирована на 100 %. Остаётся пункт про 92,84 % выпуска на деплоере.
+
+## Управление переведено на таймлок (14.12.2026)
+
+Развёрнут таймлок `AgencyTimelock` (`0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15`) — обёртка OpenZeppelin `TimelockController` 5.6.1, задержка **2 суток** (172 800 с). Исходник: `bridge/contracts/AgencyTimelock.sol`, скрипт: `bridge/scripts/create-timelock.mjs`.
+
+| Шаг | Транзакция |
+| --- | --- |
+| Деплой таймлока | `0x2d973dd26602c02edf51f466381cfe47b5139f6a843dd5be245f38b555e89779` |
+| wAGT: admin → таймлок | `0xab7fc52912f11e725d4a6641d78a18f3460124a57d1708e3e12e3de1ed637f84` |
+| wAGT: деплоер отказался от admin | `0x199d8994c59e6aa66ce4de277c54644bed11bda913a17a5d5b38fabb848fbdf2` |
+| Шлюз: admin → таймлок | `0x9c3a4a9c474e159e9c02ec50f6e1bc73f39458049c2be3256d35c97da2990386` |
+| Шлюз: деплоер отказался от admin | `0x7073d6262abf090e69df0fc64719361e3b83b33ae342858802f334821625fdb1` |
+
+Проверка по RPC после всех пяти транзакций:
+
+| Роль | Значение |
+| --- | --- |
+| `wAGT` admin у таймлока | true |
+| `wAGT` admin у деплоера | false |
+| `wAGT` `GATEWAY_ROLE` у шлюза | true (минт работает) |
+| `wAGT` `GATEWAY_ROLE` у деплоера | false |
+| admin шлюза у таймлока | true |
+| admin шлюза у деплоера | false |
+| `PAUSER_ROLE` у деплоера | true — оставлено сознательно |
+| `PROPOSER_ROLE` таймлока у деплоера | true |
+
+Что это значит для Blockaid:
+
+- Деплоер больше не admin на токене и на шлюзе. Сменить подписантов, лимиты или выдать роль он может только через таймлок с задержкой 2 суток, и это видно в цепи заранее.
+- Минт идёт только через шлюз с порогом 3 из 5 подписантов. У деплоера один голос из пяти. Потолок выпуска 800 000 уже выбран, новые wAGT возможны только после возврата AGT через мост.
+- `PAUSER_ROLE` у деплоера остаётся намеренно: пауза только останавливает новый выпуск, она не двигает средства и не меняет выпуск. Если Blockaid считает и это риском — паузер тоже можно увести на таймлок, но тогда пауза будет срабатывать через 2 суток, а не мгновенно.
+- Стоимость всех пяти транзакций: 0,000092 ETH (около $0,13 при ETH $1 454,78).
+
+## Ответ для Blockaid (EN, в тикет)
+
+> Liquidity: all three LP positions are now out of reach. 6899284 and 6900786 are at 0x…dEaD (tx 0x435d42e0…a48b, block 69492456; tx 0xbb8404dd…46f2e, block 70284455). 6899269 is owned by the token contract itself: WrappedAGT exposes only mint and burnWithRecipient, so no key can move that NFT or remove its liquidity. pool.liquidity() = 1 111 776 936 709 957 505 261, and all of it sits in those three positions: 100 % locked.
+>
+> Admin: 0xfac3…6333 no longer holds DEFAULT_ADMIN_ROLE on the token or on the gateway. Both are now controlled by timelock 0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15 (OpenZeppelin TimelockController, 2-day delay, source and script in the token repo). Grant 0xab7fc529…37f84, renounce 0x199d8994…fbdf2 on the token; grant 0x9c3a4a9c…90386, renounce 0x7073d626…5fdb1 on the gateway. Mint still requires 3 of 5 gateway signers; the deployer is one of five and holds no mint role.
+>
+> Supply: 742 697 of 800 000 wAGT sits on the deployer wallet because that is the freshly minted backing for 800 000 AGT locked in Agentcoin custody (lock txid 7da80b11…0384a1, height 101200). It moves out as users bridge. We cannot burn it without breaking the 1:1 backing.
+>
+> Canonical deployment: we cannot show a factory we do not have. wAGT is our own bridged asset, not a wrapped asset of a known protocol. Please tell us which single signal still fails, and whether the timelock and the 100 % locked liquidity are enough.
 
 ## Статус
 
 - 12.12.2026, 18:55: Uniswap Labs подтвердил получение письма, номер тикета **262667**. Это автоответ, решения в нём нет. Часы поддержки: пн–пт, 8:00–19:00 EST (16:00–03:00 МСК), то есть ответ может прийти в рабочий день, а не в выходной.
 - 14.12.2026, блок 70 284 455: LP 6900786 сожжена (`0xbb8404…46f2e`). Заблокированная ликвидность: 8,4 % → 100 %.
+- 14.12.2026: admin на wAGT и на шлюзе уведён с деплоера на таймлок `0x2705cE…Bc15` (5 транзакций, вкл. `0x7073d6…fdb1`). У деплоера остались только pauser и один голос из пяти подписантов.
 - 13.12.2026: Blockaid ответил, вердикт оставлен. Нужны: перенос admin и минта с деплоера, раздача выпуска, блокировка LP 6899269 и 6900786, живые свопы в две стороны.
 - 12.12.2026, 19:24–19:27 UTC: проверка после заявки. Публичной метки «Подозрительный токен» нет, у цены только «Низкая достоверность». В Uniswap Data API вердикт `Warning` с `EXIT_SCAM_RISK`. Данные Uniswap ещё показывают старый TVL ($13,77 вместо $168).
 - 12.12.2026: заявка в Blockaid **отправлена** через форму (Token / NFT → Base → False Positive, dApp `app.uniswap.org`, скриншот приложен).

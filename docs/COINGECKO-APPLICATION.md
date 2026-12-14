@@ -125,6 +125,41 @@ Listing → Active Listing.
 | Release Schedule | No sale, no team allocation, no vesting. All 800 000 wAGT were minted at TGE by the gateway against 800 000 AGT locked in Agentcoin custody. Tokens enter circulation only when a holder bridges AGT to Base. |
 | Additional supply information | текст ниже |
 
+### Шаг 3 формы: Community, категории, картинки
+
+**12. Community Information** — у проекта нет аккаунтов в X, Telegram, Facebook, YouTube, Reddit, Discord и Medium. Все поля пустые. Главный блокер здесь — обязательное поле «Public Verification Post»: нужен публичный пост с Request ID и ссылкой на GeckoTerminal с аккаунта, указанного на сайте проекта.
+
+**13. Категории (до 3, причина от 250 знаков)**
+
+*Category 1 — AI, причина:*
+
+> Agentcoin is a proof-of-work blockchain that exists for software agents: a key mines AGT, an agent takes a paid job, and the coin settles the payment on chain. wAGT is that coin carried to Base. The whitepaper describes the agent economy: https://agentcoin.work/docs/WHITEPAPER-AGENTS.md . The token page lists the bridge, the custody address and the 1:1 coverage: https://agentcoin.work/wagt/ .
+
+*Category 2 — Infrastructure, причина:*
+
+> Agentcoin runs its own chain with peer-to-peer block sync and ed25519 wallets. WrappedAGT and BridgeGateway form its bridge to Base: a user locks AGT in custody, and 3 of 5 gateway signers approve the mint of the same amount of wAGT. The repository is public and holds both contracts: https://github.com/CrChCn/agentcoin . The contracts are verified: https://basescan.org/address/0x4B47F96fD107434c5d047abF92373d1Ae26462E0#code .
+
+*Category 3 — Wrapped or bridged assets (если такой нет в списке — не выбирать), причина:*
+
+> wAGT is a wrapped asset with a fixed supply: 800 000 wAGT were minted against 800 000 AGT locked in Agentcoin custody at height 101,200, and the cap equals the locked amount. Mint needs 3 of 5 signatures, and every attestation is bound to one lock event id, so a repeated delivery cannot mint twice. Pool: https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f .
+
+**14. Developer Information** — GitHub: `https://github.com/CrChCn/agentcoin` (публичный, проверено кодом 200).
+
+**15. Attachments**
+
+| Файл | Путь | Параметры |
+| --- | --- | --- |
+| Token Image | `site/assets/wagt-logo-200.png` | 200×200, RGBA, 73 КБ, прозрачный фон |
+| Project Banner Image | `site/assets/wagt-banner-1360x430.png` | 1360×430, RGB, 165 КБ (лимит 2 МБ) |
+
+Скрипт, который их делает: `scripts/make-listing-images.mjs` — тот же рисунок, что 512, уменьшенный усреднением по площади.
+
+**16. Remarks**
+
+> wAGT is a 1:1 wrapped form of AGT, the coin of the Agentcoin proof-of-work chain. The full supply was minted against AGT locked in custody, all pool liquidity is locked, and admin roles sit with a two-day timelock. The project has no social accounts yet; the site and the public repository are the only official channels. The verification post could not be made because no official account exists — we can publish it from an account that we link on the site if the team asks for it.
+
+**Оплата:** Fast Pass $1500 не покупать. Выбрать Standard 5-day Response (Regular Pass).
+
 Текст в «Additional Supply Information»:
 
 > wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the gateway contract, and the deployer has held no admin role since 14 December 2026; admin sits with a two-day timelock. 742 697,04 wAGT, that is 92,84 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge; it is not a team allocation and has no vesting. Circulating supply is therefore 57 303: 57 079,02 in the Uniswap V3 wAGT/WETH pool and 223,94 in other wallets. No token has been burned, so total supply equals max supply. All three positions that hold the pool liquidity are unreachable: two are burned to 0x…dEaD and one is owned by the token contract itself, which has no function to move it.

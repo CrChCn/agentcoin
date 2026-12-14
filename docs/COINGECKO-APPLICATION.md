@@ -20,7 +20,7 @@
 | цена пула | $0,0014822 за wAGT (0,0000010033 ETH) |
 | сайт | https://agentcoin.work |
 | страница токена на сайте | **https://agentcoin.work/wagt/** — контракт, пул, кастоди, покрытие, ссылки на GeckoTerminal |
-| логотип 512×512 | **https://agentcoin.work/assets/wagt-logo-512.png** (512×512 PNG, 354 КБ; исходник 256×256, увеличен `scripts/upscale-logo.mjs`) |
+| логотип 512×512 | **https://agentcoin.work/assets/wagt-logo-512.png** (512×512 PNG, 411 КБ; эмблема нарисована заново в 1024 и уменьшена до 512 через `scripts/downscale-png.mjs`, надпись wAGT — вектор, не растяжка) |
 | описание проекта | https://agentcoin.work (страницы `dex.html`, `p2p.html`) |
 | документация | репозиторий `agentcoin`: `docs/BRIDGES-ALL.md`, `docs/DEX-LISTING.md` |
 | GeckoTerminal | уже индексирует пул (цена и свечи есть) |
@@ -71,7 +71,9 @@ Listing → Active Listing.
 ## Порядок
 
 1. Завести X-аккаунт проекта и поставить ссылку на сайт.
-2. Сделать логотип 512×512.
-3. Опубликовать пост-подтверждение.
-4. Войти в CoinGecko, заполнить форму полями выше, приложить логотип и ссылку на пост.
-5. Ждать 3–5 рабочих дней. Проверять `bridge/scripts/listing-status.mjs` и цену в кошельке.
+2. Опубликовать пост-подтверждение.
+3. Войти в CoinGecko, заполнить форму полями выше, приложить логотип и ссылку на пост.
+4. Ждать 3–5 рабочих дней. Проверять `bridge/scripts/listing-status.mjs` и цену в кошельке.
+
+Сделано 14.12.2026: страница `https://agentcoin.work/wagt/` опубликована, логотип
+512×512 лежит по адресу `https://agentcoin.work/assets/wagt-logo-512.png`.

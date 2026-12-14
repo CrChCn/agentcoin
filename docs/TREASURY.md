@@ -6,7 +6,7 @@
 
 | кошелёк | адрес | ключ | баланс |
 |---|---|---|---|
-| комиссия сервиса (BTC) | `bc1q79fwtak08qsvahhwlkjfqwka6adskl0vgzjyfn` | `C:/Users/Mark/agt-swap-keys/service-btc.json`, права 600 | 0 sats |
+| комиссия сервиса (BTC) | `bc1q79fwtak08qsvahhwlkjfqwka6adskl0vgzjyfn` | `C:/Users/Mark/agt-swap-keys/service-btc.json` | 0 sats |
 | Lightning | `bc1qjeyegprm0c62lnq5xgvp8vsqr9ywuhe3e5q5x2` | `/root/lightning/seed-words.txt` на node1 | 0 sats, каналов нет |
 | BTC продавца | `bc1qd3px9teddus6y9c63wxffu35mly0nugz7j35rl` | `btc-key-seller.json` | 3 985 sats |
 | BTC покупателя | `bc1qcn6f7a0…` | `btc-key-buyer.json` | 0 |
@@ -14,6 +14,9 @@
 | AGT покупателя | `AGT3ae19d19ba74227e05f6bfc77c901be4d5cc273f` | `wallets.json` | 115 AGT |
 
 Сид Lightning на node1 — новый, к ключам марта отношения не имеет.
+
+Права 600 держатся только на node1 (Linux). На Windows у файлов ключей права
+не выставляются: они защищены только профилем пользователя.
 
 ## Чем зарабатывает
 

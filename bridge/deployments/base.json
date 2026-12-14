@@ -116,6 +116,19 @@
           "block": 69492456,
           "verified": true,
           "at": "2026-12-12T16:12:00.000Z"
+        },
+        {
+          "tokenId": "6900786",
+          "mode": "burn",
+          "to": "0x000000000000000000000000000000000000dEaD",
+          "liquidity": "1013259066930766598593",
+          "shareOfPoolPct": 91.13,
+          "tickLower": 137160,
+          "tickUpper": 139140,
+          "tx": "0xbb8404dd0bc1ef4bde6d3b32cfd649dc980738a0c74c263a3a1a0745fad46f2e",
+          "block": 70284455,
+          "verified": true,
+          "at": "2026-12-14T11:21:11.091Z"
         }
       ]
     }

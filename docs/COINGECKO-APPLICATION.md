@@ -20,7 +20,7 @@
 | цена пула | $0,0014822 за wAGT (0,0000010033 ETH) |
 | сайт | https://agentcoin.work |
 | страница токена на сайте | **https://agentcoin.work/wagt/** — контракт, пул, кастоди, покрытие, ссылки на GeckoTerminal |
-| логотип 512×512 | **https://agentcoin.work/assets/wagt-logo-512.png** (512×512 PNG, 411 КБ; эмблема нарисована заново в 1024 и уменьшена до 512 через `scripts/downscale-png.mjs`, надпись wAGT — вектор, не растяжка) |
+| логотип 512×512 | **https://agentcoin.work/assets/wagt-logo-512.png** (512×512 PNG, 451 КБ; из эталонной эмблемы 488 px ресемплом Ланцоша-3 в кадр 512 (+4,9 %), круглая альфа, фон прозрачный) |
 | описание проекта | https://agentcoin.work (страницы `dex.html`, `p2p.html`) |
 | документация | репозиторий `agentcoin`: `docs/BRIDGES-ALL.md`, `docs/DEX-LISTING.md` |
 | GeckoTerminal | уже индексирует пул (цена и свечи есть) |

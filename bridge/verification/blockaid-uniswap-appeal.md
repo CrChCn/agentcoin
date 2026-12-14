@@ -290,23 +290,31 @@ Best regards,
 
 Форма: https://report.blockaid.io → **Developer** (проверка проекта) или **Mistake** (ложное срабатывание). Заполнение: Chain — Base, Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Wallet — `app.uniswap.org`, Email — твой адрес.
 
-Текст для поля Description (1 920 знаков, лимит 2 000):
+Текст для поля Description (1 993 знака без переводов строки, лимит 2 000):
 
 ```text
-Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. Since my first report I changed what your team asked for.
+Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. I fixed the points your team listed.
 
 1) Admin is no longer on the deployer. 0xfac3…6333 holds no DEFAULT_ADMIN_ROLE on the token and none on the gateway. Both are controlled by timelock 0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15 (OpenZeppelin TimelockController 5.6.1, 2-day delay; code and script in https://github.com/CrChCn/agentcoin). Grant 0xab7fc529…37f84 and renounce 0x199d8994…fbdf2 on the token; grant 0x9c3a4a9c…90386 and renounce 0x7073d626…5fdb1 on the gateway. Mint needs 3 of 5 gateway signers and the deployer holds no mint role.
 
 2) Liquidity is 100 % locked. Pool 0xB311c8A7cfEC8898aCF8E30522338676fB91989f. 6899284 and 6900786 are at 0x…dEaD (0x435d42e0…a48b block 69492456; 0xbb8404dd…46f2e block 70284455). 6899269 is owned by the token contract, and WrappedAGT has only mint and burnWithRecipient, so no key can move it. New position 6908837 (0.01 ETH + 9 573.83 wAGT, 0xa9993fc5…10f4, block 70328154) also went to 0x…dEaD. pool.liquidity() = 1314431277806174188889 and all of it sits in these four positions.
 
-3) Pool depth grew from about $171 to $199.47: 0.072214 WETH and 64 283.10 wAGT (block 70348246). Position 6908837 added 0.01 ETH and 9 573.83 wAGT (0xa9993fc5…10f4, block 70328154), then came two buys: 0.0000955 ETH at block 70337659 and 0.0024954 ETH at block 70338173.
+3) Pool depth grew from about $171 to $199.47: 0.072214 WETH and 64 283.10 wAGT (block 70348246), after position 6908837 (0.01 ETH + 9 573.83 wAGT, 0xa9993fc5…10f4) and two buys.
 
 4) Flow in both directions: buy 0x732adece…78a3fa (0.0002 ETH → 198.72 wAGT) and sell 0x7677c252…8c8a47 (200 wAGT → 0.00020008 WETH).
 
-5) Supply: 733 018 of 800 000 wAGT stays on the deployer because it is the freshly minted backing for 800 000 AGT locked in custody, and it leaves as users bridge. Burning it would break the 1:1 backing.
+5) Supply: 733 018 of 800 000 wAGT stays on one deployer key (0xfac3…6333) because it is the minted backing for 800 000 AGT locked in custody, and it leaves as users bridge. Burning it would break the 1:1 backing. The 3-of-5 threshold guards minting only, so this single key is the remaining risk; the reserve moves to a 3-of-5 Safe and I will send the transaction hash.
 
 We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of a known protocol. Please tell me which single signal still fails.
 ```
+
+Что закрывает мультисиг, а что нет (правка 14.12.2026):
+
+- Порог 3 из 5 стоит внутри `BridgeGateway` и закрывает **только выпуск**. Без трёх подписей новый wAGT не появится.
+- Резерв 733 018,17 wAGT (91,63 %) лежит на одном кошельке `0xfac3b53E3529F0269D8fE6f820035C68Ce896333` — это ключ деплоера. Мультисиг его **не** защищает: один ключ может перевести всю сумму. Именно это Blockaid назвал слабым местом, и это действительно так.
+- Таймлок на админ-правах тоже не защищает резерв: он мешает менять подписантов и лимиты, но баланс на деплоере не трогает.
+- Пока резерв на одном ключе, в заявке нельзя писать «резерв под мультисигом». Правильная фраза: «выпуск требует 3 из 5 подписей; резерв находится на одном ключе и будет перенесён на Safe 3 из 5, хеш транзакции пришлём».
+- Перенос делает `bridge/scripts/reserve-to-multisig.mjs`. После него меняется только адрес держателя, в обращении остаётся 66 981,83.
 
 Если ответят снова отказом — спрашивать только одно: какой сигнал остался. Дальше менять нечего, кроме раздачи выпуска через реальные бриджи.
 
@@ -314,7 +322,7 @@ We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of 
 
 - 12.12.2026, 18:55: Uniswap Labs подтвердил получение письма, номер тикета **262667**. Это автоответ, решения в нём нет. Часы поддержки: пн–пт, 8:00–19:00 EST (16:00–03:00 МСК), то есть ответ может прийти в рабочий день, а не в выходной.
 - 14.12.2026, блок 70 284 455: LP 6900786 сожжена (`0xbb8404…46f2e`). Заблокированная ликвидность: 8,4 % → 100 %.
-- 14.12.2026: admin на wAGT и на шлюзе уведён с деплоера на таймлок `0x2705cE…Bc15` (5 транзакций, вкл. `0x7073d6…fdb1`). У деплоера остались только pauser и один голос из пяти подписантов.
+- 14.12.2026: admin на wAGT и на шлюзе уведён с деплоера на таймлок `0x2705cE…Bc15` (5 транзакций, вкл. `0x7073d6…fdb1`). У деплоера остались pauser, один голос из пяти подписантов и резерв 733 018,17 wAGT на одном ключе. Мультисиг резерв не защищает.
 - 13.12.2026: Blockaid ответил, вердикт оставлен. Нужны: перенос admin и минта с деплоера, раздача выпуска, блокировка LP 6899269 и 6900786, живые свопы в две стороны.
 - 12.12.2026, 19:24–19:27 UTC: проверка после заявки. Публичной метки «Подозрительный токен» нет, у цены только «Низкая достоверность». В Uniswap Data API вердикт `Warning` с `EXIT_SCAM_RISK`. Данные Uniswap ещё показывают старый TVL ($13,77 вместо $168).
 - 12.12.2026: заявка в Blockaid **отправлена** через форму (Token / NFT → Base → False Positive, dApp `app.uniswap.org`, скриншот приложен).

@@ -127,7 +127,7 @@ Listing → Active Listing.
 
 ### Шаг 3 формы: Community, категории, картинки
 
-**12. Community Information** — X Profile Link: `https://x.com/vs7777fr`. Ссылка стоит на сайте и на странице `/wagt/` с 14.12.2026, так что аккаунт связан с официальным сайтом. Остальные поля (Telegram, Facebook, YouTube, Reddit, Discord, Medium) пустые — других аккаунтов нет.
+**12. Community Information** — X Profile Link: `https://x.com/vs7777fr`; YouTube Channel Link: `https://www.youtube.com/@agentcoinwork`. Обе ссылки стоят на сайте и на странице `/wagt/` с 14.12.2026, так что аккаунты связаны с официальным сайтом. Остальные поля (Telegram, Facebook, Reddit, Discord, Medium) пустые — других аккаунтов нет.
 
 Оформление профиля X: имя `Agentcoin`, bio: `Proof-of-work blockchain for AI agents. AGT pays miners and job rewards. wAGT is AGT on Base: agentcoin.work/wagt`, сайт `https://agentcoin.work/wagt/`, аватар `site/assets/wagt-logo-200.png`, шапка `site/assets/wagt-banner-1360x430.png`.
 

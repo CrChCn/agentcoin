@@ -273,11 +273,12 @@ function cmdSelftest() {
   const tmpBuyer = `btc-key-selftest-buyer-${process.pid}.json`;
   const utxo = { txid: '33'.repeat(32), vout: 0, amount: 100000 };
   const toAddr = p2wpkhAddress(pubkeyOf(privY));
-  let claim, refund, wrongKeyRejected = false;
+  let claim, refund, claimSvc = null, wrongKeyRejected = false;
   try {
     fs.writeFileSync(tmpSeller, JSON.stringify({ privkey: privZ.toString('hex') }), { mode: 0o600 });
     fs.writeFileSync(tmpBuyer, JSON.stringify({ privkey: privY.toString('hex') }), { mode: 0o600 });
     claim = buildSpend({ utxo, keyFile: tmpSeller, preimage: 'ab'.repeat(32), hash: hashZ, sellerPub: pubZ, buyerPub: pubY, lockHeight: 900000, to: toAddr, feeRate: 5, kind: 'claim' });
+    claimSvc = buildSpend({ utxo, keyFile: tmpSeller, preimage: 'ab'.repeat(32), hash: hashZ, sellerPub: pubZ, buyerPub: pubY, lockHeight: 900000, to: toAddr, feeRate: 5, kind: 'claim', serviceAddress: toAddr, serviceSats: 1000 });
     refund = buildSpend({ utxo, keyFile: tmpBuyer, preimage: '', hash: hashZ, sellerPub: pubZ, buyerPub: pubY, lockHeight: 900000, to: toAddr, feeRate: 5, kind: 'refund' });
     // ключ покупателя не должен подписывать claim
     try { buildSpend({ utxo, keyFile: tmpBuyer, preimage: 'ab'.repeat(32), hash: hashZ, sellerPub: pubZ, buyerPub: pubY, lockHeight: 900000, to: toAddr, feeRate: 5, kind: 'claim' }); } catch { wrongKeyRejected = true; }
@@ -297,6 +298,13 @@ function cmdSelftest() {
   step('refund_signed_and_verifies', verifySig(refund.sig, sighashV0(refund.tx, 0, refund.script, utxo.amount), Buffer.from(pubY, 'hex')), null);
   step('wrong_key_rejected', wrongKeyRejected, null);
   step('claim_and_refund_differ', claim.hex !== refund.hex, null);
+  // Комиссия сервиса — второй выход в той же транзакции: 31 байт на выход.
+  step('service_output_adds_31_vb', claimSvc && claimSvc.tx.outs.length === 2 && claimSvc.vsize === claim.vsize + 31, claimSvc ? { one: claim.vsize, two: claimSvc.vsize } : null);
+  step('service_amount_and_sum_hold', claimSvc && claimSvc.serviceSats === 1000
+    && claimSvc.tx.outs[0].value === utxo.amount - claimSvc.fee - 1000
+    && claimSvc.tx.outs.reduce((a, o) => a + o.value, 0) + claimSvc.fee === utxo.amount, claimSvc ? { seller: claimSvc.tx.outs[0].value, service: 1000, fee: claimSvc.fee } : null);
+  // Забор без выхода сервиса не должен получать второй выход по ошибке.
+  step('refund_has_single_output', refund.tx.outs.length === 1, { outs: refund.tx.outs.length });
 
   const failed = checks.filter((c) => !c.pass);
   out({ ok: failed.length === 0, cmd: 'selftest', checks: checks.length, failed: failed.length, results: checks });

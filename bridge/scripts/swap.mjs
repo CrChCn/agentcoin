@@ -20,6 +20,7 @@
      status   только чтение: что уже сделано и что ждём (работает на закрытой сделке)
      quote    расчёт сделки по правилу цены: курс, комиссия, что получит каждая
               сторона. Только арифметика, в сеть не ходит
+     report   итоги по журналу: сделки, sats, комиссии, средний процент
      refund   возврат своей стороны после таймлока (dry-run по умолчанию)
 
    ОДНА КОМАНДА. run --fund-utxo <txid:vout:sats> сам финансирует замок:
@@ -168,6 +169,45 @@ function cmdQuote() {
   for (const w of q.warnings) console.log(`  внимание: ${w}`);
   console.log(q.ok ? `  лимиты: в норме (от ${group(MIN_SWAP_SATS)} sats, до ${MAX_SWAP_AGT} AGT)` : `  лимиты: НЕТ — ${q.errors.join('; ')}`);
   return q;
+}
+
+// ---------- итоги по журналу ----------
+// Читает swap-journal.jsonl и считает, что сервис сделал: сколько сделок,
+// сколько sats прошло, сколько ушло на комиссии и сколько принёс сервис.
+function cmdReport() {
+  const keysDir = KEYS && KEYS !== true ? String(KEYS) : '';
+  const file = str('journal', keysDir ? path.join(keysDir, 'swap-journal.jsonl') : '');
+  let rows = [];
+  if (file) {
+    try {
+      rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    } catch (e) { return die('journal_not_readable', { file, error: String(e.message || e) }); }
+  }
+  const sum = { deals: 0, agt: 0, sats: 0, fees: 0, commission: 0, net: 0 };
+  const deals = rows.map((r) => {
+    const sats = Number(r.sats) || 0;
+    const commission = sats ? Math.max(PRICE.commissionMinSats, Math.ceil(sats * PRICE.commissionBps / 10000)) : 0;
+    const fees = Number(r.feesSats) || 0;
+    sum.deals++; sum.agt += Number(r.agt) || 0; sum.sats += sats; sum.fees += fees; sum.commission += commission;
+    sum.net += sats - fees - commission;
+    return { swapId: r.swapId, at: r.at, agt: Number(r.agt) || 0, sats, fees, commission, feePct: sats ? +(fees / sats * 100).toFixed(2) : null };
+  });
+  const out = { ok: true, cmd: 'report', file: file || null, ...sum, dealsList: deals };
+  if (JSON_OUT) { console.log(JSON.stringify(out, null, 1)); return out; }
+  if (!file) console.log('журнал не найден: укажите --journal или --keys');
+  console.log(`Сделок: ${sum.deals}   AGT: ${group(sum.agt)}   sats в замке: ${group(sum.sats)}`);
+  if (deals.length) {
+    console.log('');
+    console.log('  id           AGT       sats      сеть   сервис   всего' );
+    for (const d of deals) {
+      console.log(`  ${String(d.swapId || '?').padEnd(10)}  ${String(d.agt).padStart(4)}  ${group(d.sats).padStart(9)}  ${String(d.fees).padStart(6)}  ${String(d.commission).padStart(7)}  ${String(d.feePct ?? '—').padStart(6)}%`);
+    }
+  }
+  console.log('');
+  console.log(`Сетевые комиссии: ${group(sum.fees)} sats`);
+  console.log(`Комиссия сервиса по правилу: ${group(sum.commission)} sats`);
+  console.log(sum.deals ? `Средний процент сети: ${(sum.fees / sum.sats * 100).toFixed(2)}%` : 'Нет сделок — нечего считать.');
+  return out;
 }
 
 const WAIT_MIN = num('wait-min', 180);          // сколько ждать оплату и подтверждения
@@ -898,6 +938,7 @@ async function cmdFund() {
 
 // ---------- старт ----------
 if (cmd === 'quote') cmdQuote();
+else if (cmd === 'report') cmdReport();
 else if (cmd === 'status') await cmdStatus();
 else if (cmd === 'fund') await cmdFund();
 else if (cmd === 'run') await cmdRun();

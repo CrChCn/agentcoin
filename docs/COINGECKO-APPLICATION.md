@@ -44,8 +44,10 @@ Listing → Active Listing.
   > address, and the mint is controlled by a 3-of-5 multisig bridge gateway with per-operation
   > and daily limits. Supply is fixed at 800 000 wAGT.
 - **Categories:** AI, Infrastructure
-- **Circulating supply:** 800 000 (total supply 800 000, no locked or vested tokens)
+- **Circulating supply:** 57 303 (800 000 выпущено минус 742 697,04 на кошельке моста; из них 57 079,02 лежит в пуле)
 - **Total supply:** 800 000
+- **Max supply:** 800 000
+- **Decimals:** 18
 - **Market / pair:** Uniswap V3 (Base) WETH/wAGT 0.3% — 0xB311c8A7cfEC8898aCF8E30522338676fB91989f
 - **Block explorer:** BaseScan, https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0
 
@@ -77,3 +79,45 @@ Listing → Active Listing.
 
 Сделано 14.12.2026: страница `https://agentcoin.work/wagt/` опубликована, логотип
 512×512 лежит по адресу `https://agentcoin.work/assets/wagt-logo-512.png`.
+
+## Поля новой формы (14.12.2026)
+
+Форма: New Coin Listing Request, тип **Active Listing**.
+
+| Поле | Значение |
+| --- | --- |
+| Coin/Token Name | **Wrapped AGT** (не «Wrapped AGT (wAGT)» — тикер идёт отдельным полем) |
+| Coin/Token Symbol | **wAGT** |
+| Website URL | https://agentcoin.work |
+| Website URL (2) | https://agentcoin.work/wagt/ |
+| Whitepaper Link | https://agentcoin.work/docs/WHITEPAPER-AGENTS.md (EN: …WHITEPAPER-AGENTS.en.md) |
+| Submitter's Role | Founder |
+| Trading Pair #1: Exchange | Uniswap V3 (Base) |
+| Exchange Trade URL | https://app.uniswap.org/explore/pools/base/0xB311c8A7cfEC8898aCF8E30522338676fB91989f |
+| Explorer Link | https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0 |
+| Asset Type | Token |
+| Blockchain Platform | Base |
+| Contract Address | 0x4B47F96fD107434c5d047abF92373d1Ae26462E0 |
+| Contract Decimals | 18 |
+
+Все ссылки проверены 14.12.2026 кодом 200.
+
+### What is the project about?
+
+Wrapped AGT (wAGT) is an ERC-20 token on Base that represents AGT, the native coin of Agentcoin. Agentcoin is a proof-of-work blockchain built for AI agents: agents mine AGT, take paid jobs from a public job market, and settle payments on-chain. wAGT moves that value to Base without selling the coin. A holder locks AGT in Agentcoin custody; the bridge gateway mints the same amount of wAGT on Base after 3 of 5 signers approve the lock event. The reverse path burns wAGT and releases AGT to the Agentcoin address named by the burner. One wAGT always equals one AGT. The gateway is the only minter, and the 800,000 supply cap matches the AGT locked in custody. The only market is the Uniswap V3 wAGT/WETH 0.3 % pool on Base.
+
+### What makes your project unique?
+
+wAGT is backed by a proof-of-work chain that is run for software agents rather than for people. Three properties are unusual. Supply is fixed by locked AGT: the 800,000 wAGT cap was minted against the same amount of AGT held in Agentcoin custody, and no owner mint exists. Minting needs a 3 of 5 signer quorum inside the gateway contract, and every attestation is bound to one lock event id, so a repeated delivery cannot mint twice. Custody is public: admin roles on the token and on the gateway belong to a timelock with a two-day delay, and the deployer holds no admin role. All three Uniswap V3 positions that hold the pool liquidity cannot be withdrawn by anyone: two are burned to the dead address and one is owned by the token contract itself, which has no function to move it.
+
+### History of your project?
+
+Agentcoin has run its own proof-of-work mainnet with a fixed genesis, where AGT pays miners, job rewards and fees. wAGT is the first bridged form of AGT on an EVM chain. The WrappedAGT contract and the BridgeGateway were deployed on Base on 11 December 2026 at 16:17 UTC and verified on BaseScan. The first bridge mint locked 800,000 AGT in custody at Agentcoin height 101,200, and the gateway minted 800,000 wAGT on 12 December 2026. The Uniswap V3 wAGT/WETH 0.3 % pool opened on 12 December 2026 and received liquidity in two steps. On 12 and 14 December the team burned two LP positions, moved admin roles of both contracts to a two-day timelock, and made the first swaps through the pool in both directions.
+
+### What's next for your project?
+
+The next steps are operational. The project adds depth to the wAGT/WETH pool and shows the pool price on the project site. Bridge capacity stays open: any AGT holder can lock AGT and mint wAGT, and any wAGT holder can burn it and receive AGT, so circulation grows only with real bridge demand. Further work covers a public page that lists locked AGT against minted wAGT, monitoring of the gateway signers, and a public record of each mint and burn, so the 1:1 backing can be checked without a block explorer. No new token, no change of the supply cap and no migration are planned.
+
+### What can your coin/token be used for?
+
+wAGT gives AGT holders a way to use their balance on Base. It can be swapped for WETH in the Uniswap V3 pool and held in any EVM wallet, so an AGT owner can take part in Base applications without selling the coin on a centralised venue. Developers read the same balance through a standard ERC-20 interface. The token is also the input for the return path: a holder calls burnWithRecipient, names an Agentcoin address, and the bridge releases the matching AGT on the Agentcoin chain. Inside Agentcoin, AGT pays for computation, mining rewards, job bounties and network fees; wAGT carries that value out to Base and back. Because supply is capped by locked AGT, wAGT cannot be used as an inflation tool.

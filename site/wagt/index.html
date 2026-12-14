@@ -9,13 +9,17 @@
 
 <h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ Wrapped AGT (wAGT)</h1>
 <p class="dim">wAGT — токен ERC-20 на Base. Один wAGT обеспечен одним нативным AGT, который лежит
-в кастоди моста. Выпуск делает только шлюз моста с подписью 3 из 5 ключей. Нативного AGT
-на внешних биржах нет: внешний мир видит только wAGT.</p>
+в кастоди моста. Выпуск делает только шлюз моста, для него нужны 3 подписи из 5. Порог
+3 из 5 касается только нового выпуска: резерв wAGT лежит на одном ключе деплоера, пока его
+не перенесли на Safe 3 из 5. Нативного AGT на внешних биржах нет: внешний мир видит
+только wAGT.</p>
 
 <div class="card en"><b>English summary.</b>
 Wrapped AGT (wAGT) is an ERC-20 token on Base, backed 1:1 by native AGT held in a public
-custody address of the Agentcoin bridge. Minting is done only by the bridge gateway with a
-3-of-5 signature set, with per-operation and daily limits. The only market is a Uniswap V3
+custody address of the Agentcoin bridge. Minting is done only by the bridge gateway, which
+needs 3 of 5 signatures, with per-operation and daily limits. The 3-of-5 set covers new
+mints only: the existing reserve sits on one deployer key until it moves to a 3-of-5 Safe.
+The only market is a Uniswap V3
 WETH/wAGT 0.3% pool. This page lists the contract, the pool, the custody address and the
 live backing numbers, so anyone can check them on-chain.</div>
 
@@ -50,7 +54,10 @@ Agentcoin. Если сеть недоступна, страница покаже
 <table>
 <tr><th>Выпуск</th><td>800 000 wAGT при кастоди 800 000 AGT; сейчас обеспечение больше выпуска</td></tr>
 <tr><th>Сжигание</th><td>0 wAGT сожжено</td></tr>
-<tr><th>Подписи</th><td>3 из 5 ключей на каждую операцию</td></tr>
+<tr><th>Подписи</th><td>3 из 5 ключей на каждый выпуск. Порог защищает только минт, резерв
+он не покрывает: 733 018,17 wAGT лежит на одном кошельке деплоера
+<code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code>. Перенос на Safe 3 из 5
+впереди, после него меняется только адрес держателя</td></tr>
 <tr><th>Лимиты</th><td>10 000 wAGT за операцию, 100 000 за сутки, потолок чистого выпуска 800 000</td></tr>
 <tr><th>Что это значит</th><td>Потолок выбран: новый выпуск невозможен, пока кто-то не сожжёт wAGT через мост</td></tr>
 </table></div>

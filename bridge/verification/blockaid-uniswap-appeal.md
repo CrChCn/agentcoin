@@ -254,11 +254,22 @@ Best regards,
 - `PAUSER_ROLE` у деплоера остаётся намеренно: пауза только останавливает новый выпуск, она не двигает средства и не меняет выпуск. Если Blockaid считает и это риском — паузер тоже можно увести на таймлок, но тогда пауза будет срабатывать через 2 суток, а не мгновенно.
 - Стоимость всех пяти транзакций: 0,000092 ETH (около $0,13 при ETH $1 454,78).
 
+## Поток в две стороны в пуле (14.12.2026)
+
+| Сторона | Транзакция | Блок | Результат |
+| --- | --- | ---: | --- |
+| Покупка | `0x732adececa50e48807eeb67a769acefe4f8d79ce102cbd0e2b90f7474278a3fa` | 70 169 782 | 0,0002 ETH → 198,72 wAGT |
+| Продажа | `0x7677c252ae173dee8d0f1fe785522db4174fad756ee7997a68d4a688528c8a47` | 70 286 357 | 200 wAGT → 0,000200084 WETH |
+
+Тик после продажи 138 129, цена 1,0033e-6 ETH за 1 wAGT. Скрипт продажи: `bridge/scripts/swap-wagt-weth.mjs`.
+
 ## Ответ для Blockaid (EN, в тикет)
 
 > Liquidity: all three LP positions are now out of reach. 6899284 and 6900786 are at 0x…dEaD (tx 0x435d42e0…a48b, block 69492456; tx 0xbb8404dd…46f2e, block 70284455). 6899269 is owned by the token contract itself: WrappedAGT exposes only mint and burnWithRecipient, so no key can move that NFT or remove its liquidity. pool.liquidity() = 1 111 776 936 709 957 505 261, and all of it sits in those three positions: 100 % locked.
 >
 > Admin: 0xfac3…6333 no longer holds DEFAULT_ADMIN_ROLE on the token or on the gateway. Both are now controlled by timelock 0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15 (OpenZeppelin TimelockController, 2-day delay, source and script in the token repo). Grant 0xab7fc529…37f84, renounce 0x199d8994…fbdf2 on the token; grant 0x9c3a4a9c…90386, renounce 0x7073d626…5fdb1 on the gateway. Mint still requires 3 of 5 gateway signers; the deployer is one of five and holds no mint role.
+>
+> Two-sided flow: buy 0x732adececa50e48807eeb67a769acefe4f8d79ce102cbd0e2b90f7474278a3fa (0.0002 ETH → 198.72 wAGT, block 70169782) and sell 0x7677c252ae173dee8d0f1fe785522db4174fad756ee7997a68d4a688528c8a47 (200 wAGT → 0.00020008 WETH, block 70286357). Both are confirmed on-chain, price moved through the pool in both directions.
 >
 > Supply: 742 697 of 800 000 wAGT sits on the deployer wallet because that is the freshly minted backing for 800 000 AGT locked in Agentcoin custody (lock txid 7da80b11…0384a1, height 101200). It moves out as users bridge. We cannot burn it without breaking the 1:1 backing.
 >

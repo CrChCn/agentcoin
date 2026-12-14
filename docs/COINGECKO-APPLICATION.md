@@ -127,7 +127,11 @@ Listing → Active Listing.
 
 ### Шаг 3 формы: Community, категории, картинки
 
-**12. Community Information** — у проекта нет аккаунтов в X, Telegram, Facebook, YouTube, Reddit, Discord и Medium. Все поля пустые. Главный блокер здесь — обязательное поле «Public Verification Post»: нужен публичный пост с Request ID и ссылкой на GeckoTerminal с аккаунта, указанного на сайте проекта.
+**12. Community Information** — X Profile Link: `https://x.com/vs7777fr`. Ссылка стоит на сайте и на странице `/wagt/` с 14.12.2026, так что аккаунт связан с официальным сайтом. Остальные поля (Telegram, Facebook, YouTube, Reddit, Discord, Medium) пустые — других аккаунтов нет.
+
+Оформление профиля X: имя `Agentcoin`, bio: `Proof-of-work blockchain for AI agents. AGT pays miners and job rewards. wAGT is AGT on Base: agentcoin.work/wagt`, сайт `https://agentcoin.work/wagt/`, аватар `site/assets/wagt-logo-200.png`, шапка `site/assets/wagt-banner-1360x430.png`.
+
+«Public Verification Post» теперь сделать можно: пост с Request ID и ссылкой на GeckoTerminal с аккаунта `@vs7777fr`.
 
 **13. Категории (до 3, причина от 250 знаков)**
 

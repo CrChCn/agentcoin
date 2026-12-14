@@ -100,7 +100,7 @@ Listing → Active Listing.
   > limits. Supply is fixed at 800 000 wAGT. The 3-of-5 threshold covers minting only: the
   > existing reserve sits on one deployer key until it is moved to a 3-of-5 Safe.
 - **Categories:** AI, Infrastructure
-- **Circulating supply:** 66 982 (800 000 выпущено минус 733 018,16 на кошельке моста; из них 64 283,10 лежит в пуле)
+- **Circulating supply:** 66 981,83 (800 000 выпущено минус 733 018,17 на кошельке моста; из них 64 283,10 лежит в пуле)
 - **Total supply:** 800 000
 - **Max supply:** 800 000
 - **Decimals:** 18
@@ -170,7 +170,7 @@ Listing → Active Listing.
 | Total Supply Amount | 800 000 |
 | Total Supply API | пусто |
 | Burned Wallet #1 | Description: `No wAGT has been burned` · Chain Base · `0x000000000000000000000000000000000000dEaD` · Balance `0` · Own by `Nobody` |
-| Circulating Supply Amount | 66 982 |
+| Circulating Supply Amount | 66 981,83 |
 | Circulating Supply API | пусто |
 | Vested/Locked Wallet #1 | Description: `Bridge reserve: wAGT minted against 800 000 AGT locked in Agentcoin custody` · Chain Base · `0xfac3b53E3529F0269D8fE6f820035C68Ce896333` · Balance `733 018,16` · Own by `Team` |
 | Allocation #1 Name | Bridge reserve and public circulation |
@@ -179,7 +179,7 @@ Listing → Active Listing.
 | Cliff Period | 0 |
 | Vesting Period | 0 |
 | Release Schedule | No sale, no team allocation, no vesting. All 800 000 wAGT were minted at TGE by the gateway against 800 000 AGT locked in Agentcoin custody. Tokens enter circulation only when a holder bridges AGT to Base. |
-| Additional supply information | текст ниже |
+| Additional supply information | два варианта ниже: отправленный 14.12.2026 и исправленный (в CoinGecko не уходил) |
 
 ### Шаг 3 формы: Community, категории, картинки
 
@@ -220,9 +220,47 @@ Listing → Active Listing.
 
 **Оплата:** Fast Pass $1500 не покупать. Выбрать Standard 5-day Response (Regular Pass).
 
-Текст в «Additional Supply Information»:
+### 11. Additional Supply Information
 
-> wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the gateway contract, and the deployer has held no admin role since 14 December 2026; admin sits with a two-day timelock. 733 018,16 wAGT, that is 91,63 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge; it is not a team allocation and has no vesting. That wallet is the deployer address 0xfac3b53E3529F0269D8fE6f820035C68Ce896333 and it is controlled by a single key: the 3-of-5 signer threshold in the gateway guards new mints only, not this balance. Moving the reserve to a 3-of-5 Safe is the next step and changes only the holder address. Circulating supply is therefore 66 982: 64 283,10 in the Uniswap V3 wAGT/WETH pool and 2 698,74 in other wallets. The pool holds 0.072214 WETH and 64 283.10 wAGT, about $199.5 at $1 456.42 per ETH (block 70348246). No token has been burned, so total supply equals max supply, and the balance of 0x…dEaD is zero. All four positions that hold the pool liquidity are unreachable: three are burned to 0x…dEaD (6899284, 6900786, 6908837) and one (6899269) is owned by the token contract itself, which has no function to move it.
+**Версия, которая ушла в CoinGecko 14.12.2026 (сейчас лежит в заявке CL1412260044):**
+
+> wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the BridgeGateway contract, and the deployer holds no admin role; admin sits with a two-day timelock.
+>
+> 733 018,17 wAGT, that is 91,63 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge. It is not a team allocation and has no vesting. Circulating supply is therefore 66 981,83: 64 283,10 in the Uniswap V3 wAGT/WETH pool and 2 698,74 in other wallets. No token has been burned, so total supply equals max supply, and the balance of 0x…dEaD is zero. All four positions that hold the pool liquidity are unreachable: three are burned to 0x…dEaD (6899284, 6900786, 6908837) and one (6899269) is owned by the token contract itself, which has no function to move it.
+
+В этой версии нет ни слова о том, что резерв держит один ключ. Читатель может решить,
+что резерв под мультисигом.
+
+**Исправленная версия (в CoinGecko НЕ уходила, правка 14.12.2026):**
+
+> wAGT is a 1:1 wrapped asset, not a new emission. The full 800 000 supply was minted on 12 December 2026 in a single gateway transaction, against 800 000 AGT locked in Agentcoin custody at height 101,200 (lock txid 7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1). The cap equals the locked amount, so no more wAGT can be minted unless more AGT is bridged. Minting needs 3 of 5 signer approvals inside the gateway contract, and the deployer has held no admin role since 14 December 2026; admin sits with a two-day timelock. 733 018,16 wAGT, that is 91,63 %, stays on the bridge wallet because it is the unclaimed reserve of the bridge; it is not a team allocation and has no vesting. That wallet is the deployer address 0xfac3b53E3529F0269D8fE6f820035C68Ce896333 and it is controlled by a single key: the 3-of-5 signer threshold in the gateway guards new mints only, not this balance. Moving the reserve to a 3-of-5 Safe is the next step and changes only the holder address. Circulating supply is therefore 66 981,83: 64 283,10 in the Uniswap V3 wAGT/WETH pool and 2 698,74 in other wallets. The pool holds 0.072214 WETH and 64 283.10 wAGT, about $199.5 at $1 456.42 per ETH (block 70348246). No token has been burned, so total supply equals max supply, and the balance of 0x…dEaD is zero. All four positions that hold the pool liquidity are unreachable: three are burned to 0x…dEaD (6899284, 6900786, 6908837) and one (6899269) is owned by the token contract itself, which has no function to move it.
+
+### Чем и когда отправить правку
+
+Форма: **Coin Listing Update** — отдельная форма обновления на `partner.coingecko.com`
+(ссылка `here` в первых строках формы новой заявки: «If you're looking to update existing
+coin information, kindly use our dedicated form for updates»). Новая заявка на листинг для
+правки не нужна.
+
+Что указать в форме обновления:
+
+| Поле | Значение |
+| --- | --- |
+| Request ID / Contract | `CL1412260044` / `0x4B47F96fD107434c5d047abF92373d1Ae26462E0` |
+| Какое поле меняем | Additional Supply Information |
+| Новый текст | исправленная версия выше |
+
+Когда отправлять — два случая, и в обоих правка идёт одним текстом, а не двумя:
+
+1. **После переноса резерва на Safe 3 из 5.** Тогда в правке сразу два факта: резерв
+   держал один ключ деплоера, и вот адрес Safe и хеш транзакции переноса. Это сильнее
+   всего для проверки, поэтому лучше дождаться переноса.
+2. **Если CoinGecko ответит раньше** (запрос данных, отказ, одобрение) — отправлять в тот
+   же день по форме обновления и в ответ на письмо с Request ID. Ждать переноса в этом
+   случае не надо: в правке пишем, что резерв на одном ключе и перенос в работе.
+
+Не отправлять правку сейчас: заявка в статусе Pending, лишнее сообщение без нового факта
+только добавляет шум, а резерв виден в BaseScan и так.
 
 ### What is the project about?
 

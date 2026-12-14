@@ -79,6 +79,28 @@ const BTCPROBE = String(flag('btc-api', 'https://blockstream.info/api')).replace
 const KEYS = flag('keys', process.env.AGT_SWAP_KEYS || '');
 const SAT_PER_VB = num('fee-rate', 2);
 const MIN_CONF = num('min-conf', 3);
+// Лимиты сервиса. Нода их не знает: она видит только AGT и правило
+// LARGE_TX_LIMIT = 100 AGT. Минимум в sats — забота свопа: ниже 50 000
+// комиссии съедают сделку. --ignore-limits нужен только для малых проверок.
+const MIN_SWAP_SATS = 50000;
+const MAX_SWAP_AGT = 100;
+function checkSwapLimits({ agt, sats }) {
+  const errors = [];
+  if (!(Number(sats) >= MIN_SWAP_SATS)) errors.push(`sats_below_min: ${sats} < ${MIN_SWAP_SATS}`);
+  if (!(Number(agt) > 0) || Number(agt) > MAX_SWAP_AGT) errors.push(`agt_above_max: ${agt} > ${MAX_SWAP_AGT}`);
+  return { ok: errors.length === 0, errors };
+}
+function enforceLimits({ agt, sats }, where) {
+  const r = checkSwapLimits({ agt, sats });
+  if (r.ok) return true;
+  if (flag('ignore-limits')) {
+    say(`      ВНИМАНИЕ: лимиты обойдены (--ignore-limits): ${r.errors.join('; ')}`);
+    return true;
+  }
+  die('swap_limit_exceeded', { where, errors: r.errors, limits: { minSats: MIN_SWAP_SATS, maxAgt: MAX_SWAP_AGT } });
+  return false;
+}
+
 const WAIT_MIN = num('wait-min', 180);          // сколько ждать оплату и подтверждения
 const POLL_S = Math.max(5, num('poll', 60));    // период опроса
 
@@ -256,7 +278,14 @@ async function stageAgtLock(tk, bal) {
 async function stageBtcPayment(tk, btcTxid) {
   stageHeader(3, 'платёж Bitcoin');
   if (!btcTxid) { say('      txid платежа не задан: --btc-txid'); return { stage: 'btc_payment', ok: false, error: 'btc_txid_required' }; }
-  const b = await btcTx(btcTxid);
+  // Сразу после отправки обозреватель может ещё не знать tx (404). Это не ошибка,
+  // а «пока не проиндексировали»: ждём дальше, а не падаем.
+  let b;
+  try { b = await btcTx(btcTxid); }
+  catch (e) {
+    say(`      tx ${btcTxid.slice(0, 16)}… пока не видна в API — ждём`);
+    return { stage: 'btc_payment', ok: false, reason: 'not_indexed', txid: btcTxid };
+  }
   const outs = b.tx.vout || [];
   const n = outs.findIndex((o) => o.scriptpubkey_address === tk.btc.address);
   const out = n >= 0 ? outs[n] : null;
@@ -408,12 +437,62 @@ async function waitFor(fn, { minutes, everySec, label }) {
 // ---------- финансирование BTC-замка ----------
 // Обычно платит покупатель своим кошельком. Если у него только один UTXO
 // в нашем же кошельке, платёж собирается здесь: P2WPKH → P2WSH-замок + сдача.
-// Все проверки идут ДО отправки: подпись, сумма, адрес замка, сдача.
-function buildFunding({ utxoSpec, to, amount, keyFile, feeRate }) {
-  const m = /^([0-9a-f]{64}):(\d+):(\d+)$/.exec(String(utxoSpec || ''));
+// Порядок жёсткий: проверки входа и адреса → сборка → отправка.
+function parseUtxo(spec) {
+  const m = /^([0-9a-f]{64}):(\d+):(\d+)$/.exec(String(spec || ''));
   if (!m) throw new Error('--fund-utxo: нужно txid:vout:sats');
-  const utxo = { txid: m[1], vout: Number(m[2]), amount: Number(m[3]) };
-  const key = readJson(keyFile, 'ключ финансирования');
+  return { txid: m[1], vout: Number(m[2]), amount: Number(m[3]) };
+}
+
+// Проверки ДО сборки. Без них можно подписать чужой или уже потраченный выход,
+// а деньги уйдут на адрес, которого нет в тикете.
+async function precheckFunding({ utxo, key, to, ticket }) {
+  const checks = {};
+  const errors = [];
+  const pub = pubkeyOf(Buffer.from(key.privkey, 'hex'));
+  const owner = p2wpkhAddress(pub);
+
+  // 1. Адрес замка берётся из тикета и сверяется по хешу скрипта.
+  if (!ticket) {
+    checks.lockFromTicket = false;
+    errors.push('no_ticket: адрес замка не с чем сверить');
+  } else {
+    const want = String(ticket?.btc?.address || '');
+    const same = want !== '' && want === String(to);
+    checks.lockFromTicket = same;
+    if (!same) errors.push(`lock_address_not_from_ticket: тикет ${want || '—'}, задано ${to}`);
+    const dec = bech32Decode(to);
+    const prog = ticket?.btc?.programSha256 || null;
+    const progOk = Boolean(dec) && dec.witver === 0 && (!prog || dec.program.toString('hex') === prog);
+    checks.lockProgram = progOk;
+    if (!progOk) errors.push('lock_program_sha256_mismatch');
+  }
+
+  // 2. Выход существует, сумма та же, ключ от него и он не потрачен.
+  const tx = await jget(`${BTCPROBE}/tx/${utxo.txid}`);
+  const chainOut = tx.status === 200 && tx.json ? (tx.json.vout || [])[utxo.vout] : null;
+  checks.utxoExists = Boolean(chainOut);
+  if (!chainOut) {
+    errors.push(`utxo_not_found:${utxo.txid}:${utxo.vout}`);
+  } else {
+    const valueOk = Number(chainOut.value) === utxo.amount;
+    checks.utxoValue = valueOk;
+    if (!valueOk) errors.push(`utxo_value_mismatch: в цепи ${chainOut.value}, задано ${utxo.amount}`);
+    const ownerOk = chainOut.scriptpubkey_address === owner;
+    checks.utxoOwnedByKey = ownerOk;
+    if (!ownerOk) errors.push(`utxo_not_owned_by_key: в цепи ${chainOut.scriptpubkey_address || '?'}, ключ ${owner}`);
+  }
+
+  const sp = await jget(`${BTCPROBE}/tx/${utxo.txid}/outspends`);
+  const row = Array.isArray(sp.json) ? sp.json[utxo.vout] : null;
+  const unspent = Boolean(row) && row.spent === false;
+  checks.utxoUnspent = unspent;
+  if (!unspent) errors.push(`utxo_already_spent:${row && row.txid ? row.txid : 'unknown'}`);
+
+  return { ok: errors.length === 0 && Object.values(checks).every(Boolean), checks, errors, owner };
+}
+
+function buildFunding({ utxo, key, to, amount, feeRate }) {
   const priv = Buffer.from(key.privkey, 'hex');
   const pub = pubkeyOf(priv);
   // scriptCode для P2WPKH: OP_DUP OP_HASH160 <hash160(pub)> OP_EQUALVERIFY OP_CHECKSIG
@@ -451,20 +530,35 @@ function buildFunding({ utxoSpec, to, amount, keyFile, feeRate }) {
   };
 }
 
-async function fundLock({ utxoSpec, to, amount, keyFile, feeRate }) {
-  const b = buildFunding({ utxoSpec, to, amount, keyFile, feeRate });
-  say(`      финансирование замка: ${amount} sats`);
-  say(`      собрано: ${b.txid}  ${b.vsize} vB  комиссия ${b.fee}  сдача ${b.change}`);
-  if (!b.ok) {
-    const bad = Object.entries(b.checks).filter(([, v]) => !v).map(([k]) => k);
-    say(`      проверки не прошли: ${bad.join(', ')}`);
-    return { ...b, sent: false };
+async function fundLock({ utxoSpec, to, amount, keyFile, feeRate, ticket }) {
+  try {
+    say(`      финансирование замка: ${amount} sats → ${to}`);
+    const utxo = parseUtxo(utxoSpec);
+    const key = readJson(keyFile, 'ключ финансирования');
+
+    // Стоп-кран: сборка только после проверок входа и адреса.
+    const pre = await precheckFunding({ utxo, key, to, ticket });
+    if (!pre.ok) {
+      say(`      вход не прошёл проверку: ${pre.errors.join('; ')}`);
+      return { ok: false, checks: pre.checks, errors: pre.errors, sent: false, utxo, to, amount };
+    }
+    say(`      вход проверен: ${utxo.txid}:${utxo.vout} ${utxo.amount} sats, ключ ${pre.owner.slice(0, 14)}…, не потрачен`);
+
+    const b = buildFunding({ utxo, key, to, amount, feeRate });
+    say(`      собрано: ${b.txid}  ${b.vsize} vB  комиссия ${b.fee}  сдача ${b.change}`);
+    if (!b.ok) {
+      const bad = Object.entries(b.checks).filter(([, v]) => !v).map(([k]) => k);
+      say(`      проверки не прошли: ${bad.join(', ')}`);
+      return { ...b, checks: { ...pre.checks, ...b.checks }, sent: false };
+    }
+    if (!EXECUTE) { say('      dry-run: не отправлено'); return { ...b, checks: { ...pre.checks, ...b.checks }, sent: false }; }
+    const r = await jpost(`${BTCPROBE}/tx`, b.hex, true);
+    if (r.status !== 200) return { ...b, ok: false, error: `btc_fund_send_failed:${r.status}:${r.text}`, sent: false };
+    say(`      отправлено: ${b.txid}`);
+    return { ...b, checks: { ...pre.checks, ...b.checks }, sent: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e), sent: false, checks: {}, utxo: null };
   }
-  if (!EXECUTE) { say('      dry-run: не отправлено'); return { ...b, sent: false }; }
-  const r = await jpost(`${BTCPROBE}/tx`, b.hex, true);
-  if (r.status !== 200) throw new Error(`btc_fund_send_failed:${r.status}:${r.text}`);
-  say(`      отправлено: ${b.txid}`);
-  return { ...b, sent: true };
 }
 
 async function cmdRun() {
@@ -512,6 +606,9 @@ async function cmdRun() {
   const out = { ok: true, cmd: 'run', dryRun: !EXECUTE, swapId: ticket.swapId, stages: [] };
   const c = checkTicket(ticket);
   if (!c.ok) return die('ticket_invalid', { errors: c.errors });
+
+  // Лимиты проверяются по значениям тикета — до любой сети и любой траты.
+  if (!enforceLimits({ agt: ticket.agt.amount, sats: ticket.btc.sats }, 'run')) return;
 
   const secret = readJson(ticket.secretFile || secretPath, 'секрет');
   if (sha256(Buffer.from(String(secret.preimage), 'hex')).toString('hex') !== ticket.secretSha256) {
@@ -561,10 +658,10 @@ async function cmdRun() {
       else {
         const f = await fundLock({
           utxoSpec: str('fund-utxo', str('utxo')), to: ticket.btc.address, amount: ticket.btc.sats,
-          keyFile: str('fund-key-file', buyerKey), feeRate: SAT_PER_VB,
+          keyFile: str('fund-key-file', buyerKey), feeRate: SAT_PER_VB, ticket,
         });
         out.stages.push({ stage: 'btc_fund', ok: f.ok, sent: f.sent, txid: f.txid, feeSats: f.fee });
-        if (!f.ok) return die('btc_fund_failed', { checks: f.checks });
+        if (!f.ok) return die('btc_fund_failed', { error: f.error, errors: f.errors, checks: f.checks });
         if (!EXECUTE) { say('      dry-run: дальше не идём'); return print(out); }
       }
     }
@@ -716,11 +813,13 @@ async function cmdFund() {
   if (!to) return die('нужны --to (адрес BTC-замка) или --ticket');
   if (!amount) return die('нужны --amount или --ticket с суммой');
   const fundKey = str('fund-key-file', keyFile('btc-key-buyer.json') || (KEYS ? path.join(KEYS, 'btc-key-buyer.json') : ''));
-  try {
-    const r = await fundLock({ utxoSpec: str('fund-utxo', str('utxo')), to, amount, keyFile: fundKey, feeRate: SAT_PER_VB });
-    say(`      ${amount} sats → ${to}`);
-    return print({ ok: r.ok, cmd: 'fund', dryRun: !EXECUTE, txid: r.txid, feeSats: r.fee, changeSats: r.change, sent: r.sent, checks: r.checks });
-  } catch (e) { return die(String(e.message || e)); }
+  if (!tk) return die('нужен --ticket: адрес замка сверяется с тикетом');
+  if (!enforceLimits({ agt: tk?.agt?.amount, sats: amount }, 'fund')) return;
+  const r = await fundLock({ utxoSpec: str('fund-utxo', str('utxo')), to, amount, keyFile: fundKey, feeRate: SAT_PER_VB, ticket: tk });
+  return print({
+    ok: r.ok, cmd: 'fund', dryRun: !EXECUTE, txid: r.txid, feeSats: r.fee, changeSats: r.change,
+    sent: r.sent, error: r.error || null, errors: r.errors || null, checks: r.checks,
+  });
 }
 
 // ---------- старт ----------
@@ -728,4 +827,4 @@ if (cmd === 'status') await cmdStatus();
 else if (cmd === 'fund') await cmdFund();
 else if (cmd === 'run') await cmdRun();
 else if (cmd === 'refund') await cmdRefund();
-else die(`неизвестная команда: ${cmd} (есть run, status, refund)`);
+else die(`неизвестная команда: ${cmd} (есть run, fund, status, refund)`);

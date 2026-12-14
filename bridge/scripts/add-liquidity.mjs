@@ -247,19 +247,32 @@ async function main() {
   if (owner.wagt < amount1) die(`на ${owner.w.address} ${fmt(owner.wagt)} wAGT, нужно ${fmt(amount1)}`);
   if (owner.eth <= amount0) die(`на ${owner.w.address} ${ethers.formatEther(owner.eth)} ETH: не хватит на ${fmt(amount0)} и газ`);
 
-  /* Оценка глубины после входа: как двигает цену покупка на 0.001…0.01 ETH. */
+  /* Оценка глубины после входа: как двигает цену покупка на 0.001…0.01 ETH.
+     Считаем весь пул: ликвидность, которая уже в пуле, плюс новая позиция.
+     Новая позиция даёт L из сторон wAGT: L = amount1 / (sqrtP - sqrtLower).
+     Когда цена выйдет за её нижний тик, работает только ликвидность пула. */
   try {
     const sqrtP = Number(sqrtPriceX96) / Number(Q96);
     const sqrtLp = Number(sqrtAtTick(tickLower)) / Number(Q96);
-    const sqrtUp = Number(sqrtAtTick(tickUpper)) / Number(Q96);
-    const Ld = Number(amount0) * sqrtP * sqrtUp / (sqrtUp - sqrtP);
+    const lNew = Number(amount1) / (sqrtP - sqrtLp);
+    const lPool = Number(poolLiquidity);
+    const lTotal = lPool + lNew;
+    if (!(lTotal > 0) || !(lNew > 0)) throw new Error('ликвидность нулевая');
+    const invP = 1 / sqrtP;
+    const invLp = 1 / sqrtLp;
+    /* Сколько ETH уводит цену на нижнюю границу новой позиции. */
+    const dxToEdge = Math.max(0, (invLp - invP) * lTotal);
+    const move = (dx) => {
+      const x = dx <= dxToEdge || !(lPool > 0) ? invP + dx / lTotal : invLp + (dx - dxToEdge) / lPool;
+      return ((1 / x) ** 2) / (sqrtP * sqrtP);
+    };
     log('\nглубина после входа (покупка wAGT за ETH, рост цены wAGT):');
+    log(`  ликвидность: пул ${group(lPool, 0)} + позиция ${group(lNew, 0)} = ${group(lTotal, 0)}`);
     for (const buy of [0.001, 0.005, 0.01]) {
       const dx = buy * 1e18;
-      const s2 = 1 / (1 / sqrtP + dx / Ld);
-      if (s2 <= sqrtLp) { log(`  ${buy} ETH: упирается в нижнюю границу диапазона`); continue; }
-      const p2 = (s2 * s2) / (sqrtP * sqrtP);
-      log(`  ${buy} ETH: цена +${group((1 / p2 - 1) * 100, 1)}%`);
+      if (lPool <= 0 && dx > dxToEdge) { log(`  ${buy} ETH: упирается в границу диапазона`); continue; }
+      const p = move(dx);
+      log(`  ${buy} ETH: цена +${group((1 / p - 1) * 100, 1)}%`);
     }
   } catch { /* оценка не критична */ }
 

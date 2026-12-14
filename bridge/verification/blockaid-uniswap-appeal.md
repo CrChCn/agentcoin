@@ -289,7 +289,7 @@ Best regards,
 
 Форма: https://report.blockaid.io → **Developer** (проверка проекта) или **Mistake** (ложное срабатывание). Заполнение: Chain — Base, Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Wallet — `app.uniswap.org`, Email — твой адрес.
 
-Текст для поля Description (1 713 знаков, лимит 2 000):
+Текст для поля Description (1 900 знаков, лимит 2 000):
 
 ```text
 Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. Since my first report I changed what your team asked for.
@@ -298,11 +298,11 @@ Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and canno
 
 2) Liquidity is 100 % locked. Pool 0xB311c8A7cfEC8898aCF8E30522338676fB91989f. 6899284 and 6900786 are at 0x…dEaD (0x435d42e0…a48b block 69492456; 0xbb8404dd…46f2e block 70284455). 6899269 is owned by the token contract, and WrappedAGT has only mint and burnWithRecipient, so no key can move it. New position 6908837 (0.01 ETH + 9 573.83 wAGT, 0xa9993fc5…10f4, block 70328154) also went to 0x…dEaD. pool.liquidity() = 1314431277806174188889 and all of it sits in these four positions.
 
-3) Pool depth is now $198.50: 0.069623 WETH and 66 852.85 wAGT.
+3) Pool depth is now $210.26: 0.072214 WETH and 64 283.10 wAGT (block 70341456). Our position 6908837 took it to $198.50 (0.069623 WETH and 66 852.85 wAGT), after that came two buys: 0.0000955 ETH at block 70337659 and 0.0024954 ETH at block 70338173.
 
 4) Flow in both directions: buy 0x732adece…78a3fa (0.0002 ETH → 198.72 wAGT) and sell 0x7677c252…8c8a47 (200 wAGT → 0.00020008 WETH).
 
-5) Supply: 742 697 of 800 000 wAGT stays on the deployer because it is the freshly minted backing for 800 000 AGT locked in custody, and it leaves as users bridge. Burning it would break the 1:1 backing.
+5) Supply: 733 018 of 800 000 wAGT stays on the deployer because it is the freshly minted backing for 800 000 AGT locked in custody, and it leaves as users bridge. Burning it would break the 1:1 backing.
 
 We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of a known protocol. Please tell me which single signal still fails.
 ```

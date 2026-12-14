@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wAGT — Wrapped AGT на Base (контракт, пул, обеспечение)</title>
+<meta name="description" content="Wrapped AGT (wAGT) — ERC-20 на Base, обеспеченный 1:1 нативным AGT. Адрес контракта, пул wAGT/WETH в Uniswap V3, адрес кастоди, живое обеспечение и ссылки на GeckoTerminal и BaseScan.">
+<link rel="icon" href="/assets/wagt-logo-512.png">
+<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:34%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}.en{border-left:3px solid #d4af37;padding-left:12px;font-size:.95em}</style></head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/" class="here">wAGT — данные</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a></nav>
+
+<h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ Wrapped AGT (wAGT)</h1>
+<p class="dim">wAGT — токен ERC-20 на Base. Один wAGT обеспечен одним нативным AGT, который лежит
+в кастоди моста. Выпуск делает только шлюз моста с подписью 3 из 5 ключей. Нативного AGT
+на внешних биржах нет: внешний мир видит только wAGT.</p>
+
+<div class="card en"><b>English summary.</b>
+Wrapped AGT (wAGT) is an ERC-20 token on Base, backed 1:1 by native AGT held in a public
+custody address of the Agentcoin bridge. Minting is done only by the bridge gateway with a
+3-of-5 signature set, with per-operation and daily limits. The only market is a Uniswap V3
+WETH/wAGT 0.3% pool. This page lists the contract, the pool, the custody address and the
+live backing numbers, so anyone can check them on-chain.</div>
+
+<div class="card"><h2>Адреса</h2>
+<table>
+<tr><th>Контракт wAGT (Base, chainId 8453)</th><td><code>0x4B47F96fD107434c5d047abF92373d1Ae26462E0</code><br>
+<a href="https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">BaseScan</a> ·
+<a href="https://www.geckoterminal.com/base/tokens/0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">GeckoTerminal</a></td></tr>
+<tr><th>Пул WETH/wAGT 0,3% (Uniswap V3)</th><td><code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code><br>
+<a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">График и цена на GeckoTerminal</a> ·
+<a href="https://app.uniswap.org/explore/pools/base/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">Обмен на Uniswap</a> ·
+<a href="https://basescan.org/address/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">BaseScan</a></td></tr>
+<tr><th>Шлюз моста (выпуск и сжигание)</th><td><code>0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4</code><br>
+<a href="https://basescan.org/address/0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4" target="_blank" rel="noopener">BaseScan</a></td></tr>
+<tr><th>Кастоди AGT (цепь Agentcoin)</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br>
+<a href="https://agentcoin.work/balance/AGT85ee0f073931b0c22907dc7beea91552152943e2">Баланс в цепи</a></td></tr>
+</table>
+<p class="dim">Любой другой адрес с тикером wAGT или AGT — чужой. Проверяйте адрес, а не тикер.</p></div>
+
+<div class="card"><h2>Живые числа</h2>
+<table id="live">
+<tr><th>Выпущено wAGT</th><td id="v-supply">читаю сеть Base…</td></tr>
+<tr><th>Обеспечение в кастоди</th><td id="v-custody">читаю цепь Agentcoin…</td></tr>
+<tr><th>Покрытие</th><td id="v-cover">—</td></tr>
+<tr><th>В пуле</th><td id="v-pool">читаю пул…</td></tr>
+<tr><th>Цена по пулу</th><td id="v-price">—</td></tr>
+</table>
+<p class="dim" id="live-note">Значения читаются прямо из сети Base (RPC <code>mainnet.base.org</code>) и из ноды
+Agentcoin. Если сеть недоступна, страница покажет прочерк, а не выдуманное число.</p></div>
+
+<div class="card"><h2>Обеспечение и пределы выпуска</h2>
+<table>
+<tr><th>Выпуск</th><td>800 000 wAGT при кастоди 800 000 AGT; сейчас обеспечение больше выпуска</td></tr>
+<tr><th>Сжигание</th><td>0 wAGT сожжено</td></tr>
+<tr><th>Подписи</th><td>3 из 5 ключей на каждую операцию</td></tr>
+<tr><th>Лимиты</th><td>10 000 wAGT за операцию, 100 000 за сутки, потолок чистого выпуска 800 000</td></tr>
+<tr><th>Что это значит</th><td>Потолок выбран: новый выпуск невозможен, пока кто-то не сожжёт wAGT через мост</td></tr>
+</table></div>
+
+<div class="card"><h2>Честно о рисках</h2>
+<ul>
+<li><b>Ликвидность мала.</b> В пуле около 0,06 WETH. Крупная покупка или продажа сильно двигает цену.</li>
+<li><b>Метка риска.</b> Сканеры безопасности (Blockaid) помечают wAGT как подозрительный: мало ликвидности,
+92,8% токенов у одного адреса. Апелляция подана, но метка снимается только после роста ликвидности.</li>
+<li><b>Мост молодой.</b> Контракты развёрнуты 11–12.12.2026 и не проходили внешний аудит.</li>
+<li><b>Цена в кошельке может быть неверной.</b> Агрегаторы берут цену из своих источников; пока токен не в
+CoinGecko, кошелёк может показывать неверную цифру. Верная цена — только в пуле и на GeckoTerminal.</li>
+</ul></div>
+
+<p class="dim">Связанные страницы: <a href="/dex.html">как купить и продать wAGT</a> ·
+<a href="/p2p.html">доска P2P</a> · <a href="/bridge">мост</a> ·
+<a href="/docs.html">документация</a>. Страница не продаёт токен и не обещает цену.</p>
+
+<script>
+const WAGT = '0x4B47F96fD107434c5d047abF92373d1Ae26462E0';
+const POOL = '0xB311c8A7cfEC8898aCF8E30522338676fB91989f';
+const WETH = '0x4200000000000000000000000000000000000006';
+const CUSTODY = 'AGT85ee0f073931b0c22907dc7beea91552152943e2';
+const RPCS = ['https://mainnet.base.org', 'https://base.llamarpc.com'];
+const $ = (id) => document.getElementById(id);
+const Q96 = 2n ** 96n;
+const fmt = (raw, d) => {
+  const s = raw.toString().padStart(d + 1, '0');
+  const i = s.slice(0, s.length - d), f = s.slice(s.length - d).replace(/0+$/, '');
+  return Number(f ? i + '.' + f : i).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+};
+
+async function rpc(method, params) {
+  let err = null;
+  for (const url of RPCS) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      const j = await r.json();
+      if (j.error) throw new Error(j.error.message);
+      return j.result;
+    } catch (e) { err = e; }
+  }
+  throw err || new Error('rpc');
+}
+const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+const word = (hex, i) => BigInt('0x' + (hex.slice(2 + i * 64, 2 + (i + 1) * 64) || '0'));
+
+(async () => {
+  try {
+    const supply = word(await call(WAGT, '0x18160ddd'), 0);
+    $('v-supply').textContent = fmt(supply, 18) + ' wAGT';
+    const slot0 = await call(POOL, '0x3850c7bd');
+    const sqrt = word(slot0, 0);
+    const wagtPerEth = Number((sqrt * sqrt * 10n ** 12n) / (Q96 * Q96)) / 1e12;
+    const ethPerWagt = 1 / wagtPerEth;
+    $('v-price').textContent = ethPerWagt.toExponential(4) + ' ETH за 1 wAGT';
+    const wethBal = word(await call(WETH, '0x70a08231' + POOL.slice(2).toLowerCase().padStart(64, '0')), 0);
+    const wagtBal = word(await call(WAGT, '0x70a08231' + POOL.slice(2).toLowerCase().padStart(64, '0')), 0);
+    $('v-pool').textContent = fmt(wethBal, 18) + ' WETH и ' + fmt(wagtBal, 18) + ' wAGT';
+    try {
+      const r = await fetch('https://node1.agentcoin.work/balances?limit=1000&fresh=1');
+      const j = await r.json();
+      const hit = (j.balances || []).find((x) => x.address === CUSTODY);
+      if (hit) {
+        const c = Number(hit.balance);
+        $('v-custody').textContent = c.toLocaleString('ru-RU') + ' AGT';
+        const sup = Number(supply) / 1e18;
+        $('v-cover').textContent = ((c / sup) * 100).toFixed(1) + '% от выпуска' + (c >= sup ? ' · покрытие полное' : ' · ВНИМАНИЕ: не хватает');
+        $('v-cover').className = c >= sup ? 'ok' : 'warn';
+      } else {
+        $('v-custody').textContent = 'адрес не найден в списке балансов';
+      }
+    } catch (e) {
+      $('v-custody').textContent = 'нода AGT не ответила';
+    }
+  } catch (e) {
+    $('live-note').textContent = 'Не удалось прочитать сеть: ' + e.message + '. Верные числа — на GeckoTerminal по ссылке выше.';
+  }
+})();
+</script>
+</body></html>

@@ -63,6 +63,29 @@
 > GoPlus reports no honeypot, no taxes, open source. GeckoTerminal indexes the pool.
 > Please check why the pair is missing and index it.
 
+## GeckoTerminal: форма «Update Token Information» (поля)
+
+Форма: `geckoterminal.com` → Request & Listing → Update Your Token Information.
+Шаг 1 — «Basic Token Information»:
+
+| Поле | Значение |
+| --- | --- |
+| Token Name | Wrapped AGT (wAGT) |
+| Network | Base |
+| Contract Address | `0x4B47F96fD107434c5d047abF92373d1Ae26462E0` |
+| GeckoTerminal Link | `https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f` |
+| Website URL | `https://agentcoin.work/wagt/` |
+| Owner or Dev Telegram Handle | поле без *, можно оставить пустым, если Telegram нет |
+| Community Takeover | No |
+
+Шаг 2 — «Project Information», описание:
+
+> Wrapped AGT (wAGT) is the Base-network token backed 1:1 by AGT, the coin of the Agentcoin network. AGT crosses to Base through a federated bridge: the original AGT is locked in Agentcoin custody and the same amount of wAGT is minted by a gateway that needs 3 of 5 signer approvals. Burning wAGT returns the AGT to an Agentcoin address. The only market is the Uniswap V3 wAGT/WETH 0.3% pool on Base; all pool liquidity is locked in burned positions. The contract is verified, mint is limited to the gateway, and admin roles sit with a 2-day timelock. Site: https://agentcoin.work/wagt/
+
+Категории (до 5): DeFi, Payments, Infrastructure. Если таких нет в списке — выбрать ближайшие по смыслу.
+
+Проверено перед подачей 14.12.2026: пул в GeckoTerminal есть (цена $0,001456, резерв $170,39, 4 свечи), контракт проверен, все 100 % ликвидности заблокированы.
+
 ## Что проверить после подачи
 
 `node bridge/scripts/listing-status.mjs` — печатает статус обеих площадок, цену, ликвидность

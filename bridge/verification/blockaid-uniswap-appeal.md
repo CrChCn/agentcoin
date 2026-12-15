@@ -373,6 +373,27 @@ We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of 
 Вывод: GeckoTerminal показывает цену верно, ошибка цены есть только у MetaMask. Предупреждение
 о низкой ликвидности остаётся правдой, пока в пуле около $190.
 
+### Информация о токене на GeckoTerminal
+
+В API токена пусто: нет логотипа, описания, сайта и соцсетей. Поэтому на странице стоит
+«Для токена wAGT не найдена информация», а в оценке безопасности — «Информация 0».
+
+Форма: `https://www.geckoterminal.com/request-form/update-token` — бесплатно, без Fast Pass.
+Открывается в аккаунте `partner.coingecko.com` с сохранённым черновиком:
+
+| Поле | Значение в черновике |
+| --- | --- |
+| Token Name | `Wrapped AGT (wAGT)` |
+| Contract Address | `0x4B47F96fD107434c5d047abF92373d1Ae26462E0` |
+| GeckoTerminal Link | ссылка на пул |
+| Website URL | `https://agentcoin.work/wagt/` |
+| Описание | 584 из 2000 знаков (текст из `docs/TOKEN-LISTING.md`) |
+| CTO | No |
+
+Осталось: выбрать Network = Base, до 5 категорий (Ai, Ai Agents, Mining), шаг 2 (логотип,
+соцсети, email), затем Submit. Правило CoinGecko: после листинга на CoinGecko информация
+обновляется только через CoinGecko, поэтому подать лучше до листинга.
+
 ## Статус
 
 - 15.12.2026, 00:03 UTC (03:03 МСК): вторая заявка в Blockaid **отправлена**. Форма: Token / NFT, Base, False Positive, адрес `0x4B47…62E0`, dApp `app.uniswap.org`, Wallet `Uniswap web app`, описание 1975/2000. Экран после отправки: «Report Sent — Thank you for reporting! We'll review it thoroughly». Номера заявки форма не выдала, ответ придёт на email из формы. Капчу ввёл владелец вручную.

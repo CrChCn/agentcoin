@@ -720,10 +720,20 @@ async function cmdQuoteOrSwap(executeAllowed) {
     }, null, 2), { mode: 0o600 });
   } catch {}
   // Симуляция до отправки: реверт дешевле поймать здесь, чем платить газ.
-  try {
-    await signer.call({ ...tx, from: m.address });
-  } catch (e) {
-    die('симуляция свопа не прошла: ' + String(e?.shortMessage || e?.reason || e?.message || e).slice(0, 200));
+  // После approve узел RPC может отставать на блок — тогда повторяем до 3 раз.
+  let simErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await signer.call({ ...tx, from: m.address });
+      simErr = null;
+      break;
+    } catch (e) {
+      simErr = e;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  if (simErr) {
+    die('симуляция свопа не прошла: ' + String(simErr?.shortMessage || simErr?.reason || simErr?.message || simErr).slice(0, 200));
   }
   const sent = await signer.sendTransaction(tx);
   console.log('отправлено: ' + sent.hash);

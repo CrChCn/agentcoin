@@ -8,8 +8,9 @@ Fast Pass $1500 не покупался.
 
 - Request ID: **CL1412260044** (подано 14 Dec 2026 23:08, тип Coin Listing, статус
   Pending, страница `My Listing Request` в `partner.coingecko.com`).
-- Публичный пост-подтверждение с Request ID и ссылкой GeckoTerminal ещё не сделан.
-  Без него заявка слабее: CoinGecko проверяет пост при оценке.
+- Публичный пост-подтверждение **опубликован** 15.12.2026, 01:41 UTC, с аккаунта `@vs7777fr`:
+  https://x.com/vs7777fr/status/2132652051343573475 — в нём Request ID `CL1412260044`,
+  адрес контракта, ссылка на пул GeckoTerminal и сайт.
 
 Текст поста с ID:
 
@@ -29,9 +30,9 @@ Fast Pass $1500 не покупался.
 | `GTIU1512260002` | 15.12.2026, 02:15 | GT Token Update | Pending |
 
 В тексте заявки `CL1412260044` прямо написано: «The public verification post with the request ID
-and the GeckoTerminal URL will be published from the X account». Значит пост — обещание в заявке,
-а не необязательная мелочь. На 15.12.2026 он не опубликован, а в браузере X не открыт:
-показывается экран входа. Нужны данные входа или сам пост с аккаунта `@vs7777fr`.
+and the GeckoTerminal URL will be published from the X account». Обещание выполнено:
+пост https://x.com/vs7777fr/status/2132652051343573475 опубликован 15.12.2026, 01:41 UTC,
+с `@vs7777fr`.
 
 Вторая заявка добавляет на GeckoTerminal логотип, описание и соцсети: там было
 «Информация 0». Подано бесплатно, доплата Fast Pass `$242` не покупалась.

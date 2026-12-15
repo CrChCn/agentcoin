@@ -101,11 +101,15 @@ const BASE_TOKENS = {
 };
 
 // Universal Router на Base: 2.1.2 (текущий), 2.1.1 и v3-era.
-// Источник: developers.uniswap.org/deployments. Список можно сузить в policy.json.
+// Плюс SwapProxy 0x02E5…B2a9 — официальный контракт Uniswap для потока без Permit2
+// (x-permit2-disabled: true): approve токена прокси, прокси сам вызывает Universal Router.
+// Источник: developers.uniswap.org/deployments и константы universal-router-sdk
+// (SWAP_PROXY_DEPLOY_ADDRESS), аудит OpenZeppelin.
 const BASE_ROUTERS = [
   '0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40',
   '0xfdf682f51fe81aa4898f0ae2163d8a55c127fbc7',
   '0x6fF5693b99212Da76ad316178A184AB56D299b43',
+  '0x02E5be68D46DAc0B524905bfF209cf47EE6dB2a9',
 ];
 
 const CHAIN_ID = 8453;

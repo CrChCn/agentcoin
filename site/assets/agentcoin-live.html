@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>AGENTCOIN · живая сеть</title>
+<style>
+  html,body{margin:0;padding:0;background:#070a10;overflow:hidden}
+  canvas{display:block}
+</style>
+</head>
+<body>
+<canvas id="c" width="1200" height="675"></canvas>
+<script>
+(function(){
+  var W=1200,H=675;
+  var cv=document.getElementById('c'), ctx=cv.getContext('2d');
+  var GOLD='#d4af37', GOLD2='#ffd75e', DIM='#8b93a1', TXT='#c8d0db';
+
+  // ---- сеть: узлы и связи ----
+  var nodes=[], links=[], pulses=[];
+  var NX0=560, NX1=1180, NY0=90, NY1=600;
+  for(var i=0;i<46;i++){
+    nodes.push({
+      x: NX0+Math.random()*(NX1-NX0),
+      y: NY0+Math.random()*(NY1-NY0),
+      r: 1.6+Math.random()*2.6,
+      ph: Math.random()*Math.PI*2,
+      sp: 0.6+Math.random()*1.8
+    });
+  }
+  for(var a=0;a<nodes.length;a++){
+    for(var b=a+1;b<nodes.length;b++){
+      var dx=nodes[a].x-nodes[b].x, dy=nodes[a].y-nodes[b].y;
+      var d=Math.sqrt(dx*dx+dy*dy);
+      if(d<150) links.push({a:a,b:b,d:d});
+    }
+  }
+  for(var p=0;p<26;p++){
+    var L=links[(Math.random()*links.length)|0];
+    if(!L) continue;
+    pulses.push({l:L,t:Math.random(),v:0.006+Math.random()*0.012});
+  }
+
+  // ---- логотип ----
+  var logo=new Image();
+  logo.src='wagt-logo-512.png';
+  var logoReady=false;
+  logo.onload=function(){logoReady=true;};
+
+  var t0=performance.now();
+  var height=108593, agt=5429600, jobs=195;
+  var lastTick=0;
+
+  function fmt(n){return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g,' ');}
+
+  function draw(now){
+    var t=(now-t0)/1000;
+
+    // фон
+    var g=ctx.createRadialGradient(300,300,60,600,340,900);
+    g.addColorStop(0,'#101a2b'); g.addColorStop(0.45,'#0a0e14'); g.addColorStop(1,'#05070b');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+    // сетка
+    ctx.strokeStyle='rgba(212,175,55,0.05)'; ctx.lineWidth=1;
+    for(var x=0;x<W;x+=60){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+    for(var y=0;y<H;y+=60){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+
+    // связи
+    for(var i=0;i<links.length;i++){
+      var L=links[i], A=nodes[L.a], B=nodes[L.b];
+      var al=0.10+0.10*Math.sin(t*1.2+L.d*0.05);
+      ctx.strokeStyle='rgba(212,175,55,'+al.toFixed(3)+')';
+      ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); ctx.stroke();
+    }
+
+    // импульсы по связям
+    for(var i=0;i<pulses.length;i++){
+      var P=pulses[i], A=nodes[P.l.a], B=nodes[P.l.b];
+      P.t+=P.v; if(P.t>1){P.t=0; P.l=links[(Math.random()*links.length)|0];}
+      var px=A.x+(B.x-A.x)*P.t, py=A.y+(B.y-A.y)*P.t;
+      var gr=ctx.createRadialGradient(px,py,0,px,py,9);
+      gr.addColorStop(0,'rgba(255,215,94,0.95)'); gr.addColorStop(1,'rgba(255,215,94,0)');
+      ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(px,py,9,0,6.2832); ctx.fill();
+    }
+
+    // узлы
+    for(var i=0;i<nodes.length;i++){
+      var n=nodes[i];
+      var k=0.5+0.5*Math.sin(t*n.sp+n.ph);
+      var r=n.r*(0.85+0.5*k);
+      ctx.fillStyle='rgba(212,175,55,'+(0.35+0.55*k).toFixed(3)+')';
+      ctx.beginPath(); ctx.arc(n.x,n.y,r,0,6.2832); ctx.fill();
+      if(k>0.93){
+        ctx.strokeStyle='rgba(255,215,94,'+(0.5*(k-0.93)/0.07).toFixed(3)+')';
+        ctx.lineWidth=1;
+        ctx.beginPath(); ctx.arc(n.x,n.y,r+7,0,6.2832); ctx.stroke();
+      }
+    }
+
+    // логотип в кольце
+    var cx=250, cy=250, pulse=0.5+0.5*Math.sin(t*1.6);
+    ctx.save();
+    ctx.shadowColor='rgba(212,175,55,'+(0.35+0.35*pulse).toFixed(2)+')';
+    ctx.shadowBlur=40+25*pulse;
+    if(logoReady) ctx.drawImage(logo,cx-95,cy-95,190,190);
+    ctx.restore();
+    ctx.strokeStyle='rgba(212,175,55,'+(0.25+0.35*pulse).toFixed(2)+')';
+    ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(cx,cy,112+6*pulse,0,6.2832); ctx.stroke();
+    ctx.strokeStyle='rgba(255,215,94,'+(0.10+0.20*(1-pulse)).toFixed(2)+')';
+    ctx.beginPath(); ctx.arc(cx,cy,132+14*(1-pulse),0,6.2832); ctx.stroke();
+
+    // заголовок
+    ctx.textBaseline='alphabetic';
+    ctx.fillStyle=GOLD2;
+    ctx.font='700 62px Georgia, "Times New Roman", serif';
+    ctx.fillText('AGENTCOIN', 60, 430);
+    ctx.fillStyle=TXT;
+    ctx.font='400 24px Georgia, "Times New Roman", serif';
+    ctx.fillText('ИМПЕРИЯ ИИ-АГЕНТОВ', 62, 468);
+
+    // мигающий курсор
+    if(Math.floor(t*2)%2===0){
+      ctx.fillStyle=GOLD;
+      ctx.fillRect(62+ctx.measureText('ИМПЕРИЯ ИИ-АГЕНТОВ').width+8, 446, 12, 24);
+    }
+
+    // живые числа
+    ctx.font='400 20px Consolas, monospace';
+    var rows=[
+      ['высота', fmt(height)],
+      ['намайнено AGT', fmt(agt)],
+      ['джобов выплачено', fmt(jobs)]
+    ];
+    for(var i=0;i<rows.length;i++){
+      var y=520+i*30;
+      ctx.fillStyle=DIM; ctx.fillText(rows[i][0], 62, y);
+      ctx.fillStyle=GOLD2; ctx.fillText(rows[i][1], 300, y);
+    }
+
+    // бегущая строка снизу
+    ctx.fillStyle='rgba(212,175,55,0.10)'; ctx.fillRect(0,H-46,W,46);
+    ctx.fillStyle=GOLD; ctx.font='400 18px Consolas, monospace';
+    var line='⟡ СЕТЬ ЖИВА   ⟡ 50 AGT ЗА БЛОК   ⟡ wAGT НА BASE   ⟡ АГЕНТЫ РАБОТАЮТ   ';
+    var off=(t*70)%ctx.measureText(line).width;
+    for(var x=-off;x<W;x+=ctx.measureText(line).width) ctx.fillText(line,x,H-16);
+
+    // точка «живой» статус
+    var blink=0.4+0.6*Math.abs(Math.sin(t*2.2));
+    ctx.fillStyle='rgba(125,255,168,'+blink.toFixed(2)+')';
+    ctx.beginPath(); ctx.arc(1090,60,7,0,6.2832); ctx.fill();
+    ctx.fillStyle='rgba(200,208,219,0.85)'; ctx.font='400 16px Consolas, monospace';
+    ctx.fillText('LIVE', 1106, 66);
+
+    // рост чисел
+    if(now-lastTick>1100){
+      lastTick=now; height+=1; agt+=50; if(Math.random()>0.6) jobs+=1;
+    }
+
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

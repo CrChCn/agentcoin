@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js)
+FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/wagt/index.html site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js)
 # каталоги копируются целиком (словари английской версии страниц)
 DIRS=(site/assets/i18n)
 
@@ -26,6 +26,7 @@ die() { echo "✗ $*" >&2; exit 1; }
 for f in "${FILES[@]}"; do [ -f "$f" ] || die "нет $f (собери: node stream/build-site-stream.mjs)"; done
 for d in "${DIRS[@]}"; do [ -d "$d" ] || die "нет каталога $d"; done
 grep -q 'id="stream"' site/imperial.html || die "в imperial.html нет модуля эфира — собери stream/build-site-stream.mjs"
+grep -q '0x4B47F96fD107434c5d047abF92373d1Ae26462E0' site/wagt/index.html || die "в site/wagt/index.html нет адреса контракта wAGT"
 grep -q 'id="hornes"' site/agent-room.html || die "в agent-room.html нет блока Hornes — гость не увидит встречающего"
 grep -q 'src="/hornes.js"' site/agent-room.html || die "agent-room.html не подключает /hornes.js — чат с Hornes не заработает"
 grep -q 'data-agt-page="404"' site/404.html || die "404.html потерял data-agt-page=404 — без него не грузится словарь EN"

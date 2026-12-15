@@ -48,9 +48,8 @@ Links
 - Logo: https://agentcoin.work/assets/wagt-logo-512.png
 - Banner: https://agentcoin.work/assets/wagt-banner-1360x430.png
 
-We also submitted the Listing FastTrack form from this email address. Please confirm
-that it arrived, and send us the next steps and any fees in writing before we agree
-to any paid service.
+Please send us the next steps and any fees in writing before we agree to any paid
+service. We can also submit the Listing FastTrack form if you need it from the portal.
 
 Best regards,
 Agentcoin team

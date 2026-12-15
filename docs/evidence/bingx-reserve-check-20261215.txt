@@ -1,0 +1,89 @@
+Listing email evidence — https://agentcoin.work/wagt/reserve/
+Checked at (UTC): 2026-12-15T14:00:56Z
+HTTP status: 200
+SHA-256 of body:
+73bcd342dc4e1bd3dc8890aae15b12195d428f21c61bd0dff5f2d9b29433694f */tmp/reserve-body.html
+Body bytes: 14413
+
+--- Response headers ---
+HTTP/1.1 200 OK
+Accept-Ranges: bytes
+Alt-Svc: h3=":443"; ma=2592000
+Cache-Control: no-store
+Content-Length: 14413
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https:; media-src 'self' https:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'
+Content-Type: text/html; charset=utf-8
+Etag: "dnlcxhoehnx8-b4d"
+Last-Modified: Tue, 15 Dec 2026 13:57:10 GMT
+Permissions-Policy: geolocation=(), microphone=(), camera=()
+Referrer-Policy: strict-origin-when-cross-origin
+Server: Caddy
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+Vary: Accept-Encoding
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+X-Permitted-Cross-Domain-Policies: none
+Date: Tue, 15 Dec 2026 14:00:56 GMT
+
+
+--- Body (first 60 lines) ---
+<!DOCTYPE html>
+<html lang="ru"><head>
+<script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wAGT — резерв против обязательств</title>
+<meta name="description" content="Публичный учёт wAGT на Base: выпуск, обращение, резерв моста, AGT в кастоди и покрытие. Числа читаются из сети.">
+<link rel="icon" href="/assets/wagt-logo-512.png">
+<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:44%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style></head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/">wAGT — данные</a><a href="/wagt/reserve/" class="here">Резерв и обязательства</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a></nav>
+
+<h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ wAGT: резерв против обязательств</h1>
+<p>Страница показывает, сколько wAGT выпущено, сколько лежит в резерве моста, сколько AGT
+держится в кастоди и откуда взяты числа. Все значения читаются из сети Base и из ноды
+Agentcoin, а не вводятся вручную.</p>
+<p class="dim">Public accounting of Wrapped AGT (wAGT) on Base: total supply, bridge reserve held
+by the deployer, AGT held in custody, and the coverage ratio. Values are read live from the
+Base RPC and the Agentcoin node.</p>
+
+<div class="card"><h2>Обязательства моста</h2>
+<table>
+<tr><th>Всего выпущено wAGT</th><td id="v-supply">800 000 wAGT</td></tr>
+<tr><th>В обращении (вне кошелька резерва)</th><td id="v-circ">66 981,70 wAGT</td></tr>
+<tr><th>— в пуле Uniswap V3 WETH/wAGT</th><td id="v-pool">59 224,46 wAGT</td></tr>
+<tr><th>— на других кошельках</th><td id="v-other">7 757,24 wAGT</td></tr>
+<tr><th>Сожжено</th><td id="v-dead">0 wAGT</td></tr>
+</table>
+<p class="dim">Каждый выпущенный wAGT можно вернуть мосту и получить 1 AGT. Потолок выпуска
+800 000 wAGT задан при первом минте и не может быть превышен: новый выпуск даёт только
+шлюз после 3 подписей из 5.</p></div>
+
+<div class="card"><h2>Обеспечение</h2>
+<table>
+<tr><th>AGT в кастоди</th><td id="v-custody">895 199,5 AGT</td></tr>
+<tr><th>Адрес кастоди</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br><a href="https://agentcoin.work/balance/AGT85ee0f073931b0c22907dc7beea91552152943e2">Баланс в цепи</a></td></tr>
+<tr><th>Покрытие от выпуска</th><td id="v-cover">111,90%</td></tr>
+<tr><th>Покрытие от обращения</th><td id="v-cover-circ">1 336,5%</td></tr>
+</table>
+<p class="dim">AGT в кастоди — это обеспечение. Запирание AGT фиксируется в цепи Agentcoin,
+минт wAGT на Base привязан к номеру события блокировки. Один wAGT равен одному AGT.</p></div>
+
+<div class="card"><h2>Резерв моста</h2>
+<table>
+<tr><th>wAGT в резерве</th><td id="v-reserve">733 018,30 wAGT</td></tr>
+<tr><th>Доля от выпуска</th><td id="v-reserve-share">91,63%</td></tr>
+<tr><th>Кошелёк резерва</th><td><code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code><br><a href="https://basescan.org/address/0xfac3b53E3529F0269D8fE6f820035C68Ce896333" target="_blank" rel="noopener">BaseScan</a></td></tr>
+<tr><th>Баланс шлюза</th><td id="v-gw">0 wAGT</td></tr>
+</table>
+<p><b class="warn">Резерв держит один ключ деплоера.</b> Порог 3 из 5 в шлюзе защищает только
+новый выпуск, но не переводы этого баланса. Любой, у кого есть ключ, может перевести все
+733 018,30 wAGT. Это не продажа и не распределение команде: резерв — это невостребованный
+запас моста, он нужен для обратного пути wAGT → AGT.</p>
+<p class="dim">Следующий шаг: перенос резерва на Safe 3 из 5 (пять владельцев, порог три).
+Скрипт проверки и перевода готов: <code>bridge/scripts/reserve-to-multisig.mjs</code>.
+Меняется только адрес держателя, объём в обращении остаётся тот же.</p></div>
+
+<div class="card"><h2>Пул и цена</h2>
+<table>
+<tr><th>Пул WETH/wAGT 0,3%</th><td><code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code></td></tr>
+<tr><th>Резерв пула</th><td id="v-pool-amounts">0,077350 WETH и 59 224,46 wAGT</td></tr>
+<tr><th>Цена по пулу</th><td id="v-price">0,0000010150 ETH за 1 wAGT</td></tr>
+<tr><th>Ликвидность в деньгах</th><td id="v-pool-usd">≈ $192</td></tr>

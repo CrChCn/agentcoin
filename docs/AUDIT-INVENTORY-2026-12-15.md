@@ -90,6 +90,17 @@ Sitemap: 11 URL — все 200. Проверены все 53 локальных 
 6. **Dependabot** — 102 алерта, обновление зависимостей не делал.
 7. **node4** — публичного узла нет; если нужен, нужен реальный VPS/домен вместо парковки Porkbun.
 
+## 8a. Повторный проход (15.12.2026, 12:15–12:25 UTC)
+
+- Высота 109 647 (растёт), все три ноды на одном tipHash, `chainValid: true`, tip свежий (11–15 с), supply 5 482 100 AGT, banned 1, attacks 0. `systemctl --failed` пуст на всех трёх нодах.
+- Ollama на node1: модели `llama3.2:3b` и `qwen2.5:1.5b` (плюс проверенные ранее).
+- Работы 209 (paid 198, open 1, refunded 10), паспорта 56, DXE-ордера 45 — без изменений.
+- **Исправлено:** внутренние ссылки `dex.html`, `get-agt.html`, `sim.html` вели на `/dex`, `/sim`, `/get-agt` без расширения — это давало 404. В `/etc/caddy/Caddyfile` на node1 добавлены 5 `handle`-блоков (`/dex`, `/get-agt`, `/sim`, `/net-live`, `/swap-calc`) с `rewrite` на `.html`; бэкап `Caddyfile.bak-20261215-aliases`, конфиг валиден, Caddy перезагружен. Проверено: все 5 URL и главные страницы — 200.
+- Скрипт-источник: `deploy/caddy-alias-pages.py`.
+- GitHub: 8 открытых Dependabot PR (#20–#27: next, postcss, sharp, cross-spawn, undici, hardhat, glob, adm-zip, serialize-javascript) и issue #1 «Связь Codex ↔ Codebuff». Не сливал: нужны сборка и проверка.
+- Гостевые тесты повторно: `join-autowork` 4/4, `mine-timeout` 5/5, `passport-audit` 4/4 — PASS.
+- Черновики `reserve.html`, `workbench.html` на проде отсутствуют (404), ссылок на них нет.
+
 ## 9. Быстрые проверки
 
 ```bash

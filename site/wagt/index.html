@@ -34,6 +34,7 @@ Minting needs 3 of 5 signatures; the reserve still sits on one key.</p>
 <tr><th>Обеспечение в кастоди</th><td id="v-custody">читаю цепь Agentcoin…</td></tr>
 <tr><th>Покрытие</th><td id="v-cover">—</td></tr>
 <tr><th>В пуле</th><td id="v-pool">читаю пул…</td></tr>
+<tr><th>Резерв деплоера</th><td id="v-reserve">читаю кошелёк…</td></tr>
 <tr><th>Цена по пулу</th><td id="v-price">—</td></tr>
 </table>
 <p class="dim" id="live-note">Числа читаются из сети Base и из ноды Agentcoin. Если сети нет, будет прочерк, а не выдуманное число.</p></div>
@@ -43,7 +44,7 @@ Minting needs 3 of 5 signatures; the reserve still sits on one key.</p>
 <li><b>Ликвидность мала.</b> В пуле около 0,07 WETH: крупная сделка сильно двигает цену.</li>
 <li><b>Цена в кошельке ниже настоящей.</b> MetaMask показывает около 0,00000101 € — это цена пула в ETH со знаком евро. Верная цена: <a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">GeckoTerminal</a>.</li>
 <li><b>Метка риска.</b> Blockaid помечает wAGT как подозрительный. Апелляция подана, ответ ждём.</li>
-<li><b>Резерв на одном ключе.</b> 733 018,17 wAGT (91,63% выпуска) на кошельке деплоера
+<li><b>Резерв на одном ключе.</b> <span class="v-reserve">733 018,17 wAGT (91,63% выпуска)</span> на кошельке деплоера
 <code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code>. Порог 3 из 5 защищает только новый выпуск.</li>
 <li><b>Аудита нет.</b> Контракты развёрнуты 11–12.12.2026.</li>
 </ul></div>
@@ -57,6 +58,7 @@ const WAGT = '0x4B47F96fD107434c5d047abF92373d1Ae26462E0';
 const POOL = '0xB311c8A7cfEC8898aCF8E30522338676fB91989f';
 const WETH = '0x4200000000000000000000000000000000000006';
 const CUSTODY = 'AGT85ee0f073931b0c22907dc7beea91552152943e2';
+const DEPLOYER = '0xfac3b53E3529F0269D8fE6f820035C68Ce896333';
 const RPCS = ['https://mainnet.base.org', 'https://base.llamarpc.com'];
 const $ = (id) => document.getElementById(id);
 const Q96 = 2n ** 96n;
@@ -93,6 +95,11 @@ const word = (hex, i) => BigInt('0x' + (hex.slice(2 + i * 64, 2 + (i + 1) * 64) 
     const wethBal = word(await call(WETH, '0x70a08231' + POOL.slice(2).toLowerCase().padStart(64, '0')), 0);
     const wagtBal = word(await call(WAGT, '0x70a08231' + POOL.slice(2).toLowerCase().padStart(64, '0')), 0);
     $('v-pool').textContent = fmt(wethBal, 18) + ' WETH и ' + fmt(wagtBal, 18) + ' wAGT';
+    const reserve = word(await call(WAGT, '0x70a08231' + DEPLOYER.slice(2).toLowerCase().padStart(64, '0')), 0);
+    const share = (Number(reserve) / Number(supply) * 100).toFixed(2).replace('.', ',') + '%';
+    const reserveText = fmt(reserve, 18) + ' wAGT (' + share + ' выпуска)';
+    $('v-reserve').textContent = reserveText;
+    document.querySelectorAll('.v-reserve').forEach((el) => { el.textContent = reserveText; });
     try {
       const r = await fetch('https://node1.agentcoin.work/balances?limit=1000&fresh=1');
       const j = await r.json();

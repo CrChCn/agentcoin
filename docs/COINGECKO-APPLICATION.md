@@ -19,6 +19,18 @@ Fast Pass $1500 не покупался.
 > Pool: https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f
 > Site: https://agentcoin.work/wagt/
 
+### Заявки в кабинете CoinGecko (15.12.2026)
+
+`https://partner.coingecko.com/request-form/submissions`:
+
+| Request ID | Дата | Тип | Статус |
+| --- | --- | --- | --- |
+| `CL1412260044` | 14.12.2026, 23:08 | Coin Listing | Pending |
+| `GTIU1512260002` | 15.12.2026, 02:15 | GT Token Update | Pending |
+
+Вторая заявка добавляет на GeckoTerminal логотип, описание и соцсети: там было
+«Информация 0». Подано бесплатно, доплата Fast Pass `$242` не покупалась.
+
 ### Что закрывает мультисиг, а что нет (правка 14.12.2026)
 
 Формулировки ниже исправлены: раньше в документах можно было прочитать, что резерв

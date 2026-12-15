@@ -326,3 +326,26 @@ The next steps are operational. The project adds depth to the wAGT/WETH pool and
 ### What can your coin/token be used for?
 
 wAGT gives AGT holders a way to use their balance on Base. It can be swapped for WETH in the Uniswap V3 pool and held in any EVM wallet, so an AGT owner can take part in Base applications without selling the coin on a centralised venue. Developers read the same balance through a standard ERC-20 interface. The token is also the input for the return path: a holder calls burnWithRecipient, names an Agentcoin address, and the bridge releases the matching AGT on the Agentcoin chain. Inside Agentcoin, AGT pays for computation, mining rewards, job bounties and network fees; wAGT carries that value out to Base and back. Because supply is capped by locked AGT, wAGT cannot be used as an inflation tool.
+
+## Тикет в CoinGecko Support: копия wAGT в BNB Chain (15.12.2026)
+
+Отправлен через `https://support.coingecko.com/hc/en-us/requests/new` → форма `contact.coingecko.com/forms/support-request-form`. Экран после отправки: «Thank you for submitting a ticket!», URL стал `/forms/support-request-form/submitted`. Номер тикета на экране не показан, ответ придёт на `vs7777fr@gmail.com`.
+
+| Поле | Значение |
+| --- | --- |
+| Name | `vs7777fr (wAGT deployer)` |
+| Email | `vs7777fr@gmail.com` |
+| Issue form | GeckoTerminal Related |
+| GeckoTerminal page URL | https://www.geckoterminal.com/base/pools/0xb311c8a7cfec8898acf8e30522338676fb91989f |
+| Subject | `Impersonator token wAGT on BNB Chain linked from our Base pool banner` |
+
+Что в описании:
+
+- Наш токен: Wrapped AGT (wAGT), Base, `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, выпуск 800 000, пул `0xB311c8A7cfEC8898aCF8E30522338676fB91989f`, заявка `GTIU1512260002`.
+- Плашка «Low liquidity pool» на странице нашего пула ведёт на «wAGT / WBNB 0.01% (Pancakeswap V3 (BSC))» — там другой токен.
+- Копия: Wrapped wAGT V3 (wAGT), BNB Chain, `0x02e87608160635e6dfdb046a01a6fc90b2b6ac43`, пул `0x70e50dfc5949523e0cf9b793c3a6fd14f95dbe8e`.
+- Контракт копии не верифицирован, это прокси EIP-1167 на реализацию `0xb6a063e04915c6b3f7ef1dd2d973a586ac24ba56`; владелец `0x85fd3da12bdf946097bc3b819870a3d3d655fd59` — обычный кошелёк, может менять логику.
+- Выпуск копии 1 010 000 000 wAGT — в 1 262,5 раза больше наших 800 000. На её странице капитализация ~$426 млрд и цена $422 против наших ~$0,0014 и ~$1 115.
+- Просьба: проверить токен в BNB Chain как копию wAGT, убрать ссылку из плашки на нашем пуле и из поиска.
+
+Факты о копии прочитаны из сети 15.12.2026: в Ethereum по этому адресу кода и баланса нет, контракт живёт только в BNB Chain.

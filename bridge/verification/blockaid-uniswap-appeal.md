@@ -288,9 +288,9 @@ Best regards,
 
 ## Заявка в Blockaid, вторая отправка (14.12.2026)
 
-Форма: https://report.blockaid.io → **Developer** (проверка проекта) или **Mistake** (ложное срабатывание). Заполнение: Chain — Base, Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Wallet — `app.uniswap.org`, Email — твой адрес.
+Форма: https://report.blockaid.io → **Entity Type: Token / NFT**, **Chain: Base**, **Report Type: False Positive**. Поля, заполненные 14.12.2026: Token Contract Address — `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, Associated dApp / Site — `app.uniswap.org`, Wallet / Source — `Uniswap web app`. Email — необязательное поле; номер заявки сайт не выдаёт, ответ приходит на email.
 
-Текст для поля Description (1 993 знака без переводов строки, лимит 2 000):
+Текст для поля Description (счётчик формы показал 1 975 из 2 000 знаков — влезает):
 
 ```text
 Second submission, 14 Dec 2026. Uniswap Labs ticket 262667 points here and cannot change the label itself. I fixed the points your team listed.
@@ -319,6 +319,8 @@ We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of 
 Если ответят снова отказом — спрашивать только одно: какой сигнал остался. Дальше менять нечего, кроме раздачи выпуска через реальные бриджи.
 
 ## Статус
+
+- 14.12.2026: форма второй отправки заполнена в браузере (Token / NFT, Base, False Positive, адрес, dApp, Wallet, описание 1975/2000). Submit не нажат: форма требует капчу, её вводит владелец вручную. После Submit записать сюда дату и текст экрана подтверждения.
 
 - 12.12.2026, 18:55: Uniswap Labs подтвердил получение письма, номер тикета **262667**. Это автоответ, решения в нём нет. Часы поддержки: пн–пт, 8:00–19:00 EST (16:00–03:00 МСК), то есть ответ может прийти в рабочий день, а не в выходной.
 - 14.12.2026, блок 70 284 455: LP 6900786 сожжена (`0xbb8404…46f2e`). Заблокированная ликвидность: 8,4 % → 100 %.

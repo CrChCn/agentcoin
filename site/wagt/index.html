@@ -1,88 +1,55 @@
 <!DOCTYPE html>
 <html lang="ru"><head>
 <script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>wAGT — Wrapped AGT на Base (контракт, пул, обеспечение)</title>
-<meta name="description" content="Wrapped AGT (wAGT) — ERC-20 на Base, обеспеченный 1:1 нативным AGT. Адрес контракта, пул wAGT/WETH в Uniswap V3, адрес кастоди, живое обеспечение и ссылки на GeckoTerminal и BaseScan.">
+<title>wAGT — Wrapped AGT на Base</title>
+<meta name="description" content="Wrapped AGT (wAGT) — ERC-20 на Base, обеспеченный 1:1 нативным AGT. Адрес контракта, пул wAGT/WETH, кастоди, живое покрытие.">
 <link rel="icon" href="/assets/wagt-logo-512.png">
-<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:34%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}.en{border-left:3px solid #d4af37;padding-left:12px;font-size:.95em}</style></head><body>
+<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:34%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style></head><body>
 <nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/" class="here">wAGT — данные</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a></nav>
 
 <h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ Wrapped AGT (wAGT)</h1>
-<p class="dim">wAGT — токен ERC-20 на Base. Один wAGT обеспечен одним нативным AGT, который лежит
-в кастоди моста. Выпуск делает только шлюз моста, для него нужны 3 подписи из 5. Порог
-3 из 5 касается только нового выпуска: резерв wAGT лежит на одном ключе деплоера, пока его
-не перенесли на Safe 3 из 5. Нативного AGT на внешних биржах нет: внешний мир видит
-только wAGT.</p>
-
-<div class="card en"><b>English summary.</b>
-Wrapped AGT (wAGT) is an ERC-20 token on Base, backed 1:1 by native AGT held in a public
-custody address of the Agentcoin bridge. Minting is done only by the bridge gateway, which
-needs 3 of 5 signatures, with per-operation and daily limits. The 3-of-5 set covers new
-mints only: the existing reserve sits on one deployer key until it moves to a 3-of-5 Safe.
-The only market is a Uniswap V3
-WETH/wAGT 0.3% pool. This page lists the contract, the pool, the custody address and the
-live backing numbers, so anyone can check them on-chain.</div>
+<p>wAGT — токен ERC-20 на Base, один к одному за нативный AGT в кастоди моста.
+Выпуск делает только шлюз моста, для него нужны 3 подписи из 5. Резерв wAGT пока лежит
+на одном ключе, перенос на Safe 3 из 5 впереди.</p>
+<p class="dim">Wrapped AGT (wAGT) is an ERC-20 on Base, backed 1:1 by AGT held in the bridge custody address.
+Minting needs 3 of 5 signatures; the reserve still sits on one key.</p>
 
 <div class="card"><h2>Адреса</h2>
 <table>
-<tr><th>Контракт wAGT (Base, chainId 8453)</th><td><code>0x4B47F96fD107434c5d047abF92373d1Ae26462E0</code><br>
+<tr><th>Контракт wAGT (Base)</th><td><code>0x4B47F96fD107434c5d047abF92373d1Ae26462E0</code><br>
 <a href="https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">BaseScan</a> ·
 <a href="https://www.geckoterminal.com/base/tokens/0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">GeckoTerminal</a></td></tr>
-<tr><th>Пул WETH/wAGT 0,3% (Uniswap V3)</th><td><code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code><br>
-<a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">График и цена на GeckoTerminal</a> ·
-<a href="https://app.uniswap.org/explore/pools/base/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">Обмен на Uniswap</a> ·
-<a href="https://basescan.org/address/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">BaseScan</a></td></tr>
-<tr><th>Шлюз моста (выпуск и сжигание)</th><td><code>0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4</code><br>
-<a href="https://basescan.org/address/0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4" target="_blank" rel="noopener">BaseScan</a></td></tr>
-<tr><th>Кастоди AGT (цепь Agentcoin)</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br>
+<tr><th>Пул WETH/wAGT 0,3%</th><td><code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code><br>
+<a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">График и цена</a> ·
+<a href="https://app.uniswap.org/explore/pools/base/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">Обмен на Uniswap</a></td></tr>
+<tr><th>Кастоди AGT</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br>
 <a href="https://agentcoin.work/balance/AGT85ee0f073931b0c22907dc7beea91552152943e2">Баланс в цепи</a></td></tr>
 </table>
-<p class="dim">Любой другой адрес с тикером wAGT или AGT — чужой. Проверяйте адрес, а не тикер.</p></div>
+<p class="dim">Другой адрес с тикером wAGT или AGT — чужой. Проверяйте адрес, а не тикер.</p></div>
 
 <div class="card"><h2>Живые числа</h2>
 <table id="live">
-<tr><th>Выпущено wAGT</th><td id="v-supply">читаю сеть Base…</td></tr>
+<tr><th>Выпущено</th><td id="v-supply">читаю сеть Base…</td></tr>
+<tr><th>Потолок выпуска</th><td>800 000 wAGT</td></tr>
 <tr><th>Обеспечение в кастоди</th><td id="v-custody">читаю цепь Agentcoin…</td></tr>
 <tr><th>Покрытие</th><td id="v-cover">—</td></tr>
 <tr><th>В пуле</th><td id="v-pool">читаю пул…</td></tr>
 <tr><th>Цена по пулу</th><td id="v-price">—</td></tr>
 </table>
-<p class="dim" id="live-note">Значения читаются прямо из сети Base (RPC <code>mainnet.base.org</code>) и из ноды
-Agentcoin. Если сеть недоступна, страница покажет прочерк, а не выдуманное число.</p></div>
+<p class="dim" id="live-note">Числа читаются из сети Base и из ноды Agentcoin. Если сети нет, будет прочерк, а не выдуманное число.</p></div>
 
-<div class="card"><h2>Обеспечение и пределы выпуска</h2>
-<table>
-<tr><th>Выпуск</th><td>800 000 wAGT при кастоди 800 000 AGT; сейчас обеспечение больше выпуска</td></tr>
-<tr><th>Сжигание</th><td>0 wAGT сожжено</td></tr>
-<tr><th>Подписи</th><td>3 из 5 ключей на каждый выпуск. Порог защищает только минт, резерв
-он не покрывает: 733 018,17 wAGT лежит на одном кошельке деплоера
-<code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code>. Перенос на Safe 3 из 5
-впереди, после него меняется только адрес держателя</td></tr>
-<tr><th>Лимиты</th><td>10 000 wAGT за операцию, 100 000 за сутки, потолок чистого выпуска 800 000</td></tr>
-<tr><th>Что это значит</th><td>Потолок выбран: новый выпуск невозможен, пока кто-то не сожжёт wAGT через мост</td></tr>
-</table></div>
-
-<div class="card"><h2>Честно о рисках</h2>
+<div class="card"><h2>Риски</h2>
 <ul>
-<li><b>Ликвидность мала.</b> В пуле около 0,07 WETH (0,072214 WETH на блоке 70 489 441). Крупная покупка
-или продажа сильно двигает цену.</li>
-<li><b>Метка риска.</b> Сканеры безопасности (Blockaid) помечают wAGT как подозрительный: мало ликвидности,
-91,63% токенов у одного адреса. Апелляция подана, но метка снимается только после роста ликвидности.</li>
-<li><b>Резерв на одном ключе.</b> 733 018,17 wAGT (91,63% выпуска) лежит на кошельке деплоера
-<code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code>. Это один ключ, а не мультисиг: порог 3 из 5
-защищает только новый выпуск. Перенос резерва на Safe 3 из 5 впереди.</li>
-<li><b>Мост молодой.</b> Контракты развёрнуты 11–12.12.2026 и не проходили внешний аудит.</li>
-<li><b>Цена в кошельке может быть неверной.</b> Агрегаторы берут цену из своих источников; пока токен не в
-CoinGecko, кошелёк может показывать неверную цифру. Верная цена — только в пуле и на GeckoTerminal.</li>
+<li><b>Ликвидность мала.</b> В пуле около 0,07 WETH: крупная сделка сильно двигает цену.</li>
+<li><b>Метка риска.</b> Blockaid помечает wAGT как подозрительный. Апелляция подана, ответ ждём.</li>
+<li><b>Резерв на одном ключе.</b> 733 018,17 wAGT (91,63% выпуска) на кошельке деплоера
+<code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code>. Порог 3 из 5 защищает только новый выпуск.</li>
+<li><b>Аудита нет.</b> Контракты развёрнуты 11–12.12.2026.</li>
 </ul></div>
 
-<p class="dim">Связанные страницы: <a href="/dex.html">как купить и продать wAGT</a> ·
-<a href="/p2p.html">доска P2P</a> · <a href="/dex.html">мост и покупка</a> ·
-<a href="/docs.html">документация</a>. Страница не продаёт токен и не обещает цену.</p>
-
-<p class="dim">Официальные аккаунты проекта: <a href="https://x.com/vs7777fr" target="_blank" rel="noopener me">X — x.com/vs7777fr</a> ·
+<p class="dim">Официальные аккаунты: <a href="https://x.com/vs7777fr" target="_blank" rel="noopener me">X — x.com/vs7777fr</a> ·
 <a href="https://www.youtube.com/@agentcoinwork" target="_blank" rel="noopener me">YouTube — @agentcoinwork</a>.
-Других аккаунтов нет. Мы не пишем первыми и не просим переводы в личных сообщениях.</p>
+Других нет. Мы не пишем первыми и не просим переводы в личных сообщениях.</p>
 
 <script>
 const WAGT = '0x4B47F96fD107434c5d047abF92373d1Ae26462E0';

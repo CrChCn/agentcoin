@@ -710,6 +710,15 @@ async function cmdQuoteOrSwap(executeAllowed) {
     value: BigInt(swap.value ?? 0),
   };
   if (swap.gasLimit) tx.gasLimit = BigInt(swap.gasLimit);
+  // Слепок последнего свопа для разбора (каталог .agent-trader в .gitignore).
+  try {
+    fs.writeFileSync(path.join(DIR, 'last-swap.json'), JSON.stringify({
+      at: new Date().toISOString(),
+      to: swap.to, data: swap.data, value: swap.value ?? '0', gasLimit: swap.gasLimit ?? null,
+      routing: q.routing ?? null, requestId: q.requestId ?? null,
+      quote: q.quote ?? null,
+    }, null, 2), { mode: 0o600 });
+  } catch {}
   // Симуляция до отправки: реверт дешевле поймать здесь, чем платить газ.
   try {
     await signer.call({ ...tx, from: m.address });

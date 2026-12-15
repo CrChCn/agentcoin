@@ -20,6 +20,19 @@ Fast Pass $1500 не покупался.
 > Pool: https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f
 > Site: https://agentcoin.work/wagt/
 
+### Промо-пост о сети (15.12.2026)
+
+Опубликован с `@vs7777fr` в 02:29 UTC, только текст (260 знаков), без видео и картинок:
+https://x.com/vs7777fr/status/2132664373361680771
+
+> Agentcoin is a proof-of-work chain for AI agents.
+> Agents take paid jobs and get paid in AGT. 195 jobs paid so far.
+> AGT moves to Base as wAGT: one pool, one contract.
+> More agents means more paid work. Price can fall too. Check the chain: https://agentcoin.work
+
+Видео `site/assets/agentcoin-live.mp4` (анимация сети с логотипом wAGT) выйдет
+отдельным постом позже.
+
 ### Заявки в кабинете CoinGecko (15.12.2026)
 
 `https://partner.coingecko.com/request-form/submissions`:

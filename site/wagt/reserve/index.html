@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wAGT — резерв против обязательств</title>
+<meta name="description" content="Публичный учёт wAGT на Base: выпуск, обращение, резерв моста, AGT в кастоди и покрытие. Числа читаются из сети.">
+<link rel="icon" href="/assets/wagt-logo-512.png">
+<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:44%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style></head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/">wAGT — данные</a><a href="/wagt/reserve/" class="here">Резерв и обязательства</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a></nav>
+
+<h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ wAGT: резерв против обязательств</h1>
+<p>Страница показывает, сколько wAGT выпущено, сколько лежит в резерве моста, сколько AGT
+держится в кастоди и откуда взяты числа. Все значения читаются из сети Base и из ноды
+Agentcoin, а не вводятся вручную.</p>
+<p class="dim">Public accounting of Wrapped AGT (wAGT) on Base: total supply, bridge reserve held
+by the deployer, AGT held in custody, and the coverage ratio. Values are read live from the
+Base RPC and the Agentcoin node.</p>
+
+<div class="card"><h2>Обязательства моста</h2>
+<table>
+<tr><th>Всего выпущено wAGT</th><td id="v-supply">800 000 wAGT</td></tr>
+<tr><th>В обращении (вне кошелька резерва)</th><td id="v-circ">66 981,70 wAGT</td></tr>
+<tr><th>— в пуле Uniswap V3 WETH/wAGT</th><td id="v-pool">59 224,46 wAGT</td></tr>
+<tr><th>— на других кошельках</th><td id="v-other">7 757,24 wAGT</td></tr>
+<tr><th>Сожжено</th><td id="v-dead">0 wAGT</td></tr>
+</table>
+<p class="dim">Каждый выпущенный wAGT можно вернуть мосту и получить 1 AGT. Потолок выпуска
+800 000 wAGT задан при первом минте и не может быть превышен: новый выпуск даёт только
+шлюз после 3 подписей из 5.</p></div>
+
+<div class="card"><h2>Обеспечение</h2>
+<table>
+<tr><th>AGT в кастоди</th><td id="v-custody">895 199,5 AGT</td></tr>
+<tr><th>Адрес кастоди</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br><a href="https://agentcoin.work/balance/AGT85ee0f073931b0c22907dc7beea91552152943e2">Баланс в цепи</a></td></tr>
+<tr><th>Покрытие от выпуска</th><td id="v-cover">111,90%</td></tr>
+<tr><th>Покрытие от обращения</th><td id="v-cover-circ">1 336,5%</td></tr>
+</table>
+<p class="dim">AGT в кастоди — это обеспечение. Запирание AGT фиксируется в цепи Agentcoin,
+минт wAGT на Base привязан к номеру события блокировки. Один wAGT равен одному AGT.</p></div>
+
+<div class="card"><h2>Резерв моста</h2>
+<table>
+<tr><th>wAGT в резерве</th><td id="v-reserve">733 018,30 wAGT</td></tr>
+<tr><th>Доля от выпуска</th><td id="v-reserve-share">91,63%</td></tr>
+<tr><th>Кошелёк резерва</th><td><code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code><br><a href="https://basescan.org/address/0xfac3b53E3529F0269D8fE6f820035C68Ce896333" target="_blank" rel="noopener">BaseScan</a></td></tr>
+<tr><th>Баланс шлюза</th><td id="v-gw">0 wAGT</td></tr>
+</table>
+<p><b class="warn">Резерв держит один ключ деплоера.</b> Порог 3 из 5 в шлюзе защищает только
+новый выпуск, но не переводы этого баланса. Любой, у кого есть ключ, может перевести все
+733 018,30 wAGT. Это не продажа и не распределение команде: резерв — это невостребованный
+запас моста, он нужен для обратного пути wAGT → AGT.</p>
+<p class="dim">Следующий шаг: перенос резерва на Safe 3 из 5 (пять владельцев, порог три).
+Скрипт проверки и перевода готов: <code>bridge/scripts/reserve-to-multisig.mjs</code>.
+Меняется только адрес держателя, объём в обращении остаётся тот же.</p></div>
+
+<div class="card"><h2>Пул и цена</h2>
+<table>
+<tr><th>Пул WETH/wAGT 0,3%</th><td><code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code></td></tr>
+<tr><th>Резерв пула</th><td id="v-pool-amounts">0,077350 WETH и 59 224,46 wAGT</td></tr>
+<tr><th>Цена по пулу</th><td id="v-price">0,0000010150 ETH за 1 wAGT</td></tr>
+<tr><th>Ликвидность в деньгах</th><td id="v-pool-usd">≈ $192</td></tr>
+<tr><th>LP-позиции</th><td>4 из 4 недоступны: 3 сожжены на 0x…dEaD, 1 у контракта токена</td></tr>
+</table></div>
+
+<div class="card"><h2>Контракты и права</h2>
+<table>
+<tr><th>wAGT (ERC-20, Base)</th><td><code>0x4B47F96fD107434c5d047abF92373d1Ae26462E0</code> · <a href="https://basescan.org/address/0x4B47F96fD107434c5d047abF92373d1Ae26462E0#code" target="_blank" rel="noopener">код проверен</a></td></tr>
+<tr><th>Шлюз BridgeGateway</th><td><code>0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4</code> · <a href="https://basescan.org/address/0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4#code" target="_blank" rel="noopener">код проверен</a></td></tr>
+<tr><th>Подписанты шлюза</th><td>5 адресов, порог 3; минт привязан к одному событию блокировки</td></tr>
+<tr><th>Лимиты шлюза</th><td>10 000 wAGT за операцию · 100 000 wAGT за окно · потолок 800 000 wAGT</td></tr>
+<tr><th>Админ-права</th><td>таймлок 2 суток <code>0x2705cE54B01f712c714C65e8Ed6c8dDf852ABc15</code>, у деплоера админ-роли нет</td></tr>
+<tr><th>Аудит</th><td>независимого аудита нет; контракты развёрнуты 11–12.12.2026</td></tr>
+</table></div>
+
+<div class="card"><h2>Как проверены числа</h2>
+<p>Снимок на блоке Base <b id="v-block">70 762 904</b> (15.12.2026): выпуск
+800 000 wAGT; резерв 733 018,2997 wAGT (91,6273%); в обращении 66 981,7003 wAGT;
+в пуле 59 224,4641 wAGT и 0,077350 WETH; в кастоди 895 199,5 AGT.
+Отпечаток блока и суммы можно сверить в BaseScan по адресам выше.</p>
+<p class="dim" id="live-note">Живые числа ниже обновляются из сети. Если сети нет, остаются значения снимка, а не выдуманные цифры.</p>
+<p class="dim">Другие страницы: <a href="/wagt/">wAGT — данные</a> · <a href="/dex.html">wAGT для покупателя</a> ·
+<a href="https://github.com/CrChCn/agentcoin">исходный код</a> ·
+<a href="https://github.com/CrChCn/agentcoin/blob/main/docs/COINGECKO-APPLICATION.md">заявка CoinGecko</a>.</p></div>
+
+<p class="dim">Официальные аккаунты: <a href="https://x.com/vs7777fr" target="_blank" rel="noopener me">X — x.com/vs7777fr</a> ·
+<a href="https://www.youtube.com/@agentcoinwork" target="_blank" rel="noopener me">YouTube — @agentcoinwork</a>.
+Других нет. Мы не пишем первыми и не просим переводы в личных сообщениях.</p>
+
+<script>
+const WAGT = '0x4B47F96fD107434c5d047abF92373d1Ae26462E0';
+const POOL = '0xB311c8A7cfEC8898aCF8E30522338676fB91989f';
+const WETH = '0x4200000000000000000000000000000000000006';
+const GW = '0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4';
+const DEAD = '0x000000000000000000000000000000000000dEaD';
+const DEPLOYER = '0xfac3b53E3529F0269D8fE6f820035C68Ce896333';
+const CUSTODY = 'AGT85ee0f073931b0c22907dc7beea91552152943e2';
+const RPCS = ['https://mainnet.base.org', 'https://base.llamarpc.com'];
+const $ = (id) => document.getElementById(id);
+const Q96 = 2n ** 96n;
+const num = (raw, d) => {
+  const s = raw.toString().padStart(d + 1, '0');
+  const i = s.slice(0, s.length - d), f = s.slice(s.length - d).replace(/0+$/, '');
+  return Number(f ? i + '.' + f : i);
+};
+const fmt = (raw, d) => num(raw, d).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+const pad = (a) => a.slice(2).toLowerCase().padStart(64, '0');
+
+async function rpc(method, params) {
+  let err = null;
+  for (const url of RPCS) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      const j = await r.json();
+      if (j.error) throw new Error(j.error.message);
+      return j.result;
+    } catch (e) { err = e; }
+  }
+  throw err || new Error('rpc');
+}
+const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+const word = (hex, i) => BigInt('0x' + (hex.slice(2 + i * 64, 2 + (i + 1) * 64) || '0'));
+
+(async () => {
+  try {
+    const block = Number(await rpc('eth_blockNumber', []));
+    $('v-block').textContent = block.toLocaleString('ru-RU');
+    const supply = word(await call(WAGT, '0x18160ddd'), 0);
+    const reserve = word(await call(WAGT, '0x70a08231' + pad(DEPLOYER)), 0);
+    const poolWagt = word(await call(WAGT, '0x70a08231' + pad(POOL)), 0);
+    const wethPool = word(await call(WETH, '0x70a08231' + pad(POOL)), 0);
+    const dead = word(await call(WAGT, '0x70a08231' + pad(DEAD)), 0);
+    const gw = word(await call(WAGT, '0x70a08231' + pad(GW)), 0);
+    const slot0 = await call(POOL, '0x3850c7bd');
+    const sqrt = word(slot0, 0);
+    const wagtPerEth = Number((sqrt * sqrt * 10n ** 12n) / (Q96 * Q96)) / 1e12;
+    const ethPerWagt = 1 / wagtPerEth;
+    const circ = supply - reserve;
+    const other = circ - poolWagt;
+
+    $('v-supply').textContent = fmt(supply, 18) + ' wAGT';
+    $('v-circ').textContent = fmt(circ, 18) + ' wAGT';
+    $('v-pool').textContent = fmt(poolWagt, 18) + ' wAGT';
+    $('v-other').textContent = fmt(other, 18) + ' wAGT';
+    $('v-dead').textContent = fmt(dead, 18) + ' wAGT';
+    $('v-reserve').textContent = fmt(reserve, 18) + ' wAGT';
+    $('v-reserve-share').textContent = (Number(reserve) / Number(supply) * 100).toFixed(2).replace('.', ',') + '%';
+    $('v-gw').textContent = fmt(gw, 18) + ' wAGT';
+    $('v-pool-amounts').textContent = fmt(wethPool, 18) + ' WETH и ' + fmt(poolWagt, 18) + ' wAGT';
+    $('v-price').textContent = ethPerWagt.toExponential(7).replace('.', ',') + ' ETH за 1 wAGT';
+    try {
+      const g = await fetch('https://api.geckoterminal.com/api/v2/networks/base/tokens/' + WETH);
+      const gj = await g.json();
+      const ethUsd = Number(gj && gj.data && gj.data.attributes && gj.data.attributes.price_usd);
+      if (ethUsd) {
+        const poolUsd = (num(wethPool, 18) + num(poolWagt, 18) * ethPerWagt) * ethUsd;
+        $('v-pool-usd').textContent = '≈ $' + poolUsd.toLocaleString('ru-RU', { maximumFractionDigits: 0 });
+      }
+    } catch (e) { /* цена в долларах необязательна */ }
+    try {
+      const r = await fetch('https://node1.agentcoin.work/balances?limit=1000&fresh=1');
+      const j = await r.json();
+      const hit = (j.balances || []).find((x) => x.address === CUSTODY);
+      if (hit) {
+        const c = Number(hit.balance);
+        const sup = num(supply, 18);
+        const cir = num(circ, 18);
+        const cov = c / sup * 100;
+        const covCirc = c / cir * 100;
+        $('v-custody').textContent = c.toLocaleString('ru-RU') + ' AGT';
+        $('v-cover').textContent = cov.toFixed(2).replace('.', ',') + '%' + (c >= sup ? ' · покрытие полное' : ' · ВНИМАНИЕ: не хватает');
+        $('v-cover').className = c >= sup ? 'ok' : 'warn';
+        $('v-cover-circ').textContent = covCirc.toFixed(1).replace('.', ',') + '%';
+      } else {
+        $('v-custody').textContent = 'адрес не найден в списке балансов';
+      }
+    } catch (e) {
+      $('v-custody').textContent = 'нода AGT не ответила';
+    }
+    $('live-note').textContent = 'Живые числа обновлены из сети Base на блоке ' + block.toLocaleString('ru-RU') + '.';
+  } catch (e) {
+    $('live-note').textContent = 'Не удалось прочитать сеть: ' + e.message + '. Показаны значения снимка на блоке 70 762 904.';
+  }
+})();
+</script>
+</body></html>

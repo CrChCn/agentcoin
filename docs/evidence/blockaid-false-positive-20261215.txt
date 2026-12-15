@@ -1,0 +1,16 @@
+Blockaid false-positive report — wAGT on Base
+Submitted at (UTC): 2026-12-15T14:12:00Z (approx.)
+Form: https://report.blockaid.io/ (Token / NFT, Base, False Positive)
+Endpoint: POST https://report.blockaid.io/api/submitAddressForm
+Address: 0x4B47F96fD107434c5d047abF92373d1Ae26462E0
+Chain: base
+Classification requested: Benign
+Wallet: MetaMask
+Domain: agentcoin.work
+Reporter: vs7777fr@gmail.com
+Description: 1240 characters (facts: supply 800,000 wAGT; reserve 738,960.1 wAGT (92.37%)
+on 0xfac3b53E3529F0269D8fE6f820035C68Ce896333; pool 47,517.19 wAGT + 0.0894 WETH;
+LP 100% locked/burned; custody 895,199.5 AGT; verified code; 2-day timelock;
+https://agentcoin.work/wagt/reserve/).
+Response: HTTP 200 OK
+Body: OK

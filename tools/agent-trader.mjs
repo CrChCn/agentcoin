@@ -298,6 +298,9 @@ async function uni(endpoint, body) {
     // Прямой approve → transferFrom вместо Permit2: серверному боту не нужно
     // подписывать EIP-712 на каждый своп, меньше состояний — меньше ошибок.
     'x-universal-router-version': '2.0',
+    // Без этого API выдаёт approve на Permit2 и calldata, которая без подписи EIP-712
+    // ревертится (своп 1 USDC, блок 70 681 717). С заголовком — прямой approve роутеру.
+    'x-permit2-disabled': 'true',
     // Атрибуция агентского трафика. На поведение не влияет, только аналитика.
     // Формат строго по SKILL swap-integration v1.6.0.
     'x-agent-info': JSON.stringify({
@@ -703,6 +706,12 @@ async function cmdQuoteOrSwap(executeAllowed) {
     value: BigInt(swap.value ?? 0),
   };
   if (swap.gasLimit) tx.gasLimit = BigInt(swap.gasLimit);
+  // Симуляция до отправки: реверт дешевле поймать здесь, чем платить газ.
+  try {
+    await signer.call({ ...tx, from: m.address });
+  } catch (e) {
+    die('симуляция свопа не прошла: ' + String(e?.shortMessage || e?.reason || e?.message || e).slice(0, 200));
+  }
   const sent = await signer.sendTransaction(tx);
   console.log('отправлено: ' + sent.hash);
   const rc = await sent.wait();

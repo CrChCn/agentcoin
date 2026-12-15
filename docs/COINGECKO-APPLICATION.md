@@ -368,3 +368,18 @@ wAGT gives AGT holders a way to use their balance on Base. It can be swapped for
 - Просьба: пометить контракты в BNB Chain как подделки, скрыть их пулы и убрать их из подсказки на странице нашего пула.
 
 Статус в кабинете `partner.coingecko.com`: `CL1412260044` и `GTIU1512260002` — Pending (проверено 15.12.2026).
+
+## Проверка статусов 15.12.2026, 10:44 UTC (13:44 МСК)
+
+| Что | Результат |
+| --- | --- |
+| Кабинет CoinGecko, `CL1412260044` | **Pending** — без изменений |
+| Кабинет CoinGecko, `GTIU1512260002` | **Pending** — без изменений |
+| Почта `vs7777fr@gmail.com`, поиск «coingecko» | 4 письма, новых нет. Последнее — подтверждение тикета **#31372** в 09:46. Ответа на повторное письмо (11:34) нет |
+| GeckoTerminal API, наш пул | Цена `$0,001394`, резерв `$190,27`, FDV `$1 115,54`, 24 ч: 5 покупок, 2 продажи, 4 кошелька. Без изменений |
+| Uniswap, страница токена (без кошелька, ru, EUR) | Цена `0,00131 €`, −3,64 % за сутки, TVL `77,68 €`, FDV `1,0 тыс. €`. У цены только метка «Низкая достоверность». Слов «подозрительный», «suspicious», «риск», «blockaid» в тексте страницы нет |
+| Uniswap Data API, `GetToken` | Вердикт **Warning** (без изменений). Признаки: `IMPERSONATOR_LOW_CONFIDENCE`, `UNSTABLE_TOKEN_PRICE`, `EXIT_SCAM_RISK`, `CONCENTRATED_SUPPLY_DISTRIBUTION`, `IS_MINTABLE`, `VERIFIED_CONTRACT`, `EXTERNAL_FUNCTIONS`. Цена `$0,0014045`, `confidenceScore` 0,00181 |
+
+Что изменилось в Uniswap Data API с 12.12.2026: пропал признак `INSUFFICIENT_LOCKED_LIQUIDITY`, появился `EXTERNAL_FUNCTIONS`. Вердикт всё ещё `Warning`.
+
+MetaMask напрямую не открывал (расширение кошелька не трогал). По письму Blockaid от 15.12.2026 11:15 вердикт не снят, значит метка «Подозрительный» в MetaMask остаётся; проверить её может только владелец в кошельке.

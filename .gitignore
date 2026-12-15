@@ -121,3 +121,7 @@ bridge/.signers.env
 bridge/.admin.env
 bridge/.treasury.env
 bridge/deployments/relay-state.json
+
+# Торговый адаптер: keystore, пароль, журнал, слепки свопов — никогда в git
+.agent-trader/
+.agent-trader-selftest-*/

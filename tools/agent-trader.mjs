@@ -615,7 +615,7 @@ async function cmdQuoteOrSwap(executeAllowed) {
   const execute = executeAllowed && requireExecutable();
 
   let usdAmount = Number(arg('usd', ''));
-  if (!Number.isFinite(usdAmount)) usdAmount = null;
+  if (!Number.isFinite(usdAmount) || usdAmount <= 0) usdAmount = null;
   if (usdAmount == null && tIn.key === 'usdc') usdAmount = Number(amount);
 
   console.log(`[${execute ? 'EXECUTE' : 'dry-run'}] ${amount} ${tIn.symbol} → ${tOut.symbol} на Base`);

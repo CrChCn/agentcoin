@@ -23,6 +23,10 @@ MetaMask показывает для wAGT: «Подозрительный ток
   `0x4B47F96fD107434c5d047abF92373d1Ae26462E0`, кошелёк MetaMask, описание с
   фактами и ссылкой на страницу учёта. Ответ формы: HTTP 200, «OK».
   Запись: `docs/evidence/blockaid-false-positive-20261215.txt`.
+- 15.12.2026: проверены данные цены на GeckoTerminal (`price_usd` 0,0014365, FDV $1 149,
+  резерв пула $67,5, том 24 ч $26,5) и DexScreener (`priceUsd` 0,001429, FDV/кап.
+  $1 143, ликвидность $191,52, 6 покупок и 1 продажа за 24 ч). Цена BaseScan
+  $0.00 — это неверное округление/отсутствие данных у обозревателя, а не нулевая цена.
 - На странице `/wagt/reserve/` добавлен блок «Почему кошелёк показывает
   предупреждение».
 
@@ -66,6 +70,42 @@ https://basescan.org/contactus?id=4 → «2.a. Update Token Info». Нужны: 
 на кошельке моста, ликвидность заблокирована, обеспечение 111,90%, страница учёта
 https://agentcoin.work/wagt/reserve/. Просить пересмотреть метку «Suspicious» и
 подсказать, какие данные добавить в профиль токена.
+
+Почему на BaseScan цена $0.00 и пустая капитализация: обозреватель не подтягивает
+цену из маленького пула Uniswap V3. По данным сети и агрегаторов на 15.12.2026:
+цена wAGT ≈ $0,00143; пул 47 517,19 wAGT + 0,089377 WETH, ликвидность ≈ $192;
+капитализация по цене пула ≈ $1 143–1 149. GeckoTerminal и DexScreener цену
+показывают. Держателей 11 — для нового токена это нормально (деплоер, пул,
+подписанты, несколько кошельков).
+
+Готовый текст для «Update Token Info» (добавить к заявке):
+
+```
+Token: Wrapped AGT (wAGT), Base, 0x4B47F96fD107434c5d047abF92373d1Ae26462E0
+
+Please add/update token information and review the token profile:
+- Name: Wrapped AGT, symbol: wAGT, decimals: 18, total supply: 800,000 wAGT
+- Website: https://agentcoin.work/wagt/
+- Public accounting: https://agentcoin.work/wagt/reserve/
+- Whitepaper: https://agentcoin.work/docs/WHITEPAPER-AGENTS.md
+- Repository: https://github.com/CrChCn/agentcoin
+- X: https://x.com/vs7777fr
+- YouTube: https://www.youtube.com/@agentcoinwork
+- Logo: https://agentcoin.work/assets/wagt-logo-512.png
+- Market: Uniswap V3 WETH/wAGT 0.3% pool 0xB311c8A7cfEC8898aCF8E30522338676fB91989f
+  (price on 15 Dec 2026 about $0.00143 at ETH $1,390; liquidity about $192;
+  100% of LP positions are locked/burned)
+- wAGT is a 1:1 wrapped representation of AGT, secured by 895,199.5 AGT in
+  Agentcoin custody (111.9% of wAGT supply).
+
+Please also review the automated "Suspicious" token warning: the supply concentration
+(92.37% in the bridge reserve) and low pool liquidity are disclosed on the accounting
+page; the reserve is used for redemptions wAGT -> AGT and is not for sale.
+We filed a false-positive report with Blockaid on 15 Dec 2026.
+
+Regards,
+Agentcoin team — vs7777fr@gmail.com — https://agentcoin.work
+```
 
 ### 3. Что реально меняет флаги (нужны транзакции и ваше «да»)
 

@@ -390,9 +390,15 @@ We cannot show a factory: wAGT is our own bridged asset, not a wrapped asset of 
 | Описание | 584 из 2000 знаков (текст из `docs/TOKEN-LISTING.md`) |
 | CTO | No |
 
-Осталось: выбрать Network = Base, до 5 категорий (Ai, Ai Agents, Mining), шаг 2 (логотип,
-соцсети, email), затем Submit. Правило CoinGecko: после листинга на CoinGecko информация
-обновляется только через CoinGecko, поэтому подать лучше до листинга.
+Заполнено 15.12.2026: Network = Base, шаг 2 — X `vs7777fr`, YouTube `agentcoinwork`,
+GitHub `CrChCn`, Remarks с ссылками, согласие с проверкой данных, файлы `wagt-logo-200.png`
+и `wagt-banner-1360x430.png`, ответ про обратную ссылку — Yes (ссылка на GeckoTerminal есть
+на `/wagt/`). Fast Pass $200 не выбран.
+
+Осталось: галочка hCaptcha «Я человек» и кнопка Submit Request. Капчу решает владелец.
+
+Правило CoinGecko: после листинга на CoinGecko информация обновляется только через CoinGecko,
+поэтому подать лучше до листинга.
 
 ## Статус
 

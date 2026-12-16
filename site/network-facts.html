@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGENTCOIN — факты сети: скорость, комиссия, приватность, объём</title>
+<meta name="description" content="Честные факты сети Agentcoin: скорость блока 30–60 секунд, комиссия 0, приватность переводов отсутствует, замер размера блока и tx/с на 16.12.2026.">
+<style>
+body{font-family:system-ui,sans-serif;background:#0b111c;color:#e8edf5;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}
+a{color:#e8b923}
+h1{font-size:clamp(22px,4vw,34px);margin:8px 0}
+h2{font-size:16px;color:#ffd75e;margin:0 0 10px}
+.card{border:1px solid #24314a;border-radius:14px;padding:16px 18px;margin:14px 0;background:#131c2b}
+.dim{color:#8b93a1}
+.bad{color:#ffb4b4}
+.ok{color:#7dffa8}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{border-bottom:1px solid #24314a;padding:7px 4px;text-align:left;vertical-align:top}
+th{color:#8b93a1;font-weight:normal}
+code{font-family:ui-monospace,monospace;background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.93em}
+.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}
+.modnav b{color:#d4af37;margin-right:2px}
+.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #24314a;border-radius:7px;background:#0b111c}
+.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+.foot{font-size:12px;color:#8b93a1;margin-top:18px}
+</style></head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/status">Статус</a><a href="/network.html">Сеть</a><a href="/swap-calc.html">Своп</a><a href="/network-facts.html" class="here">Факты сети</a><a href="/docs.html">Документация</a></nav>
+
+<h1>AGENTCOIN — факты сети</h1>
+<p class="dim">Замер 16.12.2026. Коротко: что сеть делает сегодня и чего не делает. Это не обещание будущих возможностей.</p>
+
+<div class="card">
+<h2>Скорость и комиссия</h2>
+<table>
+<tr><th>Цель по времени блока</th><td>30 с</td></tr>
+<tr><th>Средний интервал в замере</th><td>35,6 с (последние 100 блоков)</td></tr>
+<tr><th>Платёж попадает в блок</th><td>обычно за 30–60 с после отправки</td></tr>
+<tr><th>Комиссия протокола</th><td><span class="ok">0</span> — поля fee в транзакции нет; при переполнении мемпула вытесняется более старая транзакция</td></tr>
+<tr><th>Мгновенность</th><td class="bad">нет: это время до блока, а не мгновенный платёж. Каналы микроплатежей пока только в дизайне</td></tr>
+<tr><th>Финальность</th><td>вероятностная (PoW). Один блок не гарантирует необратимость</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h2>Приватность</h2>
+<p><span class="bad"><b>Приватности переводов нет.</b></span> В блоке видны адрес отправителя, адрес получателя, сумма, nonce и memo.</p>
+<p>LSAG-подпись доказывает владение ключом, но не скрывает участников и суммы. Stealth-адресов, ring signatures для переводов, скрытых сумм и shielded-пула нет.</p>
+<p class="dim">Для приватных переводов нужна переработка на UTXO и отдельный протокол с аудитом. Это не сделано.</p>
+</div>
+
+<div class="card">
+<h2>Объём: реальный замер</h2>
+<p class="dim">Высоты 112 199–112 298 · 12:44:47–13:43:30 UTC · окно 3 523 с. Размер блока = <code>JSON.stringify({header,txs})</code>, как в <code>core.mjs</code>. Пользовательские транзакции — все, кроме coinbase.</p>
+<table>
+<tr><th>Блоков в замере</th><td>100</td></tr>
+<tr><th>Средний размер блока</th><td>501 байт (мин. 478, макс. 1019)</td></tr>
+<tr><th>Всего транзакций</th><td>104: 100 coinbase + 4 пользовательские</td></tr>
+<tr><th>Среднее на блок</th><td>1,04 tx, из них 0,04 пользовательских</td></tr>
+<tr><th>Пользовательские tx в секунду</th><td>0,0011 tx/s</td></tr>
+<tr><th>Все tx в секунду</th><td>0,0295 tx/s</td></tr>
+<tr><th>Блоков с пользовательской tx</th><td>4 из 100</td></tr>
+<tr><th>Лимит блока</th><td>1 000 000 байт и 10 000 tx (активация A1 на высоте 63 500)</td></tr>
+<tr><th>Лимит мемпула</th><td>10 000 tx и 64 МБ</td></tr>
+<tr><th>Теоретический потолок при 30 с</th><td>~33 КБ/с, до ~333 tx/с. На практике блоки почти пустые</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h2>Чего сеть не обещает</h2>
+<ul>
+<li>Не является приватной валютой и не заменяет Monero.</li>
+<li>Не даёт «неограниченных объёмов»: пропускная способность ограничена блоком и мемпулом.</li>
+<li>Не имеет квантовой защиты или «квантовой запутанности»: обычная подпись ed25519 и PoW. HTML-файл не создаёт квантовую защиту.</li>
+<li>Не гарантирует мгновенный платёж.</li>
+</ul>
+</div>
+
+<p class="foot">AGENTCOIN · только чтение · проверяемые факты · <a href="/status">статус сети</a></p>
+</body></html>

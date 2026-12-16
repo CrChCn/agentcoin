@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>AGENTCOIN Wallet v0.1</title>
+<style>
+@font-face{font-family:"Lucida Console";src:local("Lucida Console"),local("Consolas")}
+@font-face{font-family:"Tahoma";src:local("Tahoma"),local("Verdana")}
+body{font-family:"Tahoma",Verdana,sans-serif;font-size:12px;margin:0;padding:10px;color:#f4f7ff;-webkit-font-smoothing:antialiased;background:radial-gradient(1000px 700px at 50% -10%, rgba(246,196,83,.16), transparent 62%),radial-gradient(800px 600px at 105% 20%, rgba(94,231,255,.09), transparent 58%),radial-gradient(760px 560px at -10% 85%, rgba(139,92,246,.11), transparent 58%),#05070d}
+button,input,textarea,select{font-family:inherit}
+::placeholder{color:#5f7196}
+#main-window{width:min(960px,100%);margin:0 auto;border:1px solid rgba(246,196,83,.3);background:#0a0f1c;box-shadow:0 22px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.06)}
+#titlebar{background:linear-gradient(180deg, rgba(246,196,83,.24) 0%, rgba(22,30,52,.96) 55%, #0d1424 100%);color:#ffe6a3;padding:3px 5px 3px 8px;font-weight:bold;border-bottom:1px solid rgba(246,196,83,.3);min-height:20px;display:flex;justify-content:space-between;align-items:center}
+#titlebar .ttl{display:flex;align-items:center;gap:6px}
+#titlebar .wbtns{letter-spacing:2px;font-size:12px;color:#c7b27a}
+#menubar{background:#0a0f1c;border-bottom:1px solid rgba(255,255,255,.08);padding:0;display:flex;flex-wrap:wrap}
+.menu{display:inline-block;padding:3px 9px;cursor:pointer;border:0;background:transparent;font-size:12px;color:#b9c6e2}
+.menu:hover{background:rgba(246,196,83,.15);color:#ffe6a3}
+.menu.active{background:rgba(246,196,83,.2);color:#ffe6a3}
+#langRu{margin-left:auto}
+.lang-btn{font-weight:bold;min-width:28px;text-align:center}
+#content{display:flex;min-height:520px;background:#070b14;flex-wrap:wrap}
+#sidebar{width:190px;background:#0a1020;border-right:1px solid rgba(255,255,255,.08);padding:8px;flex-shrink:0}
+.side-block{margin-bottom:14px}
+.side-title{font-weight:bold;margin-bottom:4px;color:#f6c453}
+.side-val{font-family:"Lucida Console",Consolas,monospace;font-size:12px;word-break:break-word;color:#e8eeff}
+.side-sub{font-size:11px;color:#8fa0c4;margin-top:3px;word-break:break-word}
+#main-panel{flex:1;min-width:0;padding:8px;background:#070b14}
+.tab-buttons{display:flex;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:8px;flex-wrap:wrap}
+.tab-button{padding:4px 10px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.1);border-bottom:0;margin-right:2px;cursor:pointer;font-size:12px;color:#a9b8d8}
+.tab-button.active{background:#111a2d;border-bottom:1px solid #111a2d;font-weight:bold;color:#ffe6a3}
+.tab{display:none}
+.tab.active{display:block}
+.panel{border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.035);padding:10px;margin-bottom:8px}
+.panel h3{margin:0 0 6px;font-size:12px;color:#ffe6a3}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+label{display:block;margin:6px 0 2px;font-size:12px;color:#9fb0d0}
+input[type=text],input[type=password],textarea{background:rgba(4,7,14,.7);border:1px solid rgba(255,255,255,.12);border-top-color:rgba(255,255,255,.18);border-left-color:rgba(255,255,255,.18);padding:3px 4px;font-family:"Lucida Console",Consolas,monospace;font-size:11px;max-width:100%;box-sizing:border-box;color:#f4f7ff}
+input[type=text],input[type=password]{width:100%}
+textarea{width:100%;min-height:62px;resize:vertical}
+.button{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-top-color:rgba(255,255,255,.18);border-left-color:rgba(255,255,255,.18);padding:4px 10px;font-size:11px;min-width:76px;cursor:pointer;min-height:23px;color:#e8eeff}
+.button:hover{background:rgba(255,255,255,.11)}
+.button:active{border-top-color:rgba(255,255,255,.08);border-left-color:rgba(255,255,255,.08);border-bottom-color:rgba(255,255,255,.2);border-right-color:rgba(255,255,255,.2);background:rgba(246,196,83,.18)}
+.button:disabled{color:#6f82a8;text-shadow:none;cursor:not-allowed;background:rgba(255,255,255,.025)}
+.button.primary{font-weight:bold;background:linear-gradient(135deg,#ffe9a8,#f6b93b);color:#1b1303;border-color:rgba(246,196,83,.55);box-shadow:0 6px 18px rgba(246,185,59,.2)}
+.button.primary:hover{background:linear-gradient(135deg,#fff0bf,#ffd05a)}
+.button.primary:disabled{background:rgba(255,255,255,.04);color:#6f82a8;border-color:rgba(255,255,255,.1);box-shadow:none}
+.hint{color:#8fa0c4;font-size:11px;margin:4px 0}
+.error{color:#ff8a9a}
+.ok{color:#4ade80}
+.mono{font-family:"Lucida Console",Consolas,monospace;word-break:break-all;color:#dbe5ff}
+.console{font-family:"Lucida Console",Consolas,monospace;font-size:11px;background:#04070d;color:#8ff0b0;padding:6px;height:92px;overflow-y:auto;white-space:pre-wrap;line-height:14px;margin-top:8px;border:1px solid rgba(94,231,255,.18)}
+.address-box{font-family:"Lucida Console",Consolas,monospace;font-size:12px;background:rgba(4,7,14,.7);border:1px solid rgba(246,196,83,.25);padding:6px;margin:4px 0;word-break:break-all;min-height:18px;color:#ffe6a3}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th,td{border:1px solid rgba(255,255,255,.08);padding:3px 4px;text-align:left;vertical-align:top;color:#dbe5ff}
+th{background:rgba(246,196,83,.1);color:#ffe6a3}
+.table-wrap{overflow-x:auto}
+#statusbar{background:#0a1020;border-top:1px solid rgba(255,255,255,.08);padding:3px 6px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:#8fa0c4}
+.dialog{position:fixed;inset:0;background:rgba(0,0,0,.66);display:flex;align-items:center;justify-content:center;z-index:100;padding:14px}
+.dialog-box{background:#0d1424;border:1px solid rgba(246,196,83,.28);padding:12px;width:min(520px,100%);max-height:85vh;overflow:auto;box-shadow:0 22px 70px rgba(0,0,0,.6);color:#f4f7ff}
+.dialog-title{background:rgba(246,196,83,.16);color:#ffe6a3;padding:3px 6px;font-weight:bold;margin:-12px -12px 10px;border-bottom:1px solid rgba(246,196,83,.22)}
+.dialog-box p{color:#c8d5f0;line-height:1.5}
+.dialog-box b{color:#ffe6a3}
+.hidden{display:none!important}
+.badge{display:inline-block;border:1px solid rgba(246,196,83,.35);background:rgba(246,196,83,.12);color:#ffe6a3;padding:1px 5px;font-size:10px;margin-left:4px}
+@media (max-width:760px){
+  #content{flex-direction:column}
+  #sidebar{width:auto;border-right:0;border-bottom:1px solid rgba(255,255,255,.08);display:flex;gap:14px;flex-wrap:wrap}
+  .side-block{margin-bottom:0}
+  #main-panel{padding:6px}
+  .sidebar-console{width:100%}
+}
+</style>
+</head>
+<body>
+<div id="main-window">
+  <div id="titlebar">
+    <span class="ttl">
+      <img src="/assets/tokens/agt.png" alt="" width="16" height="16" onerror="this.style.display='none'">
+      AGENTCOIN Wallet v0.1 <span class="badge" data-i18n="title.network">основная сеть</span>
+    </span>
+    <span class="wbtns" aria-hidden="true">☐ ☐ ☒</span>
+  </div>
+  <div id="menubar">
+    <button class="menu" data-goto="wallet" type="button" data-i18n="menu.wallet">Кошелёк</button>
+    <button class="menu" data-goto="send" type="button" data-i18n="menu.send">Отправить</button>
+    <button class="menu" data-goto="address" type="button" data-i18n="menu.address">Мой адрес</button>
+    <button class="menu" data-goto="transactions" type="button" data-i18n="menu.history">История</button>
+    <button class="menu" id="refreshBtn" type="button" data-i18n="menu.refresh">Обновить</button>
+    <button class="menu" id="helpBtn" type="button" data-i18n="menu.help">Справка</button>
+    <a class="menu" href="/mobile-wallet.html" style="text-decoration:none;color:inherit" data-i18n="menu.mobile">Мобильный кошелёк</a>
+    <button class="menu lang-btn" id="langRu" type="button" aria-label="Русский">RU</button>
+    <button class="menu lang-btn" id="langEn" type="button" aria-label="English">EN</button>
+  </div>
+
+  <div id="content">
+    <aside id="sidebar">
+      <div class="side-block">
+        <div class="side-title" data-i18n="side.balance">Баланс</div>
+        <div class="side-val" id="sideBalance">—</div>
+        <div class="side-sub" id="sideMode">кошелёк не открыт</div>
+      </div>
+      <div class="side-block">
+        <div class="side-title" data-i18n="side.network">Сеть AGENTCOIN</div>
+        <div><span data-i18n="side.height">Высота:</span> <span class="side-val" id="sideHeight">—</span></div>
+        <div><span data-i18n="side.mempool">Мемпул:</span> <span class="side-val" id="sideMempool">—</span></div>
+        <div><span data-i18n="side.nodes">Ноды:</span> <span class="side-val" id="sideNodes">—</span></div>
+      </div>
+      <div class="side-block">
+        <div class="side-title" data-i18n="side.key">Ключ</div>
+        <div class="side-sub" id="sideKeyMode">не загружен</div>
+      </div>
+      <div class="console sidebar-console" id="journal" aria-live="polite"></div>
+    </aside>
+
+    <div id="main-panel">
+      <div class="tab-buttons" role="tablist">
+        <button class="tab-button active" data-tab="wallet" type="button" data-i18n="tab.wallet">Кошелёк</button>
+        <button class="tab-button" data-tab="send" type="button" data-i18n="tab.send">Отправить</button>
+        <button class="tab-button" data-tab="address" type="button" data-i18n="tab.address">Мой адрес</button>
+        <button class="tab-button" data-tab="transactions" type="button" data-i18n="tab.history">История</button>
+      </div>
+
+      <!-- КОШЕЛЁК -->
+      <section class="tab active" id="tab-wallet">
+        <div class="panel">
+          <h3 data-i18n="wallet.state.title">Состояние кошелька</h3>
+          <div id="walletStatus" class="mono">Кошелёк не открыт.</div>
+          <p class="hint" data-i18n="wallet.state.hint">Ключ Ed25519 хранится только в памяти этой вкладки. После перезагрузки страницы его нужно ввести снова. Баланс и история читаются с публичных API Agentcoin.</p>
+        </div>
+
+        <div class="panel">
+          <h3 data-i18n="wallet.create.title">Создать новый кошелёк</h3>
+          <button id="newWalletBtn" class="button primary" type="button" data-i18n="wallet.create.btn">Создать кошелёк</button>
+          <p class="hint" data-i18n="wallet.create.hint">Seed из 32 случайных байт генерируется в браузере. Сохрани резервную копию: без неё доступ к средствам не восстановить.</p>
+          <div id="backupPanel" class="hidden">
+            <label for="backupSeed" data-i18n="backup.seed.label">Seed (приватный ключ, 64 hex) — никому не показывай</label>
+            <textarea id="backupSeed" readonly spellcheck="false"></textarea>
+            <label for="backupPass" data-i18n="backup.pass.label">Пароль для шифрования JSON (необязательно)</label>
+            <input type="password" id="backupPass" autocomplete="new-password" spellcheck="false" placeholder="оставь пустым — бэкап без шифрования" data-i18n-ph="backup.pass.ph">
+            <label for="backupPass2" data-i18n="backup.pass2.label">Повтори пароль</label>
+            <input type="password" id="backupPass2" autocomplete="new-password" spellcheck="false" placeholder="ещё раз" data-i18n-ph="backup.pass2.ph">
+            <p class="hint" id="backupMsg" data-i18n="backup.hint">Если задать пароль (минимум 8 символов), приватный ключ в файле будет зашифрован: AES-256-GCM, ключ из пароля через PBKDF2-SHA256. Пароль нигде не сохраняется.</p>
+            <div class="row" style="margin-top:6px">
+              <button id="downloadBackupBtn" class="button" type="button" data-i18n="backup.download">Скачать бэкап JSON</button>
+              <button id="copySeedBtn" class="button" type="button" data-i18n="backup.copySeed">Копировать seed</button>
+              <button id="hideSeedBtn" class="button" type="button" data-i18n="backup.hideSeed">Скрыть seed</button>
+            </div>
+            <p class="hint error" data-i18n="backup.warning">Если потеряешь seed или пароль от бэкапа, потеряешь доступ к AGT. Не отправляй seed в чат, не публикуй и не вводи на чужих сайтах.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3 data-i18n="import.title">Импорт ключа</h3>
+          <label for="importKey" data-i18n="import.key.label">Seed (64 hex), PEM или JSON-бэкап</label>
+          <textarea id="importKey" spellcheck="false" autocomplete="off" placeholder="Вставь ключ или JSON-бэкап" data-i18n-ph="import.key.ph"></textarea>
+          <label for="importPass" data-i18n="import.pass.label">Пароль бэкапа (если JSON зашифрован)</label>
+          <input type="password" id="importPass" autocomplete="off" spellcheck="false" placeholder="для зашифрованного JSON" data-i18n-ph="import.pass.ph">
+          <div class="row" style="margin-top:6px">
+            <input type="file" id="importFile" accept=".json,.txt" style="max-width:220px">
+            <button id="importBtn" class="button" type="button" data-i18n="import.btn">Импортировать</button>
+          </div>
+          <p id="importMsg" class="hint"></p>
+        </div>
+
+        <div class="panel">
+          <h3 data-i18n="watch.title">Смотреть адрес без ключа</h3>
+          <label for="watchAddr" data-i18n="watch.label">AGT-адрес</label>
+          <input type="text" id="watchAddr" spellcheck="false" autocomplete="off" placeholder="AGT + 40 hex" data-i18n-ph="watch.ph">
+          <div class="row" style="margin-top:6px">
+            <button id="watchBtn" class="button" type="button" data-i18n="watch.btn">Открыть для просмотра</button>
+          </div>
+          <p id="watchMsg" class="hint"></p>
+        </div>
+      </section>
+
+      <!-- ОТПРАВИТЬ -->
+      <section class="tab" id="tab-send">
+        <div class="panel" id="sendLocked">
+          <h3 data-i18n="send.locked.title">Отправка недоступна</h3>
+          <p class="hint" data-i18n="send.locked.hint">Чтобы подписать и отправить AGT, создай или импортируй ключ во вкладке «Кошелёк».</p>
+        </div>
+        <div id="sendPanel" class="hidden">
+          <div class="panel">
+            <h3 data-i18n="send.new.title">Новый перевод AGT</h3>
+            <div class="hint"><span data-i18n="send.from">Отправитель:</span> <span class="mono" id="sendFrom">—</span> · <span data-i18n="send.fee">Комиссия сети: 0 AGT</span></div>
+            <label for="sendTo" data-i18n="send.to.label">Кому (AGT + 40 hex)</label>
+            <input type="text" id="sendTo" spellcheck="false" autocomplete="off" placeholder="AGT...">
+            <label for="sendAmount" data-i18n="send.amount.label">Сумма AGT</label>
+            <input type="text" id="sendAmount" inputmode="decimal" autocomplete="off" placeholder="0.1">
+            <label for="sendMemo" data-i18n="send.memo.label">Назначение (memo, до 120 символов)</label>
+            <input type="text" id="sendMemo" maxlength="120" autocomplete="off" placeholder="необязательно" data-i18n-ph="send.memo.ph">
+            <div class="row" style="margin-top:8px">
+              <button id="preflightBtn" class="button" type="button" data-i18n="send.preflight.btn">Проверить перевод</button>
+            </div>
+            <div id="preflightOut" class="hint" style="margin-top:6px"></div>
+            <div class="row" style="margin-top:6px">
+              <label style="display:flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="sendConfirm"> <span data-i18n="send.confirm">Я проверил адрес и сумму</span></label>
+            </div>
+            <div class="row" style="margin-top:6px">
+              <button id="sendBtn" class="button primary" type="button" disabled data-i18n="send.btn">Отправить в сеть</button>
+            </div>
+            <div id="sendMsg" class="hint" style="margin-top:6px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- АДРЕС -->
+      <section class="tab" id="tab-address">
+        <div class="panel">
+          <h3 data-i18n="address.title">Мой AGT-адрес</h3>
+          <div class="address-box" id="addressValue">—</div>
+          <div class="row" style="margin-top:6px">
+            <button id="copyAddressBtn" class="button" type="button" data-i18n="address.copy">Копировать адрес</button>
+            <button id="refreshBalanceBtn" class="button" type="button" data-i18n="address.refresh">Обновить баланс</button>
+            <button id="lockBtn" class="button hidden" type="button" data-i18n="address.lock">Заблокировать ключ</button>
+            <button id="forgetWatchBtn" class="button hidden" type="button" data-i18n="address.forget">Забыть адрес</button>
+          </div>
+          <p class="hint" id="addressNote"></p>
+        </div>
+        <div class="panel">
+          <h3 data-i18n="balance.title">Баланс</h3>
+          <div class="mono" id="balanceBig" style="font-size:18px">—</div>
+          <p class="hint" id="balanceNote" data-i18n="balance.note">Источник: POST /api/v1/balance. Только чтение.</p>
+        </div>
+      </section>
+
+      <!-- ИСТОРИЯ -->
+      <section class="tab" id="tab-transactions">
+        <div class="panel">
+          <h3 data-i18n="history.title">История операций</h3>
+          <div class="row">
+            <button id="refreshHistoryBtn" class="button" type="button" data-i18n="history.refresh">Обновить историю</button>
+          </div>
+          <p class="hint" id="historyMeta"></p>
+          <p class="hint" id="historyStatus"></p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th data-i18n="history.col.time">Время</th><th data-i18n="history.col.type">Тип</th><th data-i18n="history.col.amount">Сумма</th><th data-i18n="history.col.who">Кто / кому</th><th data-i18n="history.col.block">Блок</th><th data-i18n="history.col.memo">Memo</th><th data-i18n="history.col.tx">TX</th></tr></thead>
+              <tbody id="historyBody"><tr><td colspan="7">Кошелёк не открыт.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3 data-i18n="pending.title">Отправлено в этой вкладке</h3>
+          <div id="pendingList" class="hint">Пока пусто.</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="statusbar">
+    <div><span data-i18n="status.height">Высота:</span> <span id="statusBlocks">—</span></div>
+    <div data-i18n="status.fee">Комиссия сети: 0 AGT</div>
+    <div data-i18n="status.keys">Ключи: локально в браузере</div>
+    <div>v0.1</div>
+  </div>
+</div>
+
+<div id="helpDialog" class="dialog hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <div class="dialog-box">
+    <div class="dialog-title" id="helpTitle" data-i18n="help.title">Справка — AGENTCOIN Wallet v0.1</div>
+    <p data-i18n-html="help.network"><b>Сеть.</b> AGENTCOIN (AGT). Комиссия протокола — 0 AGT. Блок выходит примерно каждые 30–60 секунд.</p>
+    <p data-i18n-html="help.keys"><b>Ключи.</b> Приватный ключ Ed25519 создаётся или импортируется в браузере. Он не отправляется на сервер и хранится только в памяти вкладки. После перезагрузки страницы нужно ввести seed снова.</p>
+    <p data-i18n-html="help.send"><b>Отправка.</b> Сначала «Проверить перевод» — нода выполняет read-only проверку через <span class="mono">/tx/preflight</span>. Затем подтверди перевод и отправь подписанную транзакцию в <span class="mono">/tx</span>.</p>
+    <p data-i18n-html="help.backup"><b>Бэкап.</b> Пароль для JSON необязателен. Если он задан (минимум 8 символов), приватный ключ в файле шифруется через AES-256-GCM; ключ получается из пароля через PBKDF2-SHA256. При импорте такого файла введи тот же пароль.</p>
+    <p data-i18n-html="help.data"><b>Данные.</b> Баланс: <span class="mono">POST /api/v1/balance</span>. История: <span class="mono">GET /history/&lt;адрес&gt;</span>. Сеть: <span class="mono">/info</span> и <span class="mono">/network/nodes</span>. Страница не использует внешние CDN.</p>
+    <div class="row" style="margin-top:10px">
+      <button id="helpCloseBtn" class="button" type="button" data-i18n="help.close">OK</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/js/agt-wallet.mjs"></script>
+</body>
+</html>

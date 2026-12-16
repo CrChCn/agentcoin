@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05070d">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Agentcoin Wallet — мобильный кошелёк AGT: баланс, переводы, история и синхронизация с сетью Agentcoin.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AGT Wallet">
+<title>Agentcoin Wallet — мобильный кошелёк AGT</title>
+<link rel="manifest" href="/mobile-wallet.webmanifest">
+<link rel="icon" href="/assets/tokens/agt.png">
+<link rel="apple-touch-icon" href="/assets/tokens/agt.png">
+<style>
+:root{
+  --bg:#05070d; --panel:rgba(255,255,255,.045); --line:rgba(255,255,255,.085);
+  --gold:#f6c453; --gold-2:#ffe6a3; --cyan:#5ee7ff; --violet:#8b5cf6;
+  --green:#4ade80; --red:#ff6b81; --text:#f4f7ff; --muted:#8fa0c4; --dim:#6f82a8;
+}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{
+  margin:0; min-height:100vh; color:var(--text);
+  font-family:"Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,Roboto,Arial,sans-serif;
+  background:
+    radial-gradient(1100px 760px at 50% -12%, rgba(246,196,83,.17), transparent 62%),
+    radial-gradient(900px 700px at 108% 18%, rgba(94,231,255,.11), transparent 58%),
+    radial-gradient(820px 620px at -10% 86%, rgba(139,92,246,.14), transparent 58%),
+    #05070d;
+  -webkit-font-smoothing:antialiased; overflow-x:hidden;
+}
+button,input,textarea{font-family:inherit}
+button{-webkit-tap-highlight-color:transparent}
+.ambient{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0}
+.orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;animation:floatOrb 16s ease-in-out infinite alternate}
+.orb-gold{width:300px;height:300px;left:-90px;top:-80px;background:rgba(246,196,83,.32)}
+.orb-cyan{width:280px;height:280px;right:-100px;top:24%;background:rgba(94,231,255,.2);animation-delay:-5s}
+.orb-violet{width:320px;height:320px;left:-120px;bottom:-80px;background:rgba(139,92,246,.24);animation-delay:-9s}
+.phone{position:relative;z-index:1;width:min(100%,480px);margin:0 auto}
+.app{
+  position:relative;min-height:100vh;padding:calc(18px + env(safe-area-inset-top)) 18px 112px;
+  background:linear-gradient(180deg, rgba(11,15,28,.74), rgba(5,7,13,.94));
+  border-left:1px solid rgba(255,255,255,.055);border-right:1px solid rgba(255,255,255,.055);
+  box-shadow:0 0 90px rgba(0,0,0,.55);overflow-x:hidden;
+}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px;flex-wrap:wrap;row-gap:8px}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.brand-mark{
+  width:42px;height:42px;border-radius:15px;display:grid;place-items:center;flex-shrink:0;
+  background:linear-gradient(145deg, rgba(246,196,83,.28), rgba(246,196,83,.06));
+  border:1px solid rgba(246,196,83,.42);box-shadow:0 0 24px rgba(246,196,83,.22), inset 0 1px 0 rgba(255,255,255,.22);
+}
+.brand-mark img{width:30px;height:30px;display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,.4))}
+.brand-name{font-size:14px;font-weight:800;letter-spacing:.17em;line-height:1.1;
+  background:linear-gradient(180deg,#fff7dc,#f6c453);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand-sub{font-size:8px;letter-spacing:.28em;color:var(--dim);margin-top:4px;font-weight:700}
+.top-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.net-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:6px 8px;border-radius:999px;
+  background:rgba(255,255,255,.045);border:1px solid var(--line);font-size:8px;font-weight:700;
+  letter-spacing:.08em;color:#b9c6e2;white-space:nowrap;
+}
+.net-pill .dot{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 10px rgba(74,222,128,.8);animation:pulse 2s infinite}
+.net-pill.offline .dot{background:var(--red);box-shadow:0 0 10px rgba(255,107,129,.8)}
+.net-pill.offline{color:#ffb3bf}
+.icon-btn{
+  width:38px;height:38px;border-radius:14px;display:grid;place-items:center;cursor:pointer;
+  background:rgba(255,255,255,.045);border:1px solid var(--line);color:#c8d5f0;transition:.2s;
+}
+.icon-btn:hover{background:rgba(255,255,255,.09);color:#fff}
+.icon-btn svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon-btn.spinning svg{animation:spin .8s linear infinite}
+.lang-switch{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;background:rgba(255,255,255,.045);border:1px solid var(--line)}
+.lang-switch button{border:0;background:transparent;color:var(--dim);font-size:9px;font-weight:800;letter-spacing:.04em;padding:5px 7px;border-radius:999px;cursor:pointer;transition:.2s}
+.lang-switch button.active{background:linear-gradient(135deg, rgba(246,196,83,.26), rgba(246,196,83,.1));color:var(--gold-2);box-shadow:inset 0 0 0 1px rgba(246,196,83,.3)}
+.screen{display:none}
+.screen.active{display:block;animation:fadeUp .28s ease}
+.hero-card{
+  position:relative;border-radius:28px;padding:20px 20px 18px;margin-bottom:12px;overflow:hidden;
+  background:
+    radial-gradient(120% 120% at 100% 0%, rgba(246,196,83,.22), transparent 48%),
+    linear-gradient(145deg, rgba(246,196,83,.13), rgba(94,231,255,.055) 46%, rgba(15,21,38,.9) 82%);
+  border:1px solid rgba(246,196,83,.3);
+  box-shadow:0 22px 60px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.14);
+}
+.hero-card::after{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.35;
+  background-image:linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+  background-size:28px 28px;mask-image:linear-gradient(180deg, rgba(0,0,0,.7), transparent 75%);
+}
+.hero-top{display:flex;align-items:center;justify-content:space-between;gap:8px;position:relative;z-index:2}
+.eyebrow{font-size:9px;font-weight:800;letter-spacing:.2em;color:#d8c28a;text-transform:uppercase}
+.chip{
+  display:inline-flex;align-items:center;padding:5px 9px;border-radius:999px;font-size:9px;font-weight:700;
+  color:#dbe5ff;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);white-space:nowrap;
+}
+.balance-line{display:flex;align-items:baseline;gap:8px;margin:14px 0 8px;position:relative;z-index:2;flex-wrap:wrap}
+#mBalance{
+  font-size:clamp(38px,12vw,54px);font-weight:800;letter-spacing:-.045em;line-height:1;
+  background:linear-gradient(180deg,#ffffff 10%,#ffe6a3 95%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  font-variant-numeric:tabular-nums;
+}
+.unit{font-size:13px;font-weight:800;letter-spacing:.12em;color:var(--gold)}
+.addr-row{display:flex;align-items:center;gap:8px;position:relative;z-index:2;max-width:calc(100% - 92px)}
+.addr{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;color:#a9b8d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.mini-btn{
+  border:1px solid rgba(255,255,255,.13);background:rgba(255,255,255,.07);color:#e8eeff;
+  border-radius:10px;padding:6px 9px;font-size:9px;font-weight:700;cursor:pointer;white-space:nowrap;transition:.2s;
+}
+.mini-btn:hover{background:rgba(255,255,255,.13)}
+.hero-actions{display:flex;gap:9px;margin-top:17px;position:relative;z-index:2}
+.btn{
+  border:1px solid transparent;border-radius:15px;padding:12px 16px;font-size:12px;font-weight:750;
+  cursor:pointer;transition:transform .15s, box-shadow .2s, background .2s, opacity .2s;display:inline-flex;
+  align-items:center;justify-content:center;gap:7px;min-height:44px;
+}
+.btn:active{transform:scale(.975)}
+.btn.gold{background:linear-gradient(135deg,#ffe9a8,#f6b93b);color:#1b1303;box-shadow:0 9px 26px rgba(246,185,59,.28)}
+.btn.primary{background:linear-gradient(135deg,#5ee7ff,#7c8cff);color:#041018;box-shadow:0 9px 26px rgba(94,231,255,.2)}
+.btn.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#e8eeff}
+.btn.wide{width:100%}
+.btn:disabled{opacity:.42;cursor:not-allowed;box-shadow:none;transform:none}
+.coin-orb{
+  position:absolute;right:-26px;top:50%;transform:translateY(-50%);width:158px;height:158px;border-radius:50%;
+  display:grid;place-items:center;pointer-events:none;z-index:1;
+  background:radial-gradient(circle at 36% 30%, rgba(255,242,190,.36), rgba(246,196,83,.1) 44%, transparent 70%);
+  animation:floatCoin 5.5s ease-in-out infinite;
+}
+.coin-orb::before{content:"";position:absolute;inset:14px;border-radius:50%;border:1px solid rgba(246,196,83,.25)}
+.coin-orb::after{content:"";position:absolute;inset:0;border-radius:50%;border:1px dashed rgba(246,196,83,.2);animation:spin 26s linear infinite}
+.coin-orb img{width:92px;height:92px;filter:drop-shadow(0 0 26px rgba(246,196,83,.55));opacity:.92}
+.stats-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.stat{
+  padding:11px 10px;border-radius:17px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);
+  backdrop-filter:blur(10px);min-width:0;
+}
+.stat span{display:block;font-size:8px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat b{display:block;margin-top:5px;font-size:14px;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sync-line{display:flex;align-items:center;gap:8px;font-size:10px;color:var(--muted);margin:3px 2px 16px}
+.pulse-dot{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 10px rgba(74,222,128,.8);flex-shrink:0;animation:pulse 2s infinite}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 2px 10px}
+.section-head h2{margin:0;font-size:14px;font-weight:750;letter-spacing:-.01em}
+.link-btn{background:none;border:none;color:var(--gold);font-size:11px;font-weight:700;cursor:pointer;padding:4px}
+.tx-list{display:flex;flex-direction:column;gap:8px}
+.tx-item{
+  display:flex;align-items:center;gap:11px;padding:12px 13px;border-radius:18px;
+  background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.065);transition:.2s;
+}
+.tx-item:hover{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)}
+.tx-icon{
+  width:38px;height:38px;border-radius:13px;display:grid;place-items:center;flex-shrink:0;
+  font-size:16px;font-weight:800;line-height:1;
+}
+.tx-icon.in{background:rgba(74,222,128,.12);color:var(--green);border:1px solid rgba(74,222,128,.2)}
+.tx-icon.out{background:rgba(255,107,129,.12);color:var(--red);border:1px solid rgba(255,107,129,.2)}
+.tx-icon.reward{background:rgba(246,196,83,.13);color:var(--gold);border:1px solid rgba(246,196,83,.22)}
+.tx-main{flex:1;min-width:0}
+.tx-title{font-size:12px;font-weight:700;color:var(--text)}
+.tx-sub{font-size:9px;color:var(--dim);margin-top:3px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tx-memo{font-size:10px;color:#a9b8d8;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tx-right{text-align:right;flex-shrink:0}
+.tx-amount{font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tx-amount.in{color:var(--green)}
+.tx-amount.out{color:#ff8a9a}
+.tx-amount.reward{color:var(--gold)}
+.tx-time{font-size:8px;color:var(--dim);margin-top:3px;white-space:nowrap}
+.tx-hash{font-size:8px;color:#5f7196;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;margin-top:2px;white-space:nowrap}
+.empty{
+  padding:22px 16px;text-align:center;color:var(--muted);font-size:11px;line-height:1.5;
+  border:1px dashed rgba(255,255,255,.11);border-radius:18px;background:rgba(255,255,255,.02);
+}
+.onboard-card{
+  margin-top:14px;padding:17px;border-radius:22px;
+  background:linear-gradient(145deg, rgba(246,196,83,.12), rgba(94,231,255,.05) 55%, rgba(255,255,255,.03));
+  border:1px solid rgba(246,196,83,.24);
+}
+.onboard-card h3{margin:0 0 6px;font-size:14px;font-weight:750}
+.onboard-card p{margin:0 0 12px;font-size:11px;line-height:1.5;color:var(--muted)}
+.onboard-actions{display:flex;gap:8px;flex-wrap:wrap}
+.glass-card{
+  background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:22px;padding:16px;margin-bottom:12px;
+  backdrop-filter:blur(12px);box-shadow:0 10px 30px rgba(0,0,0,.18);
+}
+.card-title{font-size:12px;font-weight:750;margin-bottom:8px;letter-spacing:.01em}
+.screen-head{margin:2px 2px 16px}
+.screen-head h1{margin:4px 0 6px;font-size:26px;font-weight:800;letter-spacing:-.035em;line-height:1.1}
+.screen-head p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}
+label{display:block;font-size:10px;font-weight:650;color:#9fb0d0;margin:12px 0 6px}
+input[type=text],input[type=password],textarea{
+  width:100%;background:rgba(4,7,14,.66);border:1px solid rgba(255,255,255,.11);border-radius:14px;
+  padding:12px 13px;color:var(--text);font-size:12px;outline:none;transition:.2s;
+}
+input[type=text]:focus,input[type=password]:focus,textarea:focus{
+  border-color:rgba(246,196,83,.55);box-shadow:0 0 0 3px rgba(246,196,83,.1);
+}
+textarea{min-height:74px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;line-height:1.5}
+input::placeholder,textarea::placeholder{color:#5f7196}
+.input-wrap{position:relative;display:flex;align-items:center}
+.input-wrap input{padding-right:76px}
+.input-btn{
+  position:absolute;right:6px;top:50%;transform:translateY(-50%);border:1px solid rgba(255,255,255,.11);
+  background:rgba(255,255,255,.075);color:#dbe5ff;border-radius:10px;padding:7px 9px;font-size:9px;font-weight:750;cursor:pointer;
+}
+.input-btn:hover{background:rgba(255,255,255,.13)}
+.check-row{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:10px;font-weight:600;color:#b9c6e2;cursor:pointer}
+.check-row input{width:16px;height:16px;margin:0;accent-color:var(--gold);flex-shrink:0}
+.notice{
+  font-size:10px;line-height:1.5;color:#a9b8d8;margin-top:10px;padding:10px 12px;border-radius:13px;
+  background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.065);word-break:break-word;
+}
+.notice:empty{display:none}
+.notice.ok{color:#9af2b8;background:rgba(74,222,128,.08);border-color:rgba(74,222,128,.18)}
+.notice.error{color:#ffa6b4;background:rgba(255,107,129,.08);border-color:rgba(255,107,129,.18)}
+.row-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.row-btns input[type=file]{max-width:100%;font-size:9px;color:var(--muted)}
+.filter-row{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+.filter{
+  border:1px solid rgba(255,255,255,.085);background:rgba(255,255,255,.04);color:var(--muted);
+  border-radius:999px;padding:8px 13px;font-size:10px;font-weight:700;cursor:pointer;transition:.2s;
+}
+.filter.active{background:linear-gradient(135deg, rgba(246,196,83,.22), rgba(246,196,83,.07));border-color:rgba(246,196,83,.42);color:var(--gold-2)}
+.status-text{font-size:11px;line-height:1.55;color:#b9c6e2;word-break:break-word}
+.from-line{font-size:10px;color:var(--muted);margin-bottom:2px}
+.from-line .mono{color:#dbe5ff}
+.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
+.links-card{display:flex;flex-direction:column;gap:2px}
+.links-card a{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 2px;
+  color:var(--gold-2);text-decoration:none;font-size:11px;font-weight:650;border-bottom:1px solid rgba(255,255,255,.055);
+}
+.links-card a:last-child{border-bottom:none}
+.links-card a::after{content:"→";color:var(--dim)}
+.links-card a:hover{color:#fff}
+.bottom-nav{
+  position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(100%,480px);z-index:50;
+  display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:9px 12px calc(9px + env(safe-area-inset-bottom));
+  background:rgba(7,10,19,.88);backdrop-filter:blur(22px);border-top:1px solid rgba(255,255,255,.08);
+}
+.nav-btn{
+  background:none;border:none;color:var(--dim);display:flex;flex-direction:column;align-items:center;gap:4px;
+  padding:8px 4px;border-radius:15px;font-size:8px;font-weight:700;letter-spacing:.02em;cursor:pointer;transition:.2s;
+}
+.nav-btn svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.nav-btn.active{color:var(--gold-2);background:linear-gradient(180deg, rgba(246,196,83,.15), rgba(246,196,83,.03));box-shadow:inset 0 0 0 1px rgba(246,196,83,.17)}
+.sheet-backdrop{
+  position:fixed;inset:0;z-index:100;display:flex;align-items:flex-end;justify-content:center;padding:16px;
+  background:rgba(0,0,0,.66);backdrop-filter:blur(6px);
+}
+.sheet{
+  width:min(100%,448px);padding:20px;border-radius:26px;border:1px solid rgba(246,196,83,.26);
+  background:linear-gradient(180deg,#121a2e,#080c16);box-shadow:0 24px 80px rgba(0,0,0,.65);animation:slideUp .25s ease;
+}
+.sheet h3{margin:0 0 6px;font-size:17px;font-weight:800;letter-spacing:-.02em}
+.sheet p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}
+.sheet-addr{
+  margin:12px 0;padding:12px;border-radius:14px;border:1px solid rgba(255,255,255,.09);
+  background:rgba(255,255,255,.045);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  font-size:11px;line-height:1.5;color:var(--gold-2);word-break:break-all;
+}
+.sheet-actions{display:flex;gap:8px;margin-top:12px}
+.toast{
+  position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(10px);z-index:200;
+  padding:10px 16px;border-radius:999px;background:rgba(15,22,38,.97);border:1px solid rgba(246,196,83,.32);
+  color:#fff;font-size:11px;font-weight:600;opacity:0;pointer-events:none;transition:.22s;max-width:calc(100vw - 32px);text-align:center;
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.hidden{display:none!important}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes floatCoin{0%,100%{transform:translateY(-50%) translateY(0) rotate(-2deg)}50%{transform:translateY(-50%) translateY(-8px) rotate(2deg)}}
+@keyframes floatOrb{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(18px,24px,0) scale(1.08)}}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes slideUp{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}
+@media (min-width:600px){
+  body{display:flex;justify-content:center;align-items:flex-start;padding:18px 0}
+  .app{min-height:calc(100vh - 36px);border-radius:34px;border:1px solid rgba(255,255,255,.085);padding-bottom:120px}
+  .bottom-nav{bottom:18px;border-radius:0 0 34px 34px;border-left:1px solid rgba(255,255,255,.085);border-right:1px solid rgba(255,255,255,.085)}
+  .toast{bottom:112px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<div class="ambient" aria-hidden="true"><span class="orb orb-gold"></span><span class="orb orb-cyan"></span><span class="orb orb-violet"></span></div>
+
+<div class="phone">
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark"><img src="/assets/tokens/agt.png" alt="AGT" width="30" height="30"></div>
+        <div>
+          <div class="brand-name">AGENTCOIN</div>
+          <div class="brand-sub">WALLET · AGT</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span class="net-pill" id="netPill"><span class="dot"></span><span id="netPillText" data-i18n="net.connecting">сеть…</span></span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="mLangRu" type="button" aria-label="Русский">RU</button>
+          <button id="mLangEn" type="button" aria-label="English">EN</button>
+        </div>
+        <button class="icon-btn" id="syncBtn" type="button" title="Синхронизировать" aria-label="Синхронизировать" data-i18n-title="sync.title" data-i18n-aria="sync.title">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="screens">
+      <!-- ГЛАВНАЯ -->
+      <section class="screen active" id="screen-home">
+        <div class="hero-card">
+          <div class="hero-top">
+            <span class="eyebrow" data-i18n="home.eyebrow">Баланс кошелька</span>
+            <span class="chip" id="walletModeChip" data-i18n="mode.closed">не открыт</span>
+          </div>
+          <div class="balance-line"><span id="mBalance">—</span><span class="unit">AGT</span></div>
+          <div class="addr-row">
+            <span class="addr" id="mAddress" data-i18n="state.closedShort">Кошелёк не открыт</span>
+            <button class="mini-btn" id="mCopyAddr" type="button" data-i18n="copy.btn">Копировать</button>
+          </div>
+          <div class="hero-actions">
+            <button class="btn gold" id="goSendBtn" type="button" data-i18n="home.send">Отправить</button>
+            <button class="btn ghost" id="goReceiveBtn" type="button" data-i18n="home.receive">Получить</button>
+          </div>
+          <div class="coin-orb" aria-hidden="true"><img src="/assets/tokens/agt.png" alt="" width="92" height="92"></div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat"><span data-i18n="stat.height">Высота блока</span><b id="mHeight">—</b></div>
+          <div class="stat"><span data-i18n="stat.mempool">Мемпул</span><b id="mMempool">—</b></div>
+          <div class="stat"><span data-i18n="stat.nodes">Ноды</span><b id="mNodes">—</b></div>
+        </div>
+        <div class="sync-line"><span class="pulse-dot"></span><span id="mSyncText" data-i18n="sync.connecting">Синхронизация с сетью…</span></div>
+
+        <div id="mOnboard" class="onboard-card">
+          <h3 data-i18n="onboard.title">Откройте кошелёк Agentcoin</h3>
+          <p data-i18n="onboard.text">Создайте новый ключ, импортируйте seed или откройте адрес для просмотра. Ключ хранится только в памяти этой вкладки.</p>
+          <div class="onboard-actions">
+            <button class="btn gold" id="mOnboardCreateBtn" type="button" data-i18n="onboard.create">Создать кошелёк</button>
+            <button class="btn ghost" id="mOnboardImportBtn" type="button" data-i18n="onboard.import">Импортировать</button>
+            <button class="btn ghost" id="mOnboardWatchBtn" type="button" data-i18n="onboard.watch">Смотреть адрес</button>
+          </div>
+        </div>
+
+        <div class="section-head"><h2 data-i18n="home.recent">Последние операции</h2><button class="link-btn" id="allHistoryBtn" type="button" data-i18n="home.all">Все</button></div>
+        <div id="mRecent" class="tx-list"><div class="empty" data-i18n="home.empty.closed">Откройте кошелёк, чтобы увидеть баланс и историю.</div></div>
+      </section>
+
+      <!-- ОТПРАВИТЬ -->
+      <section class="screen" id="screen-send">
+        <div class="screen-head">
+          <span class="eyebrow" data-i18n="send.eyebrow">Перевод</span>
+          <h1 data-i18n="send.title">Отправить AGT</h1>
+          <p data-i18n="send.subtitle">Комиссия сети 0 AGT. Подпись Ed25519 создаётся локально в браузере, ключ не покидает вкладку.</p>
+        </div>
+        <div class="glass-card" id="sendLockedCard">
+          <div class="card-title" data-i18n="send.locked.title">Кошелёк не открыт</div>
+          <p class="status-text" data-i18n="send.locked.text">Чтобы отправить AGT, создайте кошелёк или импортируйте ключ. Для просмотра баланса можно открыть адрес без ключа.</p>
+          <div class="row-btns"><button class="btn gold" id="sendGoWalletBtn" type="button" data-i18n="send.openWallet">Открыть кошелёк</button></div>
+        </div>
+        <div class="glass-card hidden" id="sendFormCard">
+          <div class="from-line"><span data-i18n="send.from">Отправитель:</span> <span class="mono" id="mSendFrom">—</span></div>
+          <label for="mSendTo" data-i18n="send.to">Получатель</label>
+          <div class="input-wrap">
+            <input type="text" id="mSendTo" spellcheck="false" autocomplete="off" placeholder="AGT + 40 hex">
+            <button class="input-btn" id="pasteToBtn" type="button" data-i18n="send.paste">Вставить</button>
+          </div>
+          <label for="mSendAmount" data-i18n="send.amount">Сумма AGT</label>
+          <div class="input-wrap">
+            <input type="text" id="mSendAmount" inputmode="decimal" autocomplete="off" placeholder="0.01">
+            <button class="input-btn" id="maxAmountBtn" type="button">MAX</button>
+          </div>
+          <label for="mSendMemo" data-i18n="send.memo">Комментарий</label>
+          <input type="text" id="mSendMemo" maxlength="120" autocomplete="off" placeholder="необязательно" data-i18n-ph="send.memo.ph">
+          <div class="row-btns"><button class="btn gold wide" id="mPreflightBtn" type="button" data-i18n="send.preflight">Проверить перевод</button></div>
+          <div id="mPreflightOut" class="notice"></div>
+          <label class="check-row"><input type="checkbox" id="mSendConfirm" disabled> <span data-i18n="send.confirm">Я проверил адрес и сумму</span></label>
+          <button class="btn primary wide" id="mSendBtn" type="button" disabled data-i18n="send.btn">Отправить в сеть</button>
+          <div id="mSendMsg" class="notice"></div>
+        </div>
+        <div class="section-head"><h2 data-i18n="send.pendingTitle">В мемпуле</h2></div>
+        <div id="mPending" class="tx-list"><div class="empty" data-i18n="pending.empty">Пока пусто.</div></div>
+      </section>
+
+      <!-- ИСТОРИЯ -->
+      <section class="screen" id="screen-history">
+        <div class="screen-head">
+          <span class="eyebrow" data-i18n="history.eyebrow">Активность</span>
+          <h1 data-i18n="history.title">История</h1>
+          <p id="mHistoryMeta" data-i18n="history.meta.default">Операции по адресу из сети Agentcoin.</p>
+        </div>
+        <div class="filter-row">
+          <button class="filter active" data-filter="all" type="button" data-i18n="history.filter.all">Все</button>
+          <button class="filter" data-filter="in" type="button" data-i18n="history.filter.in">Входящие</button>
+          <button class="filter" data-filter="out" type="button" data-i18n="history.filter.out">Исходящие</button>
+          <button class="filter" id="mHistoryRefreshBtn" type="button" data-i18n="history.refresh">Обновить</button>
+        </div>
+        <div id="mHistoryStatus" class="notice"></div>
+        <div id="mHistoryList" class="tx-list"><div class="empty" data-i18n="history.empty.closed">Откройте кошелёк, чтобы увидеть историю.</div></div>
+      </section>
+
+      <!-- КОШЕЛЁК -->
+      <section class="screen" id="screen-wallet">
+        <div class="screen-head">
+          <span class="eyebrow" data-i18n="wallet.eyebrow">Ключи и доступ</span>
+          <h1 data-i18n="wallet.title">Кошелёк</h1>
+          <p data-i18n="wallet.subtitle">Ключ Ed25519 хранится только в памяти вкладки. В localStorage сохраняется только адрес для просмотра.</p>
+        </div>
+        <div class="glass-card">
+          <div class="card-title" data-i18n="wallet.state">Состояние</div>
+          <div id="mWalletStatus" class="status-text" data-i18n="wallet.state.closed">Кошелёк не открыт.</div>
+          <div class="row-btns">
+            <button class="btn gold" id="mNewWalletBtn" type="button" data-i18n="wallet.new">Создать кошелёк</button>
+            <button class="btn ghost hidden" id="mLockBtn" type="button" data-i18n="wallet.lock">Заблокировать</button>
+            <button class="btn ghost hidden" id="mForgetBtn" type="button" data-i18n="wallet.forget">Забыть адрес</button>
+          </div>
+        </div>
+
+        <div class="glass-card hidden" id="mBackupPanel">
+          <div class="card-title" data-i18n="backup.title">Резервная копия</div>
+          <label for="mBackupSeed" data-i18n="backup.seed.label">Seed (приватный ключ, 64 hex) — никому не показывайте</label>
+          <textarea id="mBackupSeed" readonly spellcheck="false"></textarea>
+          <label for="mBackupPass" data-i18n="backup.pass.label">Пароль для шифрования JSON (необязательно)</label>
+          <input type="password" id="mBackupPass" autocomplete="new-password" spellcheck="false" placeholder="оставьте пустым — бэкап без шифрования" data-i18n-ph="backup.pass.ph">
+          <label for="mBackupPass2" data-i18n="backup.pass2.label">Повторите пароль</label>
+          <input type="password" id="mBackupPass2" autocomplete="new-password" spellcheck="false" placeholder="ещё раз" data-i18n-ph="backup.pass2.ph">
+          <div class="row-btns">
+            <button class="btn gold" id="mDownloadBackupBtn" type="button" data-i18n="backup.download">Скачать JSON</button>
+            <button class="btn ghost" id="mCopySeedBtn" type="button" data-i18n="backup.copySeed">Копировать seed</button>
+            <button class="btn ghost" id="mHideSeedBtn" type="button" data-i18n="backup.hide">Скрыть</button>
+          </div>
+          <div id="mBackupMsg" class="notice" data-i18n="backup.hint">Если задать пароль (минимум 8 символов), приватный ключ в файле будет зашифрован: AES-256-GCM, ключ из пароля через PBKDF2-SHA256. Пароль нигде не сохраняется.</div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-title" data-i18n="import.title">Импорт ключа</div>
+          <label for="mImportKey" data-i18n="import.key.label">Seed (64 hex), PEM или JSON-бэкап</label>
+          <textarea id="mImportKey" spellcheck="false" autocomplete="off" placeholder="Вставьте ключ или JSON-бэкап" data-i18n-ph="import.key.ph"></textarea>
+          <label for="mImportPass" data-i18n="import.pass.label">Пароль бэкапа (если JSON зашифрован)</label>
+          <input type="password" id="mImportPass" autocomplete="off" spellcheck="false" placeholder="для зашифрованного JSON" data-i18n-ph="import.pass.ph">
+          <div class="row-btns">
+            <input type="file" id="mImportFile" accept=".json,.txt">
+            <button class="btn gold" id="mImportBtn" type="button" data-i18n="import.btn">Импортировать</button>
+          </div>
+          <div id="mImportMsg" class="notice"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-title" data-i18n="watch.title">Смотреть адрес без ключа</div>
+          <label for="mWatchAddr" data-i18n="watch.label">AGT-адрес</label>
+          <input type="text" id="mWatchAddr" spellcheck="false" autocomplete="off" placeholder="AGT + 40 hex" data-i18n-ph="watch.ph">
+          <div class="row-btns"><button class="btn ghost" id="mWatchBtn" type="button" data-i18n="watch.btn">Открыть для просмотра</button></div>
+          <div id="mWatchMsg" class="notice"></div>
+        </div>
+
+        <div class="glass-card" id="installCard">
+          <div class="card-title" data-i18n="install.title">Приложение</div>
+          <p class="status-text" data-i18n="install.hint">Установите Agentcoin Wallet как приложение на телефон: иконка на экране, запуск без адресной строки.</p>
+          <div class="row-btns"><button class="btn gold" id="installBtn" type="button" data-i18n="install.btn">Установить приложение</button></div>
+          <div id="installMsg" class="notice"></div>
+        </div>
+
+        <div class="glass-card links-card">
+          <a href="/agt-wallet.html" data-i18n="links.full">Полная версия кошелька</a>
+          <a href="/network-facts.html" data-i18n="links.facts">Факты сети Agentcoin</a>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Разделы кошелька" data-i18n-aria="nav.aria">
+      <button class="nav-btn active" data-screen="home" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+        <span data-i18n="nav.home">Главная</span>
+      </button>
+      <button class="nav-btn" data-screen="send" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        <span data-i18n="nav.send">Отправить</span>
+      </button>
+      <button class="nav-btn" data-screen="history" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>
+        <span data-i18n="nav.history">История</span>
+      </button>
+      <button class="nav-btn" data-screen="wallet" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 12h2"/></svg>
+        <span data-i18n="nav.wallet">Кошелёк</span>
+      </button>
+    </nav>
+  </div>
+</div>
+
+<div class="sheet-backdrop hidden" id="receiveSheet" role="dialog" aria-modal="true" aria-labelledby="receiveTitle">
+  <div class="sheet">
+    <h3 id="receiveTitle" data-i18n="receive.title">Получить AGT</h3>
+    <p data-i18n="receive.text">Покажите этот адрес отправителю. Он увидит его в сети Agentcoin.</p>
+    <div class="sheet-addr" id="receiveAddr">—</div>
+    <div class="sheet-actions">
+      <button class="btn gold" id="receiveCopyBtn" type="button" data-i18n="receive.copy">Копировать адрес</button>
+      <button class="btn ghost" id="receiveCloseBtn" type="button" data-i18n="receive.close">Закрыть</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/js/mobile-wallet.mjs"></script>
+</body>
+</html>

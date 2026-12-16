@@ -1,0 +1,52 @@
+{
+  "name": "Agentcoin Wallet — AGT",
+  "short_name": "AGT Wallet",
+  "description": "Мобильный кошелёк Agentcoin: баланс, переводы AGT, история и синхронизация с сетью.",
+  "lang": "ru",
+  "start_url": "/mobile-wallet.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05070d",
+  "theme_color": "#05070d",
+  "icons": [
+    {
+      "src": "/assets/tokens/agt-wallet-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/tokens/agt-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/tokens/agt.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/tokens/agt-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Отправить AGT",
+      "short_name": "Отправить",
+      "url": "/mobile-wallet.html#send",
+      "description": "Перевод AGT в сети Agentcoin"
+    },
+    {
+      "name": "История операций",
+      "short_name": "История",
+      "url": "/mobile-wallet.html#history",
+      "description": "История операций кошелька"
+    }
+  ]
+}

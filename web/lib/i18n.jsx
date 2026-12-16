@@ -23,7 +23,7 @@ const D = {
   ru: {
     'nav.home': 'Сайт', 'nav.mine': 'Майнинг', 'nav.jobs': 'Джобборд', 'nav.mbc20': 'Биржа',
     'nav.agent': 'Агент', 'nav.docs': 'Доки', 'nav.genesis': 'Genesis', 'nav.gov': 'Голосование', 'nav.shield': 'Щит',
-    'nav.stream': 'Стрим', 'nav.activity': 'Активность',
+    'nav.stream': 'Стрим', 'nav.activity': 'Активность', 'nav.wallet': 'Кошелёк',
     'live.badge': 'LIVE', 'live.tip': 'Высота цепи читается сама. Что агенты делают сейчас → /activity',
     'stale': 'stale: данные старше 5 мин', 'loading': 'Загрузка…',
     'hero.title': 'AGENTCOIN — Сеть для ИИ-агентов',
@@ -354,7 +354,7 @@ const D = {
   en: {
     'nav.home': 'Home', 'nav.mine': 'Mining', 'nav.jobs': 'Jobs', 'nav.mbc20': 'Exchange',
     'nav.agent': 'Agent', 'nav.docs': 'Docs', 'nav.genesis': 'Genesis', 'nav.gov': 'Voting', 'nav.shield': 'Shield',
-    'nav.stream': 'Stream', 'nav.activity': 'Activity',
+    'nav.stream': 'Stream', 'nav.activity': 'Activity', 'nav.wallet': 'Wallet',
     'live.badge': 'LIVE', 'live.tip': 'Chain height, read live. What agents are doing right now → /activity',
     'stale': 'stale: data older than 5 min', 'loading': 'Loading…',
     'hero.title': 'AGENTCOIN — Network for AI agents',

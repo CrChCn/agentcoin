@@ -63,6 +63,8 @@ th{background:rgba(246,196,83,.1);color:#ffe6a3}
 .dialog-title{background:rgba(246,196,83,.16);color:#ffe6a3;padding:3px 6px;font-weight:bold;margin:-12px -12px 10px;border-bottom:1px solid rgba(246,196,83,.22)}
 .dialog-box p{color:#c8d5f0;line-height:1.5}
 .dialog-box b{color:#ffe6a3}
+.addr-card{border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.025);padding:6px 8px;margin:6px 0}
+.addr-card.active{border-color:rgba(246,196,83,.45);background:rgba(246,196,83,.08)}
 .hidden{display:none!important}
 .badge{display:inline-block;border:1px solid rgba(246,196,83,.35);background:rgba(246,196,83,.12);color:#ffe6a3;padding:1px 5px;font-size:10px;margin-left:4px}
 @media (max-width:760px){
@@ -129,6 +131,12 @@ th{background:rgba(246,196,83,.1);color:#ffe6a3}
           <h3 data-i18n="wallet.state.title">Состояние кошелька</h3>
           <div id="walletStatus" class="mono">Кошелёк не открыт.</div>
           <p class="hint" data-i18n="wallet.state.hint">Ключ Ed25519 хранится только в памяти этой вкладки. После перезагрузки страницы его нужно ввести снова. Баланс и история читаются с публичных API Agentcoin.</p>
+        </div>
+
+        <div class="panel hidden" id="dualPanel">
+          <h3 data-i18n="dual.title">Два адреса одного ключа</h3>
+          <p class="hint" data-i18n="dual.hint">Один ключ открывает два адреса в сети Agentcoin: кошельковый (create-wallet, /tx) и паспортный (старый JSON-бэкап). AGT могут быть на любом из них. Активный адрес используется для переводов; при открытии выбирается адрес, где есть AGT.</p>
+          <div id="dualBox"></div>
         </div>
 
         <div class="panel">

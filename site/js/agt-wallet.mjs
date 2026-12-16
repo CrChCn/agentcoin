@@ -85,6 +85,14 @@ const I18N = {
     'address.refresh': 'Обновить баланс',
     'address.lock': 'Заблокировать ключ',
     'address.forget': 'Забыть адрес',
+    'dual.title': 'Два адреса одного ключа',
+    'dual.hint': 'Один ключ открывает два адреса в сети Agentcoin: кошельковый (create-wallet, /tx) и паспортный (старый JSON-бэкап). AGT могут быть на любом из них. Активный адрес используется для переводов; при открытии выбирается адрес, где есть AGT.',
+    'dual.wallet': 'Кошельковый адрес',
+    'dual.passport': 'Паспортный адрес',
+    'dual.balance': 'Баланс: {amount}',
+    'dual.active': 'активный',
+    'dual.use': 'Сделать активным',
+    'log.activeChanged': 'Активный адрес: {kind} · {addr}',
     'balance.title': 'Баланс',
     'balance.note': 'Источник: POST /api/v1/balance. Только чтение.',
     'balance.updated': 'Источник: POST /api/v1/balance. Обновлено {time}. Только чтение.',
@@ -270,6 +278,14 @@ const I18N = {
     'address.refresh': 'Refresh balance',
     'address.lock': 'Lock key',
     'address.forget': 'Forget address',
+    'dual.title': 'Two addresses of one key',
+    'dual.hint': 'One key opens two addresses on the Agentcoin network: the wallet address (create-wallet, /tx) and the passport address (old JSON backup). AGT can be on either of them. The active address is used for transfers; on open the wallet picks the address that holds AGT.',
+    'dual.wallet': 'Wallet address',
+    'dual.passport': 'Passport address',
+    'dual.balance': 'Balance: {amount}',
+    'dual.active': 'active',
+    'dual.use': 'Make active',
+    'log.activeChanged': 'Active address: {kind} · {addr}',
     'balance.title': 'Balance',
     'balance.note': 'Source: POST /api/v1/balance. Read-only.',
     'balance.updated': 'Source: POST /api/v1/balance. Updated {time}. Read-only.',
@@ -383,7 +399,10 @@ const I18N = {
 };
 
 let lang = 'ru';
-let wallet = null;       // { seed, pubHex, address }
+let wallet = null;       // { seed, pubHex, pem, walletAddress, passportAddress, preferred }
+let activeScheme = 'wallet';   // активный адрес ключа: 'wallet' | 'passport'
+let activeManual = false;      // человек выбрал активный адрес вручную
+let addrBalances = {};         // адрес → баланс AGT
 let viewAddress = '';    // адрес для просмотра без ключа
 let backupSeed = '';     // показывается только после создания кошелька
 let prepared = null;     // подписанная tx после успешного preflight
@@ -406,7 +425,45 @@ function normAddr(v) {
   if (!ADDR_RE.test(s)) return null;
   return 'AGT' + s.slice(3).toLowerCase();
 }
-function currentAddress() { return wallet ? wallet.address : viewAddress; }
+function activeInfo() {
+  if (!wallet) return null;
+  return activeScheme === 'passport'
+    ? { scheme: 'passport', address: wallet.passportAddress, fromPubHex: wallet.pem }
+    : { scheme: 'wallet', address: wallet.walletAddress, fromPubHex: wallet.pubHex };
+}
+function currentAddress() { return wallet ? activeInfo().address : viewAddress; }
+function walletAddresses() {
+  if (!wallet) return viewAddress ? [viewAddress] : [];
+  return wallet.walletAddress === wallet.passportAddress
+    ? [wallet.walletAddress]
+    : [wallet.walletAddress, wallet.passportAddress];
+}
+function schemeLabel(s) { return s === 'passport' ? t('dual.passport') : t('dual.wallet'); }
+function balanceText(addr) {
+  const v = addrBalances[addr];
+  if (v === undefined || v === null || !Number.isFinite(Number(v))) return '—';
+  return fmtAgt(v);
+}
+function setActiveScheme(scheme, manual) {
+  if (!wallet || scheme === activeScheme) return false;
+  activeScheme = scheme === 'passport' ? 'passport' : 'wallet';
+  if (manual) activeManual = true;
+  try { localStorage.setItem(VIEW_KEY, currentAddress()); } catch {}
+  clearPrepared();
+  return true;
+}
+function pickActiveByBalance() {
+  if (!wallet) return false;
+  const bw = Number(addrBalances[wallet.walletAddress]);
+  const bp = Number(addrBalances[wallet.passportAddress]);
+  const hasW = Number.isFinite(bw) && bw > 0;
+  const hasP = Number.isFinite(bp) && bp > 0;
+  let next;
+  if (hasP && !hasW) next = 'passport';
+  else if (hasW && !hasP) next = 'wallet';
+  else next = wallet.preferred === 'passport' ? 'passport' : 'wallet';
+  return setActiveScheme(next, false);
+}
 function shortAddr(v) {
   const s = String(v || '');
   return s.length > 24 ? s.slice(0, 12) + '…' + s.slice(-8) : s;
@@ -469,12 +526,12 @@ function renderWallet() {
 
   $('sendPanel').classList.toggle('hidden', !unlocked);
   $('sendLocked').classList.toggle('hidden', unlocked);
-  $('sendFrom').textContent = unlocked ? wallet.address : '—';
+  $('sendFrom').textContent = unlocked ? addr : '—';
   $('lockBtn').classList.toggle('hidden', !unlocked);
   $('forgetWatchBtn').classList.toggle('hidden', !watching);
 
   if (unlocked) {
-    $('walletStatus').textContent = t('state.unlocked', { addr: wallet.address });
+    $('walletStatus').textContent = t('state.unlocked', { addr });
     $('sideKeyMode').textContent = t('side.key.memory');
     $('sideMode').textContent = t('side.mode.open');
     $('addressNote').textContent = t('address.note.unlocked');
@@ -490,6 +547,7 @@ function renderWallet() {
     $('addressNote').textContent = '';
   }
   $('addressValue').textContent = addr || '—';
+  renderAddresses();
   if (watching) $('watchAddr').value = viewAddress;
   if (!addr) {
     $('sideBalance').textContent = '—';
@@ -503,8 +561,64 @@ function renderWallet() {
     $('historyBody').appendChild(tr);
     $('historyMeta').textContent = '';
     $('historyStatus').textContent = '';
+  } else {
+    $('sideBalance').textContent = balanceText(addr);
+    $('balanceBig').textContent = balanceText(addr);
   }
   renderSendButton();
+}
+
+function renderAddresses() {
+  const panel = $('dualPanel');
+  const box = $('dualBox');
+  if (!panel || !box) return;
+  const show = !!wallet && wallet.walletAddress !== wallet.passportAddress;
+  panel.classList.toggle('hidden', !show);
+  clearChildren(box);
+  if (!show) return;
+  [['wallet', wallet.walletAddress], ['passport', wallet.passportAddress]].forEach(([scheme, addr]) => {
+    const active = scheme === activeScheme;
+    const card = document.createElement('div');
+    card.className = 'addr-card' + (active ? ' active' : '');
+    const head = document.createElement('div');
+    head.className = 'row';
+    const name = document.createElement('b');
+    name.textContent = schemeLabel(scheme);
+    head.appendChild(name);
+    if (active) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = t('dual.active');
+      head.appendChild(badge);
+    }
+    const addrEl = document.createElement('div');
+    addrEl.className = 'mono';
+    addrEl.style.marginTop = '3px';
+    addrEl.textContent = addr;
+    const bal = document.createElement('div');
+    bal.className = 'hint';
+    bal.textContent = t('dual.balance', { amount: balanceText(addr) });
+    card.appendChild(head);
+    card.appendChild(addrEl);
+    card.appendChild(bal);
+    if (!active) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'button';
+      btn.style.marginTop = '4px';
+      btn.textContent = t('dual.use');
+      btn.addEventListener('click', () => switchActive(scheme));
+      card.appendChild(btn);
+    }
+    box.appendChild(card);
+  });
+}
+
+function switchActive(scheme) {
+  if (!setActiveScheme(scheme, true)) return;
+  renderWallet();
+  refreshHistory(true);
+  log(t('log.activeChanged', { kind: schemeLabel(activeScheme), addr: currentAddress() }));
 }
 
 function showBackup(seed) {
@@ -589,27 +703,48 @@ async function refreshNetwork() {
   }
 }
 
+async function fetchBalanceOf(addr) {
+  const { r, j } = await fetchJson('/api/v1/balance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address: addr })
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status + (j.error ? ' ' + j.error : ''));
+  const n = Number(j.balance);
+  if (!Number.isFinite(n)) throw new Error(t('balance.errorShort'));
+  return n;
+}
+
 async function refreshBalance(silent) {
+  const addrs = walletAddresses();
+  if (!addrs.length) { renderWallet(); return false; }
+  const results = await Promise.allSettled(addrs.map((a) => fetchBalanceOf(a)));
+  let okAny = false;
+  results.forEach((res, i) => {
+    const a = addrs[i];
+    if (res.status === 'fulfilled') { addrBalances[a] = res.value; okAny = true; }
+    else if (addrBalances[a] === undefined) addrBalances[a] = null;
+  });
+  let switched = false;
+  if (wallet && okAny && !activeManual) switched = pickActiveByBalance();
   const addr = currentAddress();
-  if (!addr) return;
-  try {
-    const { r, j } = await fetchJson('/api/v1/balance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address: addr })
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status + (j.error ? ' ' + j.error : ''));
-    const txt = fmtAgt(j.balance);
-    $('sideBalance').textContent = txt;
-    $('balanceBig').textContent = txt;
+  const cur = addr ? addrBalances[addr] : undefined;
+  if (cur !== undefined && cur !== null) {
     $('balanceNote').textContent = t('balance.updated', { time: new Date().toLocaleTimeString(locale()) });
-    if (!silent) log(t('log.balanceUpdated', { amount: txt }));
-  } catch (e) {
-    $('sideBalance').textContent = t('balance.errorShort');
-    $('balanceBig').textContent = '—';
-    $('balanceNote').textContent = t('balance.error', { msg: errMsg(e) });
-    if (!silent) log(t('log.balanceError', { msg: errMsg(e) }));
+    if (!silent) log(t('log.balanceUpdated', { amount: balanceText(addr) }));
+  } else {
+    const idx = addrs.indexOf(addr);
+    const rej = idx >= 0 && results[idx] && results[idx].status === 'rejected' ? results[idx].reason : null;
+    const msg = rej ? errMsg(rej) : '';
+    $('balanceNote').textContent = t('balance.error', { msg });
+    if (!silent) log(t('log.balanceError', { msg }));
   }
+  renderWallet();
+  if (switched) {
+    refreshHistory(true);
+    log(t('log.activeChanged', { kind: schemeLabel(activeScheme), addr: currentAddress() }));
+  }
+  return switched;
 }
 
 function renderHistory(data, addr) {
@@ -660,9 +795,11 @@ async function refreshHistory(silent) {
   try {
     const { r, j } = await fetchJson('/history/' + encodeURIComponent(addr));
     if (!r.ok) throw new Error('HTTP ' + r.status + (j.error ? ' ' + j.error : ''));
+    if (addr !== currentAddress()) return;
     renderHistory(j, addr);
     if (!silent) log(t('log.historyUpdated', { n: Array.isArray(j.txs) ? j.txs.length : 0 }));
   } catch (e) {
+    if (addr !== currentAddress()) return;
     $('historyMeta').textContent = '';
     $('historyStatus').textContent = t('history.error', { msg: errMsg(e) });
     const body = $('historyBody');
@@ -679,10 +816,20 @@ async function refreshHistory(silent) {
 
 function walletFromSeed(seed, preferredAddr) {
   const c = candidateFromSeed(seed);
-  const usePem = !!(preferredAddr && preferredAddr === c.address);
-  return usePem
-    ? { seed: c.seed, pubHex: c.pem, address: c.address }
-    : { seed: c.seed, pubHex: c.pubHex, address: c.walletAddress };
+  const preferred = preferredAddr && preferredAddr === c.address && c.address !== c.walletAddress ? 'passport' : 'wallet';
+  return {
+    seed: c.seed,
+    pubHex: c.pubHex,
+    pem: c.pem,
+    walletAddress: c.walletAddress,
+    passportAddress: c.address,
+    preferred
+  };
+}
+function startActiveAddress() {
+  activeScheme = wallet && wallet.preferred === 'passport' ? 'passport' : 'wallet';
+  activeManual = false;
+  addrBalances = {};
 }
 
 function openWalletFromText(text) {
@@ -699,8 +846,9 @@ function openWalletFromText(text) {
   catch (e) { throw new Error(e && e.message ? e.message : t('err.badKey')); }
   if (!seed) throw new Error(t('err.needKey'));
   wallet = walletFromSeed(seed, preferred);
+  startActiveAddress();
   viewAddress = '';
-  try { localStorage.setItem(VIEW_KEY, wallet.address); } catch {}
+  try { localStorage.setItem(VIEW_KEY, currentAddress()); } catch {}
   prepared = null;
   hideBackup();
   $('sendTo').value = '';
@@ -727,13 +875,14 @@ $('newWalletBtn').addEventListener('click', () => {
     setHint('importMsg', t('err.generate', { msg: errMsg(e) }), 'error');
     return;
   }
+  startActiveAddress();
   viewAddress = '';
-  try { localStorage.setItem(VIEW_KEY, wallet.address); } catch {}
+  try { localStorage.setItem(VIEW_KEY, currentAddress()); } catch {}
   showBackup(seed);
   prepared = null;
   clearPrepared();
   renderWallet();
-  log(t('log.walletCreated', { addr: wallet.address }));
+  log(t('log.walletCreated', { addr: currentAddress() }));
   setHint('importMsg', t('wallet.created'), 'ok');
   refreshBalance();
   refreshHistory();
@@ -753,7 +902,7 @@ $('downloadBackupBtn').addEventListener('click', async () => {
     const data = {
       format: 'agentcoin-wallet-seed-v1',
       network: 'AGENTCOIN',
-      address: wallet.address,
+      address: currentAddress(),
       privateKey: backupSeed,
       createdAt: new Date().toISOString(),
       warning: t('backup.warningKey')
@@ -768,7 +917,7 @@ $('downloadBackupBtn').addEventListener('click', async () => {
     const blob = new Blob([out], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'agentcoin-wallet-' + wallet.address.slice(0, 14) + (encrypted ? '-encrypted' : '') + '.json';
+    a.download = 'agentcoin-wallet-' + currentAddress().slice(0, 14) + (encrypted ? '-encrypted' : '') + '.json';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -833,11 +982,11 @@ $('importBtn').addEventListener('click', async () => {
     $('importPass').value = '';
     $('importFile').value = '';
     setHint('importMsg', wasEncrypted
-      ? t('import.done.encrypted', { addr: wallet.address })
-      : t('import.done.plain', { addr: wallet.address }), 'ok');
+      ? t('import.done.encrypted', { addr: currentAddress() })
+      : t('import.done.plain', { addr: currentAddress() }), 'ok');
     log(wasEncrypted
-      ? t('log.importEncrypted', { addr: wallet.address })
-      : t('log.importPlain', { addr: wallet.address }));
+      ? t('log.importEncrypted', { addr: currentAddress() })
+      : t('log.importPlain', { addr: currentAddress() }));
   } catch (e) {
     setHint('importMsg', t('err.import', { msg: errMsg(e) }), 'error');
     log(t('log.importError', { msg: errMsg(e) }));
@@ -866,9 +1015,10 @@ $('watchBtn').addEventListener('click', () => {
 
 $('lockBtn').addEventListener('click', () => {
   if (!wallet) return;
-  viewAddress = wallet.address;
+  viewAddress = currentAddress();
   try { localStorage.setItem(VIEW_KEY, viewAddress); } catch {}
   wallet = null;
+  activeManual = false;
   hideBackup();
   clearPrepared();
   renderWallet();
@@ -909,7 +1059,8 @@ $('preflightBtn').addEventListener('click', async () => {
   if (!wallet || busy) return;
   const to = normAddr($('sendTo').value);
   if (!to) { setHint('preflightOut', t('err.recipient'), 'error'); return; }
-  if (to === wallet.address) { setHint('preflightOut', t('err.self'), 'error'); return; }
+  const info = activeInfo();
+  if (to === info.address || to === wallet.walletAddress || to === wallet.passportAddress) { setHint('preflightOut', t('err.self'), 'error'); return; }
   const rawAmount = $('sendAmount').value.trim().replace(',', '.');
   if (!/^\d+(?:\.\d{1,9})?$/.test(rawAmount)) { setHint('preflightOut', t('err.amountFormat'), 'error'); return; }
   const amount = Number(rawAmount);
@@ -922,7 +1073,7 @@ $('preflightBtn').addEventListener('click', async () => {
   renderSendButton();
   setHint('preflightOut', t('send.signing'), '');
   try {
-    const tx = buildTx({ privKeyHex: wallet.seed, fromPubHex: wallet.pubHex, from: wallet.address, to, amount, memo });
+    const tx = buildTx({ privKeyHex: wallet.seed, fromPubHex: info.fromPubHex, from: info.address, to, amount, memo });
     const { r, j } = await fetchJson('/tx/preflight', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

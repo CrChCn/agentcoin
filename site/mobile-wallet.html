@@ -226,6 +226,14 @@ input::placeholder,textarea::placeholder{color:#5f7196}
 .from-line{font-size:10px;color:var(--muted);margin-bottom:2px}
 .from-line .mono{color:#dbe5ff}
 .mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
+.addr-card{border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.03);border-radius:16px;padding:11px 12px;margin-bottom:8px}
+.addr-card:last-child{margin-bottom:0}
+.addr-card.active{border-color:rgba(246,196,83,.42);background:rgba(246,196,83,.08)}
+.addr-head{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:750;color:var(--text)}
+.addr-badge{font-size:8px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--gold-2);background:rgba(246,196,83,.16);border:1px solid rgba(246,196,83,.35);border-radius:999px;padding:2px 7px}
+.addr-line{font-size:10px;color:#dbe5ff;margin-top:5px;line-height:1.45}
+.addr-bal{font-size:10px;color:var(--muted);margin-top:5px}
+.addr-card .btn{margin-top:9px;min-height:36px;padding:8px 13px;font-size:10px}
 .links-card{display:flex;flex-direction:column;gap:2px}
 .links-card a{
   display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 2px;
@@ -319,6 +327,7 @@ input::placeholder,textarea::placeholder{color:#5f7196}
             <span class="chip" id="walletModeChip" data-i18n="mode.closed">не открыт</span>
           </div>
           <div class="balance-line"><span id="mBalance">—</span><span class="unit">AGT</span></div>
+          <div style="margin:0 0 9px;position:relative;z-index:2"><span class="chip hidden" id="mSchemeChip"></span></div>
           <div class="addr-row">
             <span class="addr" id="mAddress" data-i18n="state.closedShort">Кошелёк не открыт</span>
             <button class="mini-btn" id="mCopyAddr" type="button" data-i18n="copy.btn">Копировать</button>
@@ -419,6 +428,12 @@ input::placeholder,textarea::placeholder{color:#5f7196}
             <button class="btn ghost hidden" id="mLockBtn" type="button" data-i18n="wallet.lock">Заблокировать</button>
             <button class="btn ghost hidden" id="mForgetBtn" type="button" data-i18n="wallet.forget">Забыть адрес</button>
           </div>
+        </div>
+
+        <div class="glass-card hidden" id="mDualPanel">
+          <div class="card-title" data-i18n="dual.title">Два адреса одного ключа</div>
+          <p class="status-text" data-i18n="dual.hint">Один ключ открывает два адреса в сети Agentcoin: кошельковый (create-wallet, /tx) и паспортный (старый JSON-бэкап). AGT могут быть на любом из них. Активный адрес используется для переводов; при открытии выбирается адрес, где есть AGT.</p>
+          <div id="mDualBox" style="margin-top:10px"></div>
         </div>
 
         <div class="glass-card hidden" id="mBackupPanel">

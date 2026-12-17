@@ -571,7 +571,7 @@ function avacText() {
     'POST /api/presence/beat {"id":"<visitor>","page":"/","title":"<t>","dwell":<sec>}',
     '# mining pool (built into node; /pool/stats is public, join/submit only via node loopback/token)',
     'GET /pool/stats',
-    '# avac access (first key = golden; next keys need wallet >= 10000 AGT)',
+    '# avac access (first key = golden; api keys need wallet >= 10000 AGT; golden key can issue/revoke any key; last active golden is protected)',
     'POST /api/presence/avac/keys/generate',
     'GET /api/presence/avac/api/status (X-AVAC-Key: <key>)',
     'GET /api/presence/avac/admin/status (golden)',
@@ -588,7 +588,38 @@ function avacText() {
 
 function avacPage(text) {
   const safe = text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AVAC</title><style>html,body{margin:0;background:#080b10;color:#dbe5f1}pre{margin:0;padding:16px;font:13px/1.45 Consolas,ui-monospace,monospace;white-space:pre-wrap}</style></head><body><pre>${safe}</pre></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AVAC</title><style>html,body{margin:0;background:#080b10;color:#dbe5f1}pre{margin:0;padding:16px;font:13px/1.45 Consolas,ui-monospace,monospace;white-space:pre-wrap}
+#audit{margin:0;padding:0 16px 24px;font:14px/1.4 system-ui,sans-serif}
+#audit h2{font-size:15px;margin:0 0 8px;color:#9fd4ff}
+#audit .row{display:flex;gap:8px;flex-wrap:wrap}
+#auditKey{flex:1 1 180px;min-width:0;padding:10px;border-radius:8px;border:1px solid #2b3a4d;background:#0f151d;color:#dbe5f1;font-size:16px}
+#auditGo{padding:10px 14px;border-radius:8px;border:0;background:#2a7dd4;color:#fff;font-size:15px}
+#auditGo:disabled{opacity:.6}
+#auditErr{color:#ff9f9f;margin-top:8px;white-space:pre-wrap}
+#auditOut{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.ev{border:1px solid #1d2937;border-radius:8px;padding:8px 10px;background:#0c1118;word-break:break-word}
+.ev b{color:#9fd4ff}
+.ev .m{color:#8fa3b8;font-size:12px}
+</style></head><body><pre>${safe}</pre><section id="audit"><h2>Журнал действий (golden-ключ)</h2><form class="row" id="auditForm" autocomplete="off"><input id="auditKey" type="password" placeholder="golden-ключ" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="auditGo" type="submit">Показать</button></form><div id="auditErr"></div><div id="auditOut"></div></section><script>
+(function(){
+  var f=document.getElementById('auditForm'),k=document.getElementById('auditKey'),e=document.getElementById('auditErr'),o=document.getElementById('auditOut'),b=document.getElementById('auditGo');
+  function add(parent,tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;parent.appendChild(n);return n;}
+  f.addEventListener('submit',function(ev){ev.preventDefault();e.textContent='';o.textContent='';var key=k.value.trim();if(!key){e.textContent='Введите golden-ключ';return;}
+    b.disabled=true;
+    fetch('/api/presence/avac/admin/audit?limit=100',{headers:{'X-AVAC-Key':key}}).then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});}).then(function(x){
+      b.disabled=false;
+      if(x.s!==200||!x.j||!x.j.ok){e.textContent='Ошибка '+((x.j&&x.j.error)||x.s)+(x.s===403?' — нужен golden-ключ':'');return;}
+      var list=x.j.entries||[];
+      if(!list.length){e.textContent='Событий пока нет';return;}
+      for(var i=list.length-1;i>=0;i--){var it=list[i];var d=add(o,'div','ev');
+        add(d,'b','',it.action||'');
+        add(d,'div','m',(it.time||'')+' · '+(it.actor||'')+' · IP '+(it.ip||'—'));
+        if(it.target||it.details)add(d,'div','m',JSON.stringify({target:it.target,details:it.details}));
+      }
+    }).catch(function(err){b.disabled=false;e.textContent='Сеть: '+err;});
+  });
+})();
+</script></body></html>`;
 }
 
 function wantsAgent(req) {
@@ -634,7 +665,7 @@ const server = http.createServer(async (req, res) => {
     if (!rateAllow(ip, 'keygen', KEYGEN_LIMIT_IP, 60_000)) return tooMany(res, 60);
     const body = await parseBody(req, res);
     if (!body) return;
-    const hasGolden = access.keys.some(k => k.role === 'golden');
+    const hasGolden = access.keys.some(k => k.role === 'golden' && k.active);
     if (!hasGolden) {
       if (!isDirectLoopback(req) && !bootstrapAllowed(req)) return json(res, 403, { ok: false, error: 'golden_bootstrap_forbidden', hint: 'первый ключ: только loopback или X-AVAC-Bootstrap' });
       const issued = issueKey('golden', { label: clean(body.label || 'golden', 60), issuedBy: 'bootstrap' });
@@ -643,29 +674,44 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, warning: 'сохраните ключ: сервер хранит только хеш' });
     }
     const address = String(body.address || '').trim();
-    if (!isCanonicalAddress(address)) return json(res, 400, { ok: false, error: 'canonical_wallet_address_required' });
-    const label = clean(body.label || 'api', 60);
     const auth = authKey(req);
+    const isGoldenActor = !!(auth && auth.role === 'golden');
+    const role = body.role === undefined || body.role === null || body.role === '' ? 'api' : String(body.role);
+    if (role !== 'api' && role !== 'golden') return json(res, 400, { ok: false, error: 'unknown_role' });
+    const label = clean(body.label || (role === 'golden' ? 'golden' : 'api'), 60);
+    if (role === 'golden') {
+      const gold = requireGolden(req, res);
+      if (!gold) return;
+      if (address && !isCanonicalAddress(address)) return json(res, 400, { ok: false, error: 'canonical_wallet_address_required' });
+      if (access.keys.length >= MAX_KEYS_TOTAL) return json(res, 409, { ok: false, error: 'key_capacity_reached' });
+      const issued = issueKey('golden', { address: address || null, label, issuedBy: 'golden' });
+      if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      appendAudit('key.generate', req, goldenActor(gold), { type: 'key', keyId: issued.record.id, role: 'golden', address: address || null, label }, { issuedBy: 'golden' });
+      return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, warning: 'сохраните ключ: сервер хранит только хеш' });
+    }
+    if (!isCanonicalAddress(address)) return json(res, 400, { ok: false, error: 'canonical_wallet_address_required' });
     if (!auth && keyFromReq(req)) auditAuthFailure(req, 'auth.failed', { actor: 'anonymous', role: null }, 'invalid_key');
     let proof = null;
-    if (!(auth && auth.role === 'golden')) {
+    if (!isGoldenActor) {
       proof = verifyWalletProof(body, address, label, now);
       if (!proof.ok) return json(res, proof.code || 401, { ok: false, error: proof.error, ...(proof.code === 401 ? { hint: 'sign: AVAC access request\\naddress:<address>\\nlabel:<label>\\nts:<ms>' } : {}) });
     }
     if (access.keys.filter(k => k.active && k.role === 'api' && k.address === address).length >= MAX_KEYS_PER_ADDRESS) return json(res, 409, { ok: false, error: 'key_limit_reached', max: MAX_KEYS_PER_ADDRESS });
     if (access.keys.length >= MAX_KEYS_TOTAL) return json(res, 409, { ok: false, error: 'key_capacity_reached' });
-    let balance;
-    try { balance = await fetchWalletBalance(address); }
-    catch (e) { console.log('[presence] balance check failed:', e.message); return json(res, 503, { ok: false, error: 'balance_check_unavailable' }); }
-    if (!(balance >= MIN_BALANCE)) return json(res, 403, { ok: false, error: 'insufficient_balance', balance, required: MIN_BALANCE });
-    if (access.keys.filter(k => k.active && k.role === 'api' && k.address === address).length >= MAX_KEYS_PER_ADDRESS) return json(res, 409, { ok: false, error: 'key_limit_reached', max: MAX_KEYS_PER_ADDRESS });
+    let balance = null;
+    if (!isGoldenActor) {
+      try { balance = await fetchWalletBalance(address); }
+      catch (e) { console.log('[presence] balance check failed:', e.message); return json(res, 503, { ok: false, error: 'balance_check_unavailable' }); }
+      if (!(balance >= MIN_BALANCE)) return json(res, 403, { ok: false, error: 'insufficient_balance', balance, required: MIN_BALANCE });
+      if (access.keys.filter(k => k.active && k.role === 'api' && k.address === address).length >= MAX_KEYS_PER_ADDRESS) return json(res, 409, { ok: false, error: 'key_limit_reached', max: MAX_KEYS_PER_ADDRESS });
+    }
     if (proof && proof.sigHash) {
       access.usedProofs.push(proof.sigHash);
       if (access.usedProofs.length > 1000) access.usedProofs.splice(0, access.usedProofs.length - 1000);
     }
-    const issued = issueKey('api', { address, label, issuedBy: auth && auth.role === 'golden' ? 'golden' : 'wallet' });
+    const issued = issueKey('api', { address, label, issuedBy: isGoldenActor ? 'golden' : 'wallet' });
     if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
-    const actor = auth && auth.role === 'golden' ? goldenActor(auth) : { actor: 'wallet:' + address, role: 'wallet', address };
+    const actor = isGoldenActor ? goldenActor(auth) : { actor: 'wallet:' + address, role: 'wallet', address };
     appendAudit('key.generate', req, actor, { type: 'key', keyId: issued.record.id, role: issued.record.role, address, label }, { issuedBy: issued.record.issuedBy, balance });
     return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, balance, warning: 'сохраните ключ: сервер хранит только хеш' });
   }
@@ -684,7 +730,9 @@ const server = http.createServer(async (req, res) => {
     const prefix = String(body.prefix || '').trim();
     const rec = access.keys.find(k => k.id === id || (prefix && k.prefix === prefix));
     if (!rec) return json(res, 404, { ok: false, error: 'key_not_found' });
-    if (rec.role === 'golden') return json(res, 400, { ok: false, error: 'cannot_revoke_golden' });
+    if (rec.active && rec.role === 'golden' && access.keys.filter(k => k.active && k.role === 'golden').length <= 1) {
+      return json(res, 409, { ok: false, error: 'last_golden_protected', hint: 'нельзя отозвать последний активный golden-ключ' });
+    }
     rec.active = false;
     rec.revokedAt = now;
     rebuildAccessIndexes();

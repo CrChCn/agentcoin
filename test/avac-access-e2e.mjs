@@ -144,13 +144,23 @@ try {
   const rawKey = r.data.key;
   issuedPlain.push(rawKey);
 
-  // 4) Golden может выдать ключ без подписи, но баланс всё равно проверяется.
-  r = await call('POST', '/api/presence/avac/keys/generate', { body: { address: rich.address, label: 'by-golden' }, headers: goldenBearer(goldenKey) });
+  // 4) Golden — все права: любой ключ любому кошельку без проверки баланса, включая другие golden-ключи.
+  r = await call('POST', '/api/presence/avac/keys/generate', { body: { address: rich.address, label: 'by-golden' }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.151') } });
   assert(r.status === 201 && r.data.role === 'api' && r.data.issuedBy === 'golden', 'golden issues api key');
   const goldenIssuedKey = r.data.key;
   issuedPlain.push(goldenIssuedKey);
-  r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'by-golden-poor' }, headers: goldenBearer(goldenKey) });
-  assert(r.status === 403 && r.data.error === 'insufficient_balance', 'golden still enforces balance');
+  r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'by-golden-poor' }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.152') } });
+  assert(r.status === 201 && r.data.role === 'api' && r.data.issuedBy === 'golden' && r.data.address === poor.address, 'golden issues api key without balance check');
+  issuedPlain.push(r.data.key);
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'golden', label: 'golden-2' }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.153') } });
+  assert(r.status === 201 && r.data.role === 'golden' && r.data.issuedBy === 'golden' && r.data.key.startsWith('avac_gold_'), 'golden issues another golden key');
+  const golden2Key = r.data.key;
+  const golden2Id = r.data.id;
+  issuedPlain.push(golden2Key);
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'golden', label: 'not-allowed' }, headers: { ...goldenBearer(apiKey), ...viaCaddy('203.0.113.154') } });
+  assert(r.status === 403 && r.data.error === 'golden_required', 'api key cannot issue golden key');
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'super', label: 'bad-role' }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.153') } });
+  assert(r.status === 400 && r.data.error === 'unknown_role', 'unknown role rejected');
 
   // 5) Проверка ключей и ролей.
   r = await call('GET', '/avac/api/status');
@@ -168,7 +178,7 @@ try {
   assert(listed.keys.every(k => !('hash' in k)), 'key list exposes no hashes');
   assert(!JSON.stringify(listed).includes(goldenKey) && !JSON.stringify(listed).includes(apiKey), 'key list exposes no plaintext keys');
   r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenKey) });
-  assert(r.status === 200 && r.data.keys.golden === 1 && r.data.module.enabled === true, 'admin status works');
+  assert(r.status === 200 && r.data.keys.golden === 2 && r.data.module.enabled === true, 'admin status works');
   r = await call('GET', '/avac/admin/audit');
   assert(r.status === 401 && r.data.error === 'key_required', 'audit requires key');
   r = await call('GET', '/avac/admin/audit', { headers: goldenBearer(apiKey) });
@@ -193,6 +203,8 @@ try {
   assert(r.status === 200 && r.text.includes('AVAC/1') && r.text.includes('/api/presence/avac/keys/generate'), 'avac enabled and advertises access api');
   const html = await call('GET', '/avac', { headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 Chrome/120.0' } });
   assert(html.status === 200 && String(html.data).includes('<!doctype html>') && String(html.data).includes('<pre>'), 'avac browser html');
+  assert(String(html.data).includes('id="auditKey"') && String(html.data).includes('type="password"') && String(html.data).includes('/api/presence/avac/admin/audit'), 'avac browser html has golden audit form');
+  assert(!String(html.data).includes(goldenKey) && !String(html.data).includes(apiKey), 'avac html exposes no keys');
 
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(apiKey) });
   assert(r.status === 403, 'api key cannot moderate');
@@ -223,13 +235,15 @@ try {
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'rmguest' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.removed === true, 'golden removes visitor');
 
-  // 7) Отзыв ключа и защита golden от отзыва.
+  // 7) Отзыв ключа; golden-ключ тоже можно отозвать.
   r = await call('POST', '/avac/keys/revoke', { body: { id: apiId }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.revoked.active === false, 'golden revokes api key');
   r = await call('GET', '/avac/api/status', { headers: goldenBearer(apiKey) });
   assert(r.status === 401, 'revoked api key rejected');
-  r = await call('POST', '/avac/keys/revoke', { body: { id: goldenId }, headers: goldenBearer(goldenKey) });
-  assert(r.status === 400 && r.data.error === 'cannot_revoke_golden', 'golden cannot be revoked');
+  r = await call('POST', '/avac/keys/revoke', { body: { id: golden2Id }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.revoked.active === false && r.data.revoked.role === 'golden', 'golden revokes another golden key');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(golden2Key) });
+  assert(r.status === 401, 'revoked golden key rejected');
 
   // 8) Старые маршруты и presence не сломаны.
   r = await call('GET', '/api/presence/summary');
@@ -254,7 +268,7 @@ try {
   for (const a of ['key.generate', 'key.revoke', 'module.disable', 'module.enable', 'moderation.ban_visitor', 'moderation.unban_visitor', 'moderation.ban_ip', 'moderation.unban_ip', 'moderation.remove_visitor']) {
     assert(actions.includes(a), 'audit has ' + a);
   }
-  assert(actions.filter(a => a === 'key.generate').length === 4, 'four key.generate events');
+  assert(actions.filter(a => a === 'key.generate').length === 6, 'six key.generate events');
   assert(entries.every(e => typeof e.ts === 'number' && typeof e.time === 'string' && e.actor && typeof e.target === 'object'), 'audit entry shape');
   const goldenGen = entries.find(e => e.action === 'key.generate' && e.actorRole === 'bootstrap');
   assert(goldenGen && goldenGen.actor === 'bootstrap:loopback' && goldenGen.target.keyId === goldenId && goldenGen.target.role === 'golden', 'audit golden bootstrap');
@@ -335,7 +349,29 @@ try {
   assert(issuedPlain.every(k => !auditRaw3.includes(k)), 'audit still has no plaintext keys');
   assert(!failedLast.target || !JSON.stringify(failedLast).includes(badKey), 'failed auth entry has no key');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
+  // 12) Последний активный golden защищён от отзыва; дополнительные golden можно создавать и отзывать.
+  r = await call('POST', '/avac/keys/revoke', { body: { id: goldenId }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 409 && r.data.error === 'last_golden_protected', 'last active golden protected from revoke');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.keys.golden === 2 && r.data.module.enabled === true, 'golden works after protected revoke attempt');
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'golden', label: 'golden-3' }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.155') } });
+  assert(r.status === 201 && r.data.role === 'golden' && r.data.issuedBy === 'golden', 'golden issues golden-3 while one golden active');
+  const golden3Key = r.data.key;
+  const golden3Id = r.data.id;
+  issuedPlain.push(golden3Key);
+  r = await call('POST', '/avac/keys/revoke', { body: { id: golden3Id }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.revoked.active === false && r.data.revoked.role === 'golden', 'additional golden can be revoked');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(golden3Key) });
+  assert(r.status === 401, 'revoked additional golden rejected');
+  r = await call('POST', '/avac/keys/revoke', { body: { id: goldenId }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 409 && r.data.error === 'last_golden_protected', 'last golden still protected after extra golden revoked');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.module.enabled === true && r.data.keys.active >= 1, 'last golden still works');
+  r = await call('GET', '/avac/admin/audit?action=key.revoke&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === golden2Id && e.target.role === 'golden') && r.data.entries.some(e => e.target.keyId === golden3Id && e.target.role === 'golden'), 'audit has golden revokes');
+  assert(!r.data.entries.some(e => e.target.keyId === goldenId), 'blocked last golden revoke is not audited');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 2} revoked=3 golden_manage=ok no_balance_check=ok last_golden_protected=ok moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

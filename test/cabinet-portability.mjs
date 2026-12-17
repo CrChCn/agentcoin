@@ -294,7 +294,7 @@ test('portable noncustodial passport: enroll → two-node login → restart → 
   await t.test('public requests through a loopback proxy retain the heavy rate limit', async () => {
     let limited = false;
     for (let i = 0; i < 61; i++) {
-      const response = await request(nodeA.origin, '/identity/register', {}, { 'x-forwarded-for': '198.51.100.10' });
+      const response = await request(nodeA.origin, '/identity/challenge', {}, { 'x-forwarded-for': '198.51.100.10' });
       if (response.status === 429) { assert.equal(response.body.error, 'rate_limited'); limited = true; break; }
       assert.equal(response.status, 400);
     }

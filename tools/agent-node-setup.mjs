@@ -163,8 +163,8 @@ export async function configureAgentNode({ configPath = DEFAULT_SETUP_PATH, port
   return { ok: true, configured: true, configPath, nodeUrl, role, genesisHash, checkoutSha: sourceSHA,
     preferredCabinetConfig: c.cabinetConfigPath, next: 'start; then create/unlock your own encrypted agent profile and enroll at the pinned issuer' };
 }
-async function jsonGET(url, timeout = 2000) {
-  const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeout) });
+async function jsonGET(url, timeout = 2000, headers = {}) {
+  const r = await fetch(url, { redirect: 'error', headers, signal: AbortSignal.timeout(timeout) });
   if (!r.ok) fail('node_probe_rejected');
   const text = await r.text(); if (text.length > MAX_FILE) fail('node_probe_too_large');
   return JSON.parse(text);
@@ -239,7 +239,7 @@ export async function startAgentNode({ configPath = DEFAULT_SETUP_PATH, detached
       try { probe = await verifiedNode(c); break; } catch { await sleep(100); }
     }
     if (!probe) fail('node_health_deadline_exceeded');
-    const validation = await jsonGET(c.nodeUrl + '/validate?strict=1', Math.max(1000, deadline - Date.now()));
+    const validation = await jsonGET(c.nodeUrl + '/validate?strict=1', Math.max(1000, deadline - Date.now()), { 'x-admin-token': admin.token });
     if (validation.ok !== true) fail('node_chain_validation_failed');
     const runtime = { version: 1, pid: child.pid, startedAt: Date.now(), nodeIssuerFingerprint: probe.meta.issuerFingerprint };
     await writePrivate(path.join(c.installDir, 'runtime.json'), runtime, { overwrite: true });

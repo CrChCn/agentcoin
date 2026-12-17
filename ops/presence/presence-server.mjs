@@ -1,45 +1,54 @@
 #!/usr/bin/env node
-// presence-server.mjs — мини-модуль Agentcoin: счётчик посетителей онлайн + мини AVAC для ИИ-агентов.
+// presence-server.mjs — счётчик посетителей онлайн и мини AVAC для ИИ-агентов.
 // Zero-dependency Node >=18. Слушает только loopback; снаружи публикуется через Caddy:
-//   /api/presence/* -> 127.0.0.1:8798/presence/*
-//   /avac, /mini-avac -> 127.0.0.1:8798/avac (текст для агентов; браузеру — минимальная страница)
-// Защита: лимит частоты по IP и по id, лимит тела запроса, санитизация строк,
-// ротация visits.jsonl по размеру и суточный лимит строк, лимит числа посетителей.
+//   /api/presence/* -> 127.0.0.1:8798/presence/* (или /beat, /summary при handle_path)
+//   /avac, /mini-avac -> 127.0.0.1:8798/avac
+// Защита: лимит частоты по IP, лимит тела, санитизация строк, ротация visits.jsonl
+// по размеру, суточный лимит строк, лимит числа посетителей.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 const PORT = Number(process.env.PRESENCE_PORT || 8798);
 const HOST = process.env.PRESENCE_HOST || '127.0.0.1';
 const DATA_FILE = process.env.PRESENCE_DATA || '/var/lib/agentcoin-presence/visits.jsonl';
-const ONLINE_MS = 45_000;          // посетитель считается онлайн, если был ≤45 с назад
-const KEEP_MS = 30 * 60_000;       // держим запись 30 минут для «время на сайте»
+const BASE_URL = 'https://agentcoin.work';
+const ONLINE_MS = 45_000;          // посетитель онлайн, если был активен ≤45 с назад
+const KEEP_MS = 30 * 60_000;       // держим запись 30 минут
 const MAX_BODY = 2048;             // байт на тело /beat (реально нужно ~300)
-const MAX_BODY_SUMMARY = 0;        // GET-запросы без тела
 const MAX_VISITORS = 2000;         // максимум записей в памяти
 const MAX_NEW_PER_IP_DAY = 40;     // новых id с одного IP в сутки
-const MAX_LOG_BYTES = Number(process.env.PRESENCE_MAX_LOG_BYTES || 2 * 1024 * 1024); // ротация visits.jsonl
-const MAX_LOG_LINES_DAY = 20_000;  // суточный лимит строк в visits.jsonl
-const MAX_MOVES_LOGGED = 20;       // сколько переходов одного гостя пишем в журнал за день
+const MAX_LOG_BYTES = Number(process.env.PRESENCE_MAX_LOG_BYTES || 2 * 1024 * 1024);
+const MAX_LOG_LINES_DAY = 20_000;
+const MAX_MOVES_LOGGED = 20;
 const BEAT_WINDOW_MS = 60_000;
 const BEAT_LIMIT_IP = 40;          // heartbeat'ов в минуту с одного IP
-const BEAT_MIN_GAP_ID = 1200;      // мс между heartbeat одного id (дедуп)
+const BEAT_MIN_GAP_ID = 1200;      // мс между heartbeat одного id
 const SUMMARY_LIMIT_IP = 120;      // GET /summary в минуту с одного IP
 const AVAC_LIMIT_IP = 60;          // GET /avac в минуту с одного IP
-const DAY_MS = 24 * 3600_000;
+const KEYGEN_LIMIT_IP = 10;        // генерация ключей AVAC в минуту с IP
+const MIN_BALANCE = (() => { const n = Number(process.env.AVAC_MIN_BALANCE ?? 10000); return Number.isFinite(n) && n >= 0 ? n : 10000; })();
+const NODE_URL = String(process.env.AVAC_NODE_URL || process.env.AGENTCOIN_NODE_URL || 'http://127.0.0.1:9335').replace(/\/+$/, '');
+const ACCESS_FILE = process.env.AVAC_ACCESS_FILE || path.join(path.dirname(DATA_FILE), 'avac-access.json');
+const MAX_KEYS_PER_ADDRESS = 5;
+const MAX_KEYS_TOTAL = 2000;
+const PROOF_WINDOW_MS = 5 * 60_000;
+const KEY_PREFIX = { golden: 'avac_gold_', api: 'avac_api_' };
+const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'forwarded', 'x-via'];
 
 const BOT_RE = /bot|crawl|spider|slurp|yandex|ahrefs|semrush|mj12|dotbot|petal|applebot|facebookexternalhit|telegrambot|whatsapp|headlesschrome|lighthouse|pagespeed/i;
 const AI_AGENT_RE = /\bagent\b|ai-agent|llm|gpt|claude|gemini|openai|anthropic|perplexity|avac|curl\/|wget\/|python-|python\/|node|go-http-client|axios\/|okhttp|java\/|libwww|scrapy|httpclient|undici|httpx|aiohttp|bun\/|deno\/|agentcoin-audit|bot\b/i;
 const BROWSER_RE = /mozilla\/|chrome\/|firefox\/|safari\/|edg\/|opr\//i;
 
-function classify(ua, accept, hints = {}) {
+function classify(ua, hints = {}) {
   const u = String(ua || '');
-  if (hints.bot) return 'bot';
-  if (BOT_RE.test(u)) return 'bot';
+  if (hints.bot || BOT_RE.test(u)) return 'bot';
   if (hints.webdriver === true) return 'agent';
   if (!u) return 'unknown';
-  if (AI_AGENT_RE.test(u) && !BROWSER_RE.test(u)) return 'agent';
-  if (/Mozilla|Chrome|Firefox|Safari|Edg\/|OPR\//i.test(u) && /text\/html/i.test(String(accept || ''))) return 'human';
   if (BROWSER_RE.test(u)) return 'human';
   if (AI_AGENT_RE.test(u)) return 'agent';
   return 'unknown';
@@ -71,21 +80,34 @@ function maskIp(ip) {
   const h = s.split(':'); return h.slice(0, 4).join(':') + ':x';
 }
 
-const clean = (s, max) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const clean = (s, max) => String(s == null ? '' : s)
+  .replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const sanitizeId = (s) => String(s == null ? '' : s).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
 
 const visitors = new Map(); // id -> record
 let day = newDay(Date.now());
 
 function startOfDay(ts) { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); }
 function newDay(now) { return { start: startOfDay(now), unique: new Set(), views: 0, maxDwell: new Map(), logLines: 0, ipNew: new Map() }; }
-function rollDay(now) { const s = startOfDay(now); if (s !== day.start) day = newDay(now); }
+function rollDay(now) {
+  const s = startOfDay(now);
+  if (s === day.start) return;
+  day = newDay(now);
+  for (const v of visitors.values()) v.loggedMoves = 0;
+}
+const isOnline = (v, now) => now - v.last <= ONLINE_MS;
+function pruneVisitors(now) {
+  for (const [k, v] of visitors) if (now - v.last > KEEP_MS) visitors.delete(k);
+}
+function onlineCount(now) {
+  let n = 0;
+  for (const v of visitors.values()) if (isOnline(v, now)) n++;
+  return n;
+}
 
 function loadToday() {
   try {
-    if (!fs.existsSync(DATA_FILE)) return;
-    const st = fs.statSync(DATA_FILE);
-    const tail = st.size > 4 * 1024 * 1024 ? fs.readFileSync(DATA_FILE).subarray(-4 * 1024 * 1024).toString('utf8').split('\n').slice(1) : null;
-    const lines = (tail || fs.readFileSync(DATA_FILE, 'utf8').split('\n')).filter(Boolean).slice(-25000);
+    const lines = fs.readFileSync(DATA_FILE, 'utf8').split('\n').filter(Boolean).slice(-25000);
     for (const line of lines) {
       let e; try { e = JSON.parse(line); } catch { continue; }
       if (!e || (e.ts || 0) < day.start) continue;
@@ -94,28 +116,27 @@ function loadToday() {
       if (e.page) day.views += 1;
       if (e.id && e.dwell) day.maxDwell.set(e.id, Math.max(day.maxDwell.get(e.id) || 0, e.dwell));
     }
-  } catch { /* ignore */ }
+  } catch { /* журнала ещё нет */ }
 }
 
 let writeChain = Promise.resolve();
 function appendEvent(ev) {
-  // Защита от распухания журнала: суточный лимит строк + ротация файла по размеру.
   if (day.logLines >= MAX_LOG_LINES_DAY) return;
   day.logLines += 1;
   writeChain = writeChain.then(async () => {
+    try { await fsp.mkdir(path.dirname(DATA_FILE), { recursive: true }); } catch {}
     try {
-      await fs.promises.mkdir(path.dirname(DATA_FILE), { recursive: true });
-      try {
-        const st = await fs.promises.stat(DATA_FILE);
-        if (st.size >= MAX_LOG_BYTES) await fs.promises.rename(DATA_FILE, DATA_FILE + '.1');
-      } catch { /* файла ещё нет */ }
-      await fs.promises.appendFile(DATA_FILE, JSON.stringify(ev) + '\n');
-    } catch { /* диск/права — не роняем сервис */ }
-  }).catch(() => {});
+      const st = await fsp.stat(DATA_FILE);
+      if (st.size >= MAX_LOG_BYTES) {
+        await fsp.rm(DATA_FILE + '.1', { force: true });
+        await fsp.rename(DATA_FILE, DATA_FILE + '.1');
+      }
+    } catch { /* нет файла или ротация не удалась — пишем в текущий */ }
+    try { await fsp.appendFile(DATA_FILE, JSON.stringify(ev) + '\n'); } catch { /* диск/права */ }
+  });
 }
 
-// Простой фиксированный лимит частоты: окно windowMs, не более limit событий с одного IP на bucket.
-const rateBuckets = new Map(); // ip -> { bucket: {t0, n} }
+const rateBuckets = new Map(); // ip -> { bucket: { t0, n } }
 function rateAllow(ip, bucket, limit, windowMs) {
   const now = Date.now();
   let rec = rateBuckets.get(ip);
@@ -132,8 +153,8 @@ setInterval(() => {
     for (const k of Object.keys(rec)) if (now - rec[k].t0 < 5 * 60_000) live = true;
     if (!live) rateBuckets.delete(ip);
   }
-  for (const [k, v] of visitors) if (now - v.last > KEEP_MS) visitors.delete(k);
-}, 60_000).unref?.();
+  pruneVisitors(now);
+}, 60_000).unref();
 
 function clientIp(req) {
   const xff = req.headers['x-forwarded-for'];
@@ -143,9 +164,8 @@ function clientIp(req) {
 
 const BASE_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 function json(res, code, obj, extra) {
-  const body = JSON.stringify(obj);
   res.writeHead(code, { ...BASE_HEADERS, 'content-type': 'application/json; charset=utf-8', ...(extra || {}) });
-  res.end(body);
+  res.end(JSON.stringify(obj));
 }
 function tooMany(res, retrySec) {
   res.writeHead(429, { ...BASE_HEADERS, 'content-type': 'application/json; charset=utf-8', 'retry-after': String(retrySec || 60) });
@@ -168,78 +188,247 @@ function readBody(req, max) {
   });
 }
 
+async function parseBody(req, res, max = MAX_BODY) {
+  try {
+    const raw = await readBody(req, max);
+    let data; try { data = JSON.parse(raw || '{}'); } catch { json(res, 400, { ok: false, error: 'bad_json' }); return null; }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) { json(res, 400, { ok: false, error: 'bad_json' }); return null; }
+    return data;
+  } catch (e) {
+    if (e && e.code === 413) { json(res, 413, { ok: false, error: 'too_large', maxBytes: max }, { connection: 'close' }); return null; }
+    json(res, 400, { ok: false, error: 'bad_request' }); return null;
+  }
+}
+
+// ===== AVAC access: golden key, API keys for wallets >= MIN_BALANCE, moderation =====
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
+const sha256Hex = (data) => sha256(data).toString('hex');
+const sha256dHex = (data) => crypto.createHash('sha256').update(crypto.createHash('sha256').update(data).digest()).digest('hex');
+const hashKey = (key) => sha256Hex(Buffer.from(String(key), 'utf8'));
+const isCanonicalAddress = (s) => typeof s === 'string' && ADDRESS_RE.test(s);
+
+let accessError = null;
+const access = { version: 1, module: { enabled: true }, keys: [], usedProofs: [], blockedVisitors: [], blockedIps: [] };
+let keyIndex = new Map();
+let blockedVisitorSet = new Set();
+let blockedIpSet = new Set();
+
+function rebuildAccessIndexes() {
+  keyIndex = new Map(access.keys.filter(k => k && typeof k.hash === 'string').map(k => [k.hash, k]));
+  blockedVisitorSet = new Set(access.blockedVisitors || []);
+  blockedIpSet = new Set(access.blockedIps || []);
+}
+function loadAccess() {
+  try {
+    const d = JSON.parse(fs.readFileSync(ACCESS_FILE, 'utf8'));
+    if (!d || typeof d !== 'object' || !Array.isArray(d.keys)) throw new Error('bad_store');
+    access.module = { enabled: d.module?.enabled !== false };
+    access.keys = d.keys;
+    access.usedProofs = Array.isArray(d.usedProofs) ? d.usedProofs : [];
+    access.blockedVisitors = Array.isArray(d.blockedVisitors) ? d.blockedVisitors : [];
+    access.blockedIps = Array.isArray(d.blockedIps) ? d.blockedIps : [];
+    accessError = null;
+  } catch (e) {
+    if (!e || e.code !== 'ENOENT') accessError = 'access_store_unreadable';
+  }
+  rebuildAccessIndexes();
+}
+function saveAccess() {
+  try {
+    fs.mkdirSync(path.dirname(ACCESS_FILE), { recursive: true, mode: 0o700 });
+    const tmp = ACCESS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, ACCESS_FILE);
+    return true;
+  } catch (e) {
+    console.log('[presence] access store save failed:', e.message);
+    return false;
+  }
+}
+
+function addressFromPub(pub) {
+  if (typeof pub !== 'string' || !pub) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(pub)) {
+    const raw = Buffer.from(pub, 'hex');
+    const hBytes = sha256(sha256(raw));
+    const checksum = sha256(sha256(hBytes)).toString('hex').slice(0, 8);
+    return 'AGT' + hBytes.toString('hex').slice(0, 32) + checksum;
+  }
+  const pubHash = sha256dHex(Buffer.from(pub, 'utf8'));
+  const checksum = sha256dHex(Buffer.from(pubHash, 'utf8')).slice(0, 8);
+  return 'AGT' + pubHash.slice(0, 32) + checksum;
+}
+function publicKeyObject(pub) {
+  if (/^[0-9a-fA-F]{64}$/.test(pub)) {
+    return crypto.createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pub, 'hex')]), format: 'der', type: 'spki' });
+  }
+  return crypto.createPublicKey(pub);
+}
+const proofMessage = (address, label, ts) => `AVAC access request\naddress:${address}\nlabel:${label}\nts:${ts}`;
+function verifyWalletProof(payload, address, label, now) {
+  const pubRaw = typeof payload.pub === 'string' ? payload.pub : '';
+  const pubTrim = pubRaw.trim();
+  const pub = /^[0-9a-fA-F]{64}$/.test(pubTrim) ? pubTrim : pubRaw;
+  const signature = typeof payload.signature === 'string' ? payload.signature.trim() : '';
+  if (!pub || !/^[0-9a-fA-F]{128}$/.test(signature)) return { ok: false, code: 401, error: 'wallet_proof_required' };
+  const ts = Number(payload.ts);
+  if (!Number.isFinite(ts) || Math.abs(now - ts) > PROOF_WINDOW_MS) return { ok: false, code: 401, error: 'proof_expired' };
+  let derived = null;
+  try { derived = addressFromPub(pub); } catch { derived = null; }
+  if (derived !== address) return { ok: false, code: 401, error: 'wallet_address_mismatch' };
+  let ok = false;
+  try { ok = crypto.verify(null, Buffer.from(proofMessage(address, label, ts), 'utf8'), publicKeyObject(pub), Buffer.from(signature, 'hex')); } catch { ok = false; }
+  if (!ok) return { ok: false, code: 401, error: 'bad_wallet_signature' };
+  const sigHash = sha256Hex(Buffer.from(signature, 'hex'));
+  if (access.usedProofs.includes(sigHash)) return { ok: false, code: 409, error: 'proof_reused' };
+  return { ok: true, sigHash };
+}
+function isDirectLoopback(req) {
+  const remote = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  if (remote !== '127.0.0.1' && remote !== '::1') return false;
+  return !PROXY_HEADERS.some(h => { const v = req.headers[h]; return v !== undefined && v !== null && String(v).trim() !== ''; });
+}
+function bootstrapAllowed(req) {
+  const secret = process.env.AVAC_BOOTSTRAP_SECRET || '';
+  if (!secret) return false;
+  const provided = String(req.headers['x-avac-bootstrap'] || '');
+  if (provided.length !== secret.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(secret)); } catch { return false; }
+}
+function keyFromReq(req) {
+  const direct = req.headers['x-avac-key'];
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string') { const m = auth.match(/^Bearer\s+(.+)$/i); if (m) return m[1].trim(); }
+  return '';
+}
+function authKey(req) {
+  const raw = keyFromReq(req);
+  if (!raw) return null;
+  const rec = keyIndex.get(hashKey(raw));
+  if (!rec || !rec.active) return null;
+  const now = Date.now();
+  if (now - (rec.lastUsedAt || 0) > 60_000) rec.lastUsedAt = now;
+  return rec;
+}
+function issueKey(role, { address = null, label = '', issuedBy = 'api' } = {}) {
+  const plain = KEY_PREFIX[role] + crypto.randomBytes(32).toString('hex');
+  const rec = {
+    id: 'key_' + crypto.randomBytes(6).toString('hex'), role, hash: hashKey(plain), prefix: plain.slice(0, 16),
+    address: address || null, label: clean(label, 60), createdAt: Date.now(), active: true,
+    revokedAt: null, lastUsedAt: 0, issuedBy,
+  };
+  access.keys.push(rec);
+  rebuildAccessIndexes();
+  if (!saveAccess()) { access.keys.pop(); rebuildAccessIndexes(); return null; }
+  return { record: rec, key: plain };
+}
+function keyMeta(k) {
+  return { id: k.id, role: k.role, prefix: k.prefix, address: k.address || null, label: k.label || '',
+    createdAt: k.createdAt, active: !!k.active, revokedAt: k.revokedAt || null, lastUsedAt: k.lastUsedAt || 0, issuedBy: k.issuedBy || null };
+}
+function requireKey(req, res) {
+  const rec = authKey(req);
+  if (!rec) { json(res, 401, { ok: false, error: 'key_required', hint: 'передай X-AVAC-Key или Authorization: Bearer <key>' }); return null; }
+  return rec;
+}
+function requireGolden(req, res) {
+  const rec = requireKey(req, res);
+  if (!rec) return null;
+  if (rec.role !== 'golden') { json(res, 403, { ok: false, error: 'golden_required' }); return null; }
+  return rec;
+}
+async function fetchWalletBalance(address) {
+  const r = await fetch(NODE_URL + '/balance', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address }), signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error('node_status_' + r.status);
+  const data = await r.json();
+  const bal = Number(data && data.balance);
+  if (!Number.isFinite(bal)) throw new Error('node_bad_balance');
+  return bal;
+}
+
 function beat(payload, req, now) {
   rollDay(now);
   const ua = String(req.headers['user-agent'] || '');
-  const accept = String(req.headers.accept || '');
-  const rawId = String(payload.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  const rawId = sanitizeId(payload.id);
   if (!rawId) return { code: 400, body: { ok: false, error: 'id_required' } };
+  const ip = clientIp(req);
+  const ipHash = sha256Hex(Buffer.from(ip, 'utf8'));
+  if (blockedVisitorSet.has(sha256Hex(Buffer.from(rawId, 'utf8'))) || blockedIpSet.has(ipHash)) return { code: 403, body: { ok: false, error: 'blocked' } };
   let page = clean(payload.page || '/', 160).split('?')[0] || '/';
   if (!page.startsWith('/')) page = '/' + page;
   const title = clean(payload.title || '', 120);
   const dwell = Math.max(0, Math.min(86400, Math.round(Number(payload.dwell) || 0)));
   const ref = clean(String(payload.ref || '').replace(/^https?:\/\/(www\.)?agentcoin\.work/i, ''), 160);
   const hints = { webdriver: payload.wd === true, bot: payload.bot === true };
-  let kind = classify(ua, accept, hints);
+  let kind = classify(ua, hints);
   if (payload.kind === 'agent' && kind !== 'bot') kind = 'agent';
-  const ip = clientIp(req);
   let v = visitors.get(rawId);
+
   if (!v) {
+    if (visitors.size >= MAX_VISITORS) pruneVisitors(now);
     if (visitors.size >= MAX_VISITORS) return { code: 503, body: { ok: false, error: 'busy' } };
     const usedIp = day.ipNew.get(ip) || 0;
     if (usedIp >= MAX_NEW_PER_IP_DAY) return { code: 429, body: { ok: false, error: 'ip_visitor_limit' } };
     day.ipNew.set(ip, usedIp + 1);
-    v = { id: rawId, kind, first: now, last: now, lastBeat: 0, page, title, dwell: 0, maxDwell: 0, views: 1, loggedMoves: 0, lastLog: 0, journey: [], client: clientInfo(ua), ip: maskIp(ip), ref };
+    v = {
+      id: rawId, kind, first: now, last: now, lastBeat: now, lastLog: now,
+      page, title, dwell, views: 1, loggedMoves: 0,
+      journey: [{ path: page, title, ts: now }], client: clientInfo(ua), ip: maskIp(ip), ipHash, ref,
+    };
     visitors.set(rawId, v);
     day.unique.add(rawId);
     day.views += 1;
-    v.lastBeat = now; v.lastLog = now;
     appendEvent({ ts: now, id: rawId.slice(0, 12), kind, page, title, dwell, ref, ip: maskIp(ip), v: 'view' });
   } else {
-    // Дедуп: слишком частые heartbeat одного id не раздувают статистику и журнал.
-    if (now - v.lastBeat < BEAT_MIN_GAP_ID) return { code: 200, body: { ok: true, kind, dedup: true } };
+    if (now - v.lastBeat < BEAT_MIN_GAP_ID) return { code: 200, body: { ok: true, kind: v.kind, dedup: true } };
     v.lastBeat = now;
-    const pageChanged = v.page !== page;
-    if (pageChanged) { v.views += 1; day.views += 1; }
-    v.kind = kind; v.last = now; v.page = page; if (title) v.title = title;
-    if (pageChanged && v.loggedMoves < MAX_MOVES_LOGGED && now - v.lastLog >= 1000) {
-      v.loggedMoves += 1; v.lastLog = now;
-      appendEvent({ ts: now, id: rawId.slice(0, 12), kind, page, title, dwell, ip: maskIp(ip), v: 'move' });
+    v.last = now;
+    v.kind = kind;
+    if (title) v.title = title;
+    day.unique.add(rawId);
+    if (v.page !== page) {
+      v.page = page;
+      v.views += 1;
+      day.views += 1;
+      v.journey.push({ path: page, title, ts: now });
+      if (v.journey.length > 12) v.journey.shift();
+      if (v.loggedMoves < MAX_MOVES_LOGGED && now - v.lastLog >= 1000) {
+        v.loggedMoves += 1;
+        v.lastLog = now;
+        appendEvent({ ts: now, id: rawId.slice(0, 12), kind, page, title, dwell, ip: maskIp(ip), v: 'move' });
+      }
     }
   }
   v.dwell = dwell;
-  if (dwell > v.maxDwell) v.maxDwell = dwell;
-  const prevMax = day.maxDwell.get(rawId) || 0;
-  if (dwell > prevMax) day.maxDwell.set(rawId, dwell);
-  v.journey.push({ path: page, title, ts: now });
-  if (v.journey.length > 12) v.journey.shift();
+  if (dwell > (day.maxDwell.get(rawId) || 0)) day.maxDwell.set(rawId, dwell);
   return { code: 200, body: { ok: true, kind: v.kind } };
 }
 
 function summary(now) {
   rollDay(now);
   const list = [...visitors.values()].filter(v => now - v.last <= KEEP_MS);
-  const online = list.filter(v => now - v.last <= ONLINE_MS);
+  const online = list.filter(v => isOnline(v, now));
   const onlineKinds = { human: 0, agent: 0, bot: 0, unknown: 0 };
   for (const v of online) onlineKinds[v.kind] = (onlineKinds[v.kind] || 0) + 1;
+
   const pagesMap = new Map();
   for (const v of online) {
     const p = pagesMap.get(v.page) || { page: v.page, title: v.title || '', count: 0, human: 0, agent: 0, bot: 0, unknown: 0, maxDwellSec: 0 };
-    p.count += 1; p[v.kind] = (p[v.kind] || 0) + 1;
+    p.count += 1;
+    p[v.kind] = (p[v.kind] || 0) + 1;
     p.maxDwellSec = Math.max(p.maxDwellSec, v.dwell || 0);
     if (!p.title && v.title) p.title = v.title;
     pagesMap.set(v.page, p);
   }
-  const visitorsOut = list
-    .sort((a, b) => b.last - a.last)
-    .slice(0, 80)
-    .map(v => ({
-      id: v.id.slice(0, 8), kind: v.kind, page: v.page, title: v.title || '',
-      dwellSec: v.dwell || 0, onSiteSec: Math.max(0, Math.round((now - v.first) / 1000)),
-      views: v.views, pagesCount: new Set(v.journey.map(j => j.path)).size,
-      journey: v.journey.slice(-6).map(j => j.path), client: v.client, ip: v.ip, ref: v.ref || '',
-      online: now - v.last <= ONLINE_MS, agoSec: Math.max(0, Math.round((now - v.last) / 1000)),
-    }));
+
+  const visitorsOut = list.sort((a, b) => b.last - a.last).slice(0, 80).map(v => ({
+    id: v.id.slice(0, 8), kind: v.kind, page: v.page, title: v.title || '',
+    dwellSec: v.dwell || 0, onSiteSec: Math.max(0, Math.round((now - v.first) / 1000)),
+    views: v.views, pagesCount: new Set(v.journey.map(j => j.path)).size,
+    journey: v.journey.slice(-6).map(j => j.path), client: v.client, ip: v.ip, ref: v.ref || '',
+    online: isOnline(v, now), agoSec: Math.max(0, Math.round((now - v.last) / 1000)),
+  }));
   const dwells = [...day.maxDwell.values()].filter(x => x > 0);
   const avgDwellSec = dwells.length ? Math.round(dwells.reduce((a, b) => a + b, 0) / dwells.length) : 0;
   return {
@@ -251,14 +440,14 @@ function summary(now) {
   };
 }
 
-function avacText(base) {
+function avacText() {
   return [
     'AVAC/1',
     'module=mini',
     'audience=ai-agents',
-    'human=403',
     'format=text/plain',
-    'base=' + base,
+    'browser=minimal_html',
+    'base=' + BASE_URL,
     '# entry points (GET, machine readable)',
     '/llms.txt',
     '/api',
@@ -275,69 +464,196 @@ function avacText(base) {
     'POST /api/presence/beat {"id":"<visitor>","page":"/","title":"<t>","dwell":<sec>}',
     '# mining pool (built into node; /pool/stats is public, join/submit only via node loopback/token)',
     'GET /pool/stats',
+    '# avac access (first key = golden; next keys need wallet >= 10000 AGT)',
+    'POST /api/presence/avac/keys/generate',
+    'GET /api/presence/avac/api/status (X-AVAC-Key: <key>)',
+    'GET /api/presence/avac/admin/status (golden)',
+    'POST /api/presence/avac/admin/module {"enabled":true|false} (golden)',
+    'POST /api/presence/avac/admin/moderate {"action":"ban_visitor|unban_visitor|remove_visitor|ban_ip|unban_ip",...} (golden)',
     '# rules',
     'read_only=default',
     'buttons=none',
     'html=no',
-    'queries=use plain GET; json preferred',
     '',
   ].join('\n');
 }
 
 function avacPage(text) {
-  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AVAC</title>'
-    + '<style>html,body{margin:0;background:#080b10;color:#dbe5f1}pre{margin:0;padding:16px;font:13px/1.45 Consolas,ui-monospace,monospace;white-space:pre-wrap}</style>'
-    + '</head><body><pre>' + text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</pre></body></html>';
+  const safe = text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AVAC</title><style>html,body{margin:0;background:#080b10;color:#dbe5f1}pre{margin:0;padding:16px;font:13px/1.45 Consolas,ui-monospace,monospace;white-space:pre-wrap}</style></head><body><pre>${safe}</pre></body></html>`;
 }
 
 function wantsAgent(req) {
   if (String(req.headers['x-avac'] || '') === '1') return true;
   const ua = String(req.headers['user-agent'] || '');
   const accept = String(req.headers.accept || '');
-  if (/Mozilla\/|Chrome\/|Firefox\/|Safari\/|Edg\/|OPR\//i.test(ua) && /text\/html/i.test(accept) && !/bot|crawl|spider|agent|headless|avac/i.test(ua)) return false;
-  if (/text\/html/i.test(accept) && !/text\/plain|application\/json/i.test(accept) && BROWSER_RE.test(ua)) return false;
-  if (!ua || /curl|wget|python|node|go-http|axios|okhttp|httpclient|libwww|scrapy|powershell|httpie/i.test(ua)) return true;
-  if (/bot|crawl|spider|agent|llm|gpt|claude|gemini|openai|anthropic|avac|headless|playwright|puppeteer/i.test(ua)) return true;
   if (/text\/plain|application\/json/i.test(accept)) return true;
-  return false;
+  if (BROWSER_RE.test(ua) && /text\/html/i.test(accept)) return false;
+  if (!ua || BOT_RE.test(ua) || AI_AGENT_RE.test(ua)) return true;
+  return !/text\/html/i.test(accept);
 }
 
 const server = http.createServer(async (req, res) => {
   const now = Date.now();
   const ip = clientIp(req);
+  if (req.method === 'OPTIONS') { res.writeHead(204, { ...BASE_HEADERS, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, authorization, x-avac-key, x-avac-bootstrap' }); return res.end(); }
   let url;
-  try { url = new URL(req.url, 'http://127.0.0.1'); } catch { return json(res, 400, { ok: false, error: 'bad_url' }); }
-  const p = url.pathname.replace(/\/+$/, '') || '/';
+  try { url = new URL(req.url || '/', 'http://127.0.0.1'); } catch { return json(res, 400, { ok: false, error: 'bad_url' }); }
+  let p = url.pathname.replace(/\/+$/, '') || '/';
+  if (p.startsWith('/api/presence/')) p = p.slice('/api/presence'.length) || '/';
+  else if (p === '/api/presence' || p === '/presence') p = '/';
+  else if (p.startsWith('/presence/')) p = p.slice('/presence'.length) || '/';
 
-  if (req.method === 'GET' && p === '/health') return json(res, 200, { ok: true, service: 'agentcoin-presence', online: [...visitors.values()].filter(v => now - v.last <= ONLINE_MS).length, uptimeSec: Math.round(process.uptime()) });
+  if (req.method === 'GET' && p === '/health') {
+    return json(res, 200, { ok: true, service: 'agentcoin-presence', online: onlineCount(now), uptimeSec: Math.round(process.uptime()) });
+  }
 
-  if (req.method === 'GET' && (p === '/presence/summary' || p === '/presence/visitors' || p === '/summary' || p === '/visitors')) {
+  if (req.method === 'GET' && p === '/summary') {
     if (!rateAllow(ip, 'summary', SUMMARY_LIMIT_IP, 60_000)) return tooMany(res, 60);
     return json(res, 200, summary(now));
   }
 
-  if (req.method === 'POST' && (p === '/presence/beat' || p === '/presence/leave' || p === '/beat' || p === '/leave')) {
+  if (req.method === 'POST' && p === '/beat') {
     if (!rateAllow(ip, 'beat', BEAT_LIMIT_IP, BEAT_WINDOW_MS)) return tooMany(res, 60);
-    try {
-      const raw = await readBody(req, MAX_BODY);
-      let data; try { data = JSON.parse(raw || '{}'); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return json(res, 400, { ok: false, error: 'bad_json' });
-      const r = beat(data, req, now);
-      return json(res, r.code, r.body);
-    } catch (e) {
-      if (e && e.code === 413) return json(res, 413, { ok: false, error: 'too_large', maxBytes: MAX_BODY }, { connection: 'close' });
-      return json(res, 400, { ok: false, error: 'bad_request' });
-    }
+    const payload = await parseBody(req, res);
+    if (!payload) return;
+    const r = beat(payload, req, now);
+    return json(res, r.code, r.body);
   }
 
-  if (req.method === 'GET' && (p === '/avac' || p === '/mini-avac' || p === '/avac.txt' || p === '/avac.html')) {
+  if (req.method === 'POST' && p === '/avac/keys/generate') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!rateAllow(ip, 'keygen', KEYGEN_LIMIT_IP, 60_000)) return tooMany(res, 60);
+    const body = await parseBody(req, res);
+    if (!body) return;
+    const hasGolden = access.keys.some(k => k.role === 'golden');
+    if (!hasGolden) {
+      if (!isDirectLoopback(req) && !bootstrapAllowed(req)) return json(res, 403, { ok: false, error: 'golden_bootstrap_forbidden', hint: 'первый ключ: только loopback или X-AVAC-Bootstrap' });
+      const issued = issueKey('golden', { label: clean(body.label || 'golden', 60), issuedBy: 'bootstrap' });
+      if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, warning: 'сохраните ключ: сервер хранит только хеш' });
+    }
+    const address = String(body.address || '').trim();
+    if (!isCanonicalAddress(address)) return json(res, 400, { ok: false, error: 'canonical_wallet_address_required' });
+    const label = clean(body.label || 'api', 60);
+    const auth = authKey(req);
+    let proof = null;
+    if (!(auth && auth.role === 'golden')) {
+      proof = verifyWalletProof(body, address, label, now);
+      if (!proof.ok) return json(res, proof.code || 401, { ok: false, error: proof.error, ...(proof.code === 401 ? { hint: 'sign: AVAC access request\\naddress:<address>\\nlabel:<label>\\nts:<ms>' } : {}) });
+    }
+    if (access.keys.filter(k => k.active && k.role === 'api' && k.address === address).length >= MAX_KEYS_PER_ADDRESS) return json(res, 409, { ok: false, error: 'key_limit_reached', max: MAX_KEYS_PER_ADDRESS });
+    if (access.keys.length >= MAX_KEYS_TOTAL) return json(res, 409, { ok: false, error: 'key_capacity_reached' });
+    let balance;
+    try { balance = await fetchWalletBalance(address); }
+    catch (e) { console.log('[presence] balance check failed:', e.message); return json(res, 503, { ok: false, error: 'balance_check_unavailable' }); }
+    if (!(balance >= MIN_BALANCE)) return json(res, 403, { ok: false, error: 'insufficient_balance', balance, required: MIN_BALANCE });
+    if (access.keys.filter(k => k.active && k.role === 'api' && k.address === address).length >= MAX_KEYS_PER_ADDRESS) return json(res, 409, { ok: false, error: 'key_limit_reached', max: MAX_KEYS_PER_ADDRESS });
+    if (proof && proof.sigHash) {
+      access.usedProofs.push(proof.sigHash);
+      if (access.usedProofs.length > 1000) access.usedProofs.splice(0, access.usedProofs.length - 1000);
+    }
+    const issued = issueKey('api', { address, label, issuedBy: auth && auth.role === 'golden' ? 'golden' : 'wallet' });
+    if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, balance, warning: 'сохраните ключ: сервер хранит только хеш' });
+  }
+  if (req.method === 'GET' && p === '/avac/keys') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    return json(res, 200, { ok: true, keys: access.keys.map(keyMeta) });
+  }
+  if (req.method === 'POST' && p === '/avac/keys/revoke') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    const body = await parseBody(req, res);
+    if (!body) return;
+    const id = String(body.id || '').trim();
+    const prefix = String(body.prefix || '').trim();
+    const rec = access.keys.find(k => k.id === id || (prefix && k.prefix === prefix));
+    if (!rec) return json(res, 404, { ok: false, error: 'key_not_found' });
+    if (rec.role === 'golden') return json(res, 400, { ok: false, error: 'cannot_revoke_golden' });
+    rec.active = false;
+    rec.revokedAt = now;
+    rebuildAccessIndexes();
+    if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    return json(res, 200, { ok: true, revoked: keyMeta(rec) });
+  }
+  if (req.method === 'GET' && p === '/avac/admin/status') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    const apiKeys = access.keys.filter(k => k.role === 'api');
+    return json(res, 200, {
+      ok: true,
+      module: { enabled: access.module.enabled },
+      minBalance: MIN_BALANCE,
+      keys: { total: access.keys.length, active: access.keys.filter(k => k.active).length, golden: access.keys.filter(k => k.role === 'golden').length, api: apiKeys.length, apiActive: apiKeys.filter(k => k.active).length },
+      blocked: { visitors: access.blockedVisitors.length, ips: access.blockedIps.length },
+      visitors: { total: visitors.size, online: onlineCount(now) },
+    });
+  }
+  if (req.method === 'POST' && p === '/avac/admin/module') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    const body = await parseBody(req, res);
+    if (!body) return;
+    if (typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: 'enabled_boolean_required' });
+    access.module.enabled = body.enabled;
+    if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    return json(res, 200, { ok: true, module: { enabled: access.module.enabled } });
+  }
+  if (req.method === 'POST' && p === '/avac/admin/moderate') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    const body = await parseBody(req, res);
+    if (!body) return;
+    const action = String(body.action || '');
+    if (action === 'ban_visitor' || action === 'unban_visitor' || action === 'remove_visitor') {
+      const id = sanitizeId(body.id);
+      if (!id) return json(res, 400, { ok: false, error: 'id_required' });
+      const h = sha256Hex(Buffer.from(id, 'utf8'));
+      if (action === 'ban_visitor') {
+        if (!access.blockedVisitors.includes(h)) access.blockedVisitors.push(h);
+        visitors.delete(id);
+      } else if (action === 'unban_visitor') {
+        access.blockedVisitors = access.blockedVisitors.filter(x => x !== h);
+      } else {
+        return json(res, 200, { ok: true, action, id, removed: visitors.delete(id) });
+      }
+      rebuildAccessIndexes();
+      if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      return json(res, 200, { ok: true, action, id, blockedVisitors: access.blockedVisitors.length });
+    }
+    if (action === 'ban_ip' || action === 'unban_ip') {
+      const rawIp = String(body.ip || '').trim();
+      if (!rawIp || rawIp.length > 64) return json(res, 400, { ok: false, error: 'ip_required' });
+      const h = sha256Hex(Buffer.from(rawIp, 'utf8'));
+      if (action === 'ban_ip') {
+        if (!access.blockedIps.includes(h)) access.blockedIps.push(h);
+        for (const [k, v] of visitors) if (v.ipHash === h) visitors.delete(k);
+      } else {
+        access.blockedIps = access.blockedIps.filter(x => x !== h);
+      }
+      rebuildAccessIndexes();
+      if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      return json(res, 200, { ok: true, action, blockedIps: access.blockedIps.length });
+    }
+    return json(res, 400, { ok: false, error: 'unknown_action' });
+  }
+  if (req.method === 'GET' && p === '/avac/api/status') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    const rec = requireKey(req, res);
+    if (!rec) return;
+    return json(res, 200, { ok: true, role: rec.role, key: keyMeta(rec), module: { enabled: access.module.enabled }, minBalance: MIN_BALANCE });
+  }
+
+  if (req.method === 'GET' && (p === '/avac' || p === '/mini-avac')) {
     if (!rateAllow(ip, 'avac', AVAC_LIMIT_IP, 60_000)) return tooMany(res, 60);
-    const text = avacText('https://agentcoin.work');
+    if (!access.module.enabled) return json(res, 503, { ok: false, error: 'avac_disabled' });
+    const text = avacText();
     if (wantsAgent(req)) {
       res.writeHead(200, { ...BASE_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'x-avac': 'mini/1' });
       return res.end(text);
     }
-    // Браузеру — минимальная страница AVAC: только машинный текст, без кнопок, меню и лишней информации.
     res.writeHead(200, { ...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'x-avac': 'mini/1' });
     return res.end(avacPage(text));
   }
@@ -352,9 +668,9 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = 12_000;
 server.headersTimeout = 8_000;
 server.keepAliveTimeout = 5_000;
-day = newDay(Date.now());
 loadToday();
-setInterval(() => { rollDay(Date.now()); }, 60_000).unref?.();
+loadAccess();
+setInterval(() => { rollDay(Date.now()); }, 60_000).unref();
 server.listen(PORT, HOST, () => {
   console.log(`[presence] listening http://${HOST}:${PORT} data=${DATA_FILE} maxBody=${MAX_BODY}`);
 });

@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+// avac-access-e2e.mjs — проверка AVAC access API на изолированном presence-сервере.
+// Мок ноды отдаёт баланс кошелька; ключи и подписи — настоящие Ed25519.
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createWallet, addressFromRawPub } from '../core.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVER = path.join(ROOT, 'ops', 'presence', 'presence-server.mjs');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'avac-access-'));
+const dataFile = path.join(tmp, 'visits.jsonl');
+const accessFile = path.join(tmp, 'avac-access.json');
+
+const balances = new Map();
+const node = http.createServer((req, res) => {
+  const chunks = [];
+  req.on('data', c => chunks.push(c));
+  req.on('end', () => {
+    if (req.method !== 'POST' || req.url !== '/balance') { res.writeHead(404); return res.end('{}'); }
+    let address = '';
+    try { address = JSON.parse(Buffer.concat(chunks).toString('utf8')).address; } catch {}
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, address, balance: balances.get(address) || 0, unit: 'AGT' }));
+  });
+});
+await new Promise(r => node.listen(0, '127.0.0.1', r));
+const nodeUrl = `http://127.0.0.1:${node.address().port}`;
+
+const port = 18800 + Math.floor(Math.random() * 500);
+const base = `http://127.0.0.1:${port}`;
+const child = spawn(process.execPath, [SERVER], {
+  env: {
+    ...process.env,
+    PRESENCE_PORT: String(port),
+    PRESENCE_HOST: '127.0.0.1',
+    PRESENCE_DATA: dataFile,
+    AVAC_ACCESS_FILE: accessFile,
+    AVAC_NODE_URL: nodeUrl,
+    AVAC_MIN_BALANCE: '10000',
+    PRESENCE_MAX_LOG_BYTES: '400',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let childLog = '';
+child.stdout.on('data', d => { childLog += d; });
+child.stderr.on('data', d => { childLog += d; });
+
+async function waitReady() {
+  for (let i = 0; i < 100; i++) {
+    try { const r = await fetch(base + '/health'); if (r.ok) return; } catch {}
+    await new Promise(r => setTimeout(r, 50));
+  }
+  throw new Error('presence server not ready: ' + childLog.slice(-500));
+}
+async function call(method, p, { body, headers } = {}) {
+  const h = { ...(headers || {}) };
+  if (body !== undefined) h['content-type'] = 'application/json';
+  const r = await fetch(base + p, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  let data = null; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, data, text, headers: r.headers };
+}
+function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
+function proof(wallet, label, ts = Date.now(), raw = false) {
+  const address = raw ? addressFromRawPub(wallet.rawPub) : wallet.address;
+  const pub = raw ? wallet.rawPub : wallet.pub;
+  const msg = `AVAC access request\naddress:${address}\nlabel:${label}\nts:${ts}`;
+  const signature = crypto.sign(null, Buffer.from(msg, 'utf8'), wallet.privKey).toString('hex');
+  return { address, label, pub, ts, signature };
+}
+function rawWallet() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const privKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  const rawPub = der.subarray(der.length - 32).toString('hex');
+  return { privKey, rawPub, address: addressFromRawPub(rawPub) };
+}
+
+try {
+  await waitReady();
+  const now = Date.now();
+  const goldenBearer = (key) => ({ 'x-avac-key': key });
+
+  // 1) Bootstrap запрещён для проксированного запроса; первый loopback-ключ — golden.
+  let r = await call('POST', '/avac/keys/generate', { body: { label: 'proxied' }, headers: { 'x-forwarded-for': '203.0.113.10' } });
+  assert(r.status === 403 && r.data.error === 'golden_bootstrap_forbidden', 'proxied bootstrap must be forbidden');
+
+  r = await call('POST', '/avac/keys/generate', { body: { label: 'owner-golden' } });
+  assert(r.status === 201 && r.data.ok && r.data.role === 'golden', 'first key must be golden');
+  assert(typeof r.data.key === 'string' && r.data.key.startsWith('avac_gold_'), 'golden key format');
+  const goldenKey = r.data.key;
+  const goldenId = r.data.id;
+  assert(r.data.issuedBy === 'bootstrap', 'golden issuedBy bootstrap');
+  const saved = JSON.parse(fs.readFileSync(accessFile, 'utf8'));
+  assert(saved.keys.length === 1 && saved.keys[0].role === 'golden', 'store has one golden key');
+  const rawStore = fs.readFileSync(accessFile, 'utf8');
+  assert(!rawStore.includes(goldenKey), 'store must not contain plaintext golden key');
+  assert(saved.keys[0].hash === crypto.createHash('sha256').update(goldenKey, 'utf8').digest('hex'), 'store keeps sha256 hash');
+
+  // 2) Кошельки: без подписи нельзя; баланс < 10000 — отказ; = 10000 — ключ.
+  const poor = createWallet('poor');
+  const almost = createWallet('almost');
+  const rich = createWallet('rich');
+  balances.set(poor.address, 0);
+  balances.set(almost.address, 9999.99);
+  balances.set(rich.address, 10000);
+
+  r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'no-proof' } });
+  assert(r.status === 401 && r.data.error === 'wallet_proof_required', 'proof required after golden');
+
+  r = await call('POST', '/avac/keys/generate', { body: proof(poor, 'poor-key') });
+  assert(r.status === 403 && r.data.error === 'insufficient_balance' && r.data.balance === 0, 'poor wallet rejected');
+
+  r = await call('POST', '/avac/keys/generate', { body: proof(almost, 'almost-key') });
+  assert(r.status === 403 && r.data.error === 'insufficient_balance' && r.data.required === 10000, '9999.99 rejected');
+
+  const richProof = proof(rich, 'rich-key', now);
+  r = await call('POST', '/avac/keys/generate', { body: richProof });
+  assert(r.status === 201 && r.data.ok && r.data.role === 'api', 'rich wallet gets api key');
+  assert(r.data.key.startsWith('avac_api_') && r.data.balance === 10000, 'api key format and balance');
+  const apiKey = r.data.key;
+  const apiId = r.data.id;
+  assert(!fs.readFileSync(accessFile, 'utf8').includes(apiKey), 'store must not contain plaintext api key');
+
+  r = await call('POST', '/avac/keys/generate', { body: richProof });
+  assert(r.status === 409 && r.data.error === 'proof_reused', 'proof replay rejected');
+
+  // 3) Сырой публичный ключ (браузерная схема) тоже поддерживается.
+  const raw = rawWallet();
+  balances.set(raw.address, 10001);
+  r = await call('POST', '/avac/keys/generate', { body: proof(raw, 'raw-key', Date.now(), true) });
+  assert(r.status === 201 && r.data.role === 'api' && r.data.address === raw.address, 'raw pub key proof works');
+
+  // 4) Golden может выдать ключ без подписи, но баланс всё равно проверяется.
+  r = await call('POST', '/api/presence/avac/keys/generate', { body: { address: rich.address, label: 'by-golden' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 201 && r.data.role === 'api' && r.data.issuedBy === 'golden', 'golden issues api key');
+  r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'by-golden-poor' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 403 && r.data.error === 'insufficient_balance', 'golden still enforces balance');
+
+  // 5) Проверка ключей и ролей.
+  r = await call('GET', '/avac/api/status');
+  assert(r.status === 401 && r.data.error === 'key_required', 'no key rejected');
+  r = await call('GET', '/avac/api/status', { headers: { authorization: `Bearer ${apiKey}` } });
+  assert(r.status === 200 && r.data.role === 'api' && r.data.module.enabled === true, 'api key works via Bearer');
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.role === 'golden', 'golden key works');
+  r = await call('GET', '/avac/keys', { headers: goldenBearer(apiKey) });
+  assert(r.status === 403 && r.data.error === 'golden_required', 'api key cannot list keys');
+  r = await call('GET', '/avac/keys', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.keys.length >= 4, 'golden lists keys');
+  const listed = r.data;
+  const keyCount = listed.keys.length;
+  assert(listed.keys.every(k => !('hash' in k)), 'key list exposes no hashes');
+  assert(!JSON.stringify(listed).includes(goldenKey) && !JSON.stringify(listed).includes(apiKey), 'key list exposes no plaintext keys');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.keys.golden === 1 && r.data.module.enabled === true, 'admin status works');
+
+  // 6) Подключение/отключение AVAC и модерация — только golden.
+  r = await call('POST', '/avac/admin/module', { body: { enabled: false }, headers: goldenBearer(apiKey) });
+  assert(r.status === 403, 'api key cannot toggle module');
+  r = await call('GET', '/avac', { headers: { accept: 'text/plain' } });
+  assert(r.status === 200, 'avac initially enabled');
+  r = await call('POST', '/avac/admin/module', { body: { enabled: false }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.module.enabled === false, 'golden disables module');
+  r = await call('GET', '/avac', { headers: { accept: 'text/plain' } });
+  assert(r.status === 503 && r.data.error === 'avac_disabled', 'avac disabled');
+  r = await call('GET', '/mini-avac', { headers: { accept: 'text/plain' } });
+  assert(r.status === 503 && r.data.error === 'avac_disabled', 'mini-avac disabled');
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.module.enabled === false, 'status reports disabled');
+  r = await call('POST', '/avac/admin/module', { body: { enabled: true }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.module.enabled === true, 'golden enables module');
+  r = await call('GET', '/avac', { headers: { accept: 'text/plain' } });
+  assert(r.status === 200 && r.text.includes('AVAC/1') && r.text.includes('/api/presence/avac/keys/generate'), 'avac enabled and advertises access api');
+  const html = await call('GET', '/avac', { headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 Chrome/120.0' } });
+  assert(html.status === 200 && String(html.data).includes('<!doctype html>') && String(html.data).includes('<pre>'), 'avac browser html');
+
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(apiKey) });
+  assert(r.status === 403, 'api key cannot moderate');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  assert(r.status === 200 && r.data.ok, 'guest beat before ban');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.action === 'ban_visitor', 'golden bans visitor');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  assert(r.status === 403 && r.data.error === 'blocked', 'banned visitor blocked');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'unban_visitor', id: 'modguest' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200, 'golden unbans visitor');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  assert(r.status === 200 && r.data.ok, 'unbanned visitor beats again');
+
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  assert(r.status === 200, 'ip guest beat before ban');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_ip', ip: '203.0.113.55' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.blockedIps >= 1, 'golden bans ip');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  assert(r.status === 403 && r.data.error === 'blocked', 'banned ip blocked');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'unban_ip', ip: '203.0.113.55' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200, 'golden unbans ip');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  assert(r.status === 200 && r.data.ok, 'unbanned ip beats again');
+
+  // 7) Отзыв ключа и защита golden от отзыва.
+  r = await call('POST', '/avac/keys/revoke', { body: { id: apiId }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.revoked.active === false, 'golden revokes api key');
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(apiKey) });
+  assert(r.status === 401, 'revoked api key rejected');
+  r = await call('POST', '/avac/keys/revoke', { body: { id: goldenId }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 400 && r.data.error === 'cannot_revoke_golden', 'golden cannot be revoked');
+
+  // 8) Старые маршруты и presence не сломаны.
+  r = await call('GET', '/api/presence/summary');
+  assert(r.status === 200 && r.data.ok && typeof r.data.online.total === 'number', 'presence summary via public alias');
+  r = await call('GET', '/presence/summary');
+  assert(r.status === 200 && r.data.ok, 'presence summary old alias');
+  r = await call('GET', '/visitors');
+  assert(r.status === 404, 'removed alias stays removed');
+  r = await call('POST', '/presence/beat', { body: { id: 'human1', page: '/', title: 'Home' }, headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0', 'x-forwarded-for': '198.51.100.2' } });
+  assert(r.status === 200 && r.data.kind === 'human', 'human guest beat');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'big', page: '/' + 'x'.repeat(3000) }, headers: { 'x-forwarded-for': '198.51.100.3' } });
+  assert(r.status === 413, 'oversized body rejected');
+  r = await call('GET', '/api/presence/avac/api/status', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.role === 'golden', 'presence-prefixed avac alias works');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok`);
+} catch (e) {
+  console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
+  if (childLog) console.error('server log:', childLog.slice(-1000));
+  process.exitCode = 1;
+} finally {
+  child.kill();
+  await new Promise(r => { child.once('exit', r); setTimeout(r, 1500); });
+  await new Promise(r => node.close(r));
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+}

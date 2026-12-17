@@ -32,6 +32,9 @@ const KEYGEN_LIMIT_IP = 10;        // генерация ключей AVAC в м
 const MIN_BALANCE = (() => { const n = Number(process.env.AVAC_MIN_BALANCE ?? 10000); return Number.isFinite(n) && n >= 0 ? n : 10000; })();
 const NODE_URL = String(process.env.AVAC_NODE_URL || process.env.AGENTCOIN_NODE_URL || 'http://127.0.0.1:9335').replace(/\/+$/, '');
 const ACCESS_FILE = process.env.AVAC_ACCESS_FILE || path.join(path.dirname(DATA_FILE), 'avac-access.json');
+const AUDIT_FILE = process.env.AVAC_AUDIT_FILE || path.join(path.dirname(ACCESS_FILE), 'avac-audit.jsonl');
+const AUDIT_MAX_BYTES = (() => { const n = Number(process.env.AVAC_AUDIT_MAX_BYTES || 5 * 1024 * 1024); return Number.isFinite(n) && n > 0 ? n : 5 * 1024 * 1024; })();
+const AUDIT_MEMORY_LIMIT = 2000;
 const MAX_KEYS_PER_ADDRESS = 5;
 const MAX_KEYS_TOTAL = 2000;
 const PROOF_WINDOW_MS = 5 * 60_000;
@@ -244,6 +247,69 @@ function saveAccess() {
     console.log('[presence] access store save failed:', e.message);
     return false;
   }
+}
+
+// ===== AVAC audit: кто, что и когда сделал; без ключей, хешей и подписей =====
+const auditEntries = [];
+function auditSafe(value, depth = 0) {
+  if (value == null) return value;
+  if (depth > 3) return '[deep]';
+  if (typeof value === 'string') return value.slice(0, 200);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.slice(0, 20).map(v => auditSafe(v, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (/^(key|hash|secret|token|signature|pub|privkey|authorization|password)$/i.test(k)) continue;
+      out[k] = auditSafe(v, depth + 1);
+    }
+    return out;
+  }
+  return String(value).slice(0, 200);
+}
+function loadAudit() {
+  try {
+    const lines = fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean).slice(-AUDIT_MEMORY_LIMIT);
+    for (const line of lines) {
+      try { const e = JSON.parse(line); if (e && typeof e === 'object' && !Array.isArray(e)) auditEntries.push(e); } catch { /* битая строка */ }
+    }
+  } catch { /* журнала ещё нет */ }
+}
+function writeAuditFile(entry) {
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_FILE), { recursive: true, mode: 0o700 });
+    try {
+      if (fs.statSync(AUDIT_FILE).size >= AUDIT_MAX_BYTES) {
+        fs.rmSync(AUDIT_FILE + '.1', { force: true });
+        fs.renameSync(AUDIT_FILE, AUDIT_FILE + '.1');
+      }
+    } catch { /* файла ещё нет или ротация не удалась */ }
+    fs.appendFileSync(AUDIT_FILE, JSON.stringify(entry) + '\n', { mode: 0o600 });
+  } catch (e) {
+    console.log('[presence] audit write failed:', e.message);
+  }
+}
+function goldenActor(rec) {
+  return { actor: 'golden:' + rec.id, role: 'golden', keyId: rec.id, address: rec.address || null };
+}
+function appendAudit(action, req, actor = {}, target = {}, details = {}) {
+  const ts = Date.now();
+  const entry = {
+    ts,
+    time: new Date(ts).toISOString(),
+    action,
+    actor: actor.actor || 'unknown',
+    actorRole: actor.role || null,
+    actorKeyId: actor.keyId || null,
+    actorAddress: actor.address || null,
+    ip: maskIp(clientIp(req)),
+    target: auditSafe(target),
+    details: auditSafe(details),
+  };
+  auditEntries.push(entry);
+  if (auditEntries.length > AUDIT_MEMORY_LIMIT) auditEntries.splice(0, auditEntries.length - AUDIT_MEMORY_LIMIT);
+  writeAuditFile(entry);
+  return entry;
 }
 
 function addressFromPub(pub) {
@@ -470,6 +536,7 @@ function avacText() {
     'GET /api/presence/avac/admin/status (golden)',
     'POST /api/presence/avac/admin/module {"enabled":true|false} (golden)',
     'POST /api/presence/avac/admin/moderate {"action":"ban_visitor|unban_visitor|remove_visitor|ban_ip|unban_ip",...} (golden)',
+    'GET /api/presence/avac/admin/audit?limit=100&action=<action> (golden)',
     '# rules',
     'read_only=default',
     'buttons=none',
@@ -531,6 +598,7 @@ const server = http.createServer(async (req, res) => {
       if (!isDirectLoopback(req) && !bootstrapAllowed(req)) return json(res, 403, { ok: false, error: 'golden_bootstrap_forbidden', hint: 'первый ключ: только loopback или X-AVAC-Bootstrap' });
       const issued = issueKey('golden', { label: clean(body.label || 'golden', 60), issuedBy: 'bootstrap' });
       if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      appendAudit('key.generate', req, { actor: 'bootstrap:' + (isDirectLoopback(req) ? 'loopback' : 'secret'), role: 'bootstrap' }, { type: 'key', keyId: issued.record.id, role: issued.record.role, label: issued.record.label }, { issuedBy: 'bootstrap' });
       return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, warning: 'сохраните ключ: сервер хранит только хеш' });
     }
     const address = String(body.address || '').trim();
@@ -555,6 +623,8 @@ const server = http.createServer(async (req, res) => {
     }
     const issued = issueKey('api', { address, label, issuedBy: auth && auth.role === 'golden' ? 'golden' : 'wallet' });
     if (!issued) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    const actor = auth && auth.role === 'golden' ? goldenActor(auth) : { actor: 'wallet:' + address, role: 'wallet', address };
+    appendAudit('key.generate', req, actor, { type: 'key', keyId: issued.record.id, role: issued.record.role, address, label }, { issuedBy: issued.record.issuedBy, balance });
     return json(res, 201, { ok: true, ...keyMeta(issued.record), key: issued.key, balance, warning: 'сохраните ключ: сервер хранит только хеш' });
   }
   if (req.method === 'GET' && p === '/avac/keys') {
@@ -564,7 +634,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST' && p === '/avac/keys/revoke') {
     if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
-    if (!requireGolden(req, res)) return;
+    const gold = requireGolden(req, res);
+    if (!gold) return;
     const body = await parseBody(req, res);
     if (!body) return;
     const id = String(body.id || '').trim();
@@ -576,6 +647,7 @@ const server = http.createServer(async (req, res) => {
     rec.revokedAt = now;
     rebuildAccessIndexes();
     if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    appendAudit('key.revoke', req, goldenActor(gold), { type: 'key', keyId: rec.id, role: rec.role, address: rec.address || null, label: rec.label || '' });
     return json(res, 200, { ok: true, revoked: keyMeta(rec) });
   }
   if (req.method === 'GET' && p === '/avac/admin/status') {
@@ -593,17 +665,20 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST' && p === '/avac/admin/module') {
     if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
-    if (!requireGolden(req, res)) return;
+    const gold = requireGolden(req, res);
+    if (!gold) return;
     const body = await parseBody(req, res);
     if (!body) return;
     if (typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: 'enabled_boolean_required' });
     access.module.enabled = body.enabled;
     if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+    appendAudit(body.enabled ? 'module.enable' : 'module.disable', req, goldenActor(gold), { type: 'module', name: 'AVAC', enabled: body.enabled });
     return json(res, 200, { ok: true, module: { enabled: access.module.enabled } });
   }
   if (req.method === 'POST' && p === '/avac/admin/moderate') {
     if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
-    if (!requireGolden(req, res)) return;
+    const gold = requireGolden(req, res);
+    if (!gold) return;
     const body = await parseBody(req, res);
     if (!body) return;
     const action = String(body.action || '');
@@ -617,10 +692,13 @@ const server = http.createServer(async (req, res) => {
       } else if (action === 'unban_visitor') {
         access.blockedVisitors = access.blockedVisitors.filter(x => x !== h);
       } else {
-        return json(res, 200, { ok: true, action, id, removed: visitors.delete(id) });
+        const removed = visitors.delete(id);
+        appendAudit('moderation.remove_visitor', req, goldenActor(gold), { type: 'visitor', id }, { removed });
+        return json(res, 200, { ok: true, action, id, removed });
       }
       rebuildAccessIndexes();
       if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      appendAudit('moderation.' + action, req, goldenActor(gold), { type: 'visitor', id });
       return json(res, 200, { ok: true, action, id, blockedVisitors: access.blockedVisitors.length });
     }
     if (action === 'ban_ip' || action === 'unban_ip') {
@@ -635,9 +713,19 @@ const server = http.createServer(async (req, res) => {
       }
       rebuildAccessIndexes();
       if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
+      appendAudit('moderation.' + action, req, goldenActor(gold), { type: 'ip', ipMasked: maskIp(rawIp) });
       return json(res, 200, { ok: true, action, blockedIps: access.blockedIps.length });
     }
     return json(res, 400, { ok: false, error: 'unknown_action' });
+  }
+  if (req.method === 'GET' && p === '/avac/admin/audit') {
+    if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
+    if (!requireGolden(req, res)) return;
+    const rawLimit = Number(url.searchParams.get('limit') || 100);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, Math.floor(rawLimit))) : 100;
+    const action = clean(url.searchParams.get('action') || '', 80);
+    const list = action ? auditEntries.filter(e => e && e.action === action) : auditEntries;
+    return json(res, 200, { ok: true, entries: list.slice(-limit), total: list.length, limit });
   }
   if (req.method === 'GET' && p === '/avac/api/status') {
     if (accessError) return json(res, 503, { ok: false, error: 'access_store_unavailable' });
@@ -670,6 +758,7 @@ server.headersTimeout = 8_000;
 server.keepAliveTimeout = 5_000;
 loadToday();
 loadAccess();
+loadAudit();
 setInterval(() => { rollDay(Date.now()); }, 60_000).unref();
 server.listen(PORT, HOST, () => {
   console.log(`[presence] listening http://${HOST}:${PORT} data=${DATA_FILE} maxBody=${MAX_BODY}`);

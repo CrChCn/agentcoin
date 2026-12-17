@@ -15,6 +15,7 @@ const SERVER = path.join(ROOT, 'ops', 'presence', 'presence-server.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'avac-access-'));
 const dataFile = path.join(tmp, 'visits.jsonl');
 const accessFile = path.join(tmp, 'avac-access.json');
+const auditFile = path.join(tmp, 'avac-audit.jsonl');
 
 const balances = new Map();
 const node = http.createServer((req, res) => {
@@ -40,6 +41,7 @@ const child = spawn(process.execPath, [SERVER], {
     PRESENCE_HOST: '127.0.0.1',
     PRESENCE_DATA: dataFile,
     AVAC_ACCESS_FILE: accessFile,
+    AVAC_AUDIT_FILE: auditFile,
     AVAC_NODE_URL: nodeUrl,
     AVAC_MIN_BALANCE: '10000',
     PRESENCE_MAX_LOG_BYTES: '400',
@@ -95,6 +97,7 @@ try {
   assert(typeof r.data.key === 'string' && r.data.key.startsWith('avac_gold_'), 'golden key format');
   const goldenKey = r.data.key;
   const goldenId = r.data.id;
+  const issuedPlain = [goldenKey];
   assert(r.data.issuedBy === 'bootstrap', 'golden issuedBy bootstrap');
   const saved = JSON.parse(fs.readFileSync(accessFile, 'utf8'));
   assert(saved.keys.length === 1 && saved.keys[0].role === 'golden', 'store has one golden key');
@@ -125,6 +128,7 @@ try {
   assert(r.data.key.startsWith('avac_api_') && r.data.balance === 10000, 'api key format and balance');
   const apiKey = r.data.key;
   const apiId = r.data.id;
+  issuedPlain.push(apiKey);
   assert(!fs.readFileSync(accessFile, 'utf8').includes(apiKey), 'store must not contain plaintext api key');
 
   r = await call('POST', '/avac/keys/generate', { body: richProof });
@@ -135,10 +139,14 @@ try {
   balances.set(raw.address, 10001);
   r = await call('POST', '/avac/keys/generate', { body: proof(raw, 'raw-key', Date.now(), true) });
   assert(r.status === 201 && r.data.role === 'api' && r.data.address === raw.address, 'raw pub key proof works');
+  const rawKey = r.data.key;
+  issuedPlain.push(rawKey);
 
   // 4) Golden может выдать ключ без подписи, но баланс всё равно проверяется.
   r = await call('POST', '/api/presence/avac/keys/generate', { body: { address: rich.address, label: 'by-golden' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 201 && r.data.role === 'api' && r.data.issuedBy === 'golden', 'golden issues api key');
+  const goldenIssuedKey = r.data.key;
+  issuedPlain.push(goldenIssuedKey);
   r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'by-golden-poor' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 403 && r.data.error === 'insufficient_balance', 'golden still enforces balance');
 
@@ -159,6 +167,10 @@ try {
   assert(!JSON.stringify(listed).includes(goldenKey) && !JSON.stringify(listed).includes(apiKey), 'key list exposes no plaintext keys');
   r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.keys.golden === 1 && r.data.module.enabled === true, 'admin status works');
+  r = await call('GET', '/avac/admin/audit');
+  assert(r.status === 401 && r.data.error === 'key_required', 'audit requires key');
+  r = await call('GET', '/avac/admin/audit', { headers: goldenBearer(apiKey) });
+  assert(r.status === 403 && r.data.error === 'golden_required', 'api key cannot read audit');
 
   // 6) Подключение/отключение AVAC и модерация — только golden.
   r = await call('POST', '/avac/admin/module', { body: { enabled: false }, headers: goldenBearer(apiKey) });
@@ -204,6 +216,11 @@ try {
   r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
   assert(r.status === 200 && r.data.ok, 'unbanned ip beats again');
 
+  r = await call('POST', '/api/presence/beat', { body: { id: 'rmguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.88' } });
+  assert(r.status === 200, 'remove guest beat');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'rmguest' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.removed === true, 'golden removes visitor');
+
   // 7) Отзыв ключа и защита golden от отзыва.
   r = await call('POST', '/avac/keys/revoke', { body: { id: apiId }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.revoked.active === false, 'golden revokes api key');
@@ -226,7 +243,38 @@ try {
   r = await call('GET', '/api/presence/avac/api/status', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.role === 'golden', 'presence-prefixed avac alias works');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok`);
+  // 9) Журнал действий: кто, что, когда; без самих ключей.
+  assert(fs.existsSync(auditFile), 'audit file exists');
+  r = await call('GET', '/avac/admin/audit?limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok && Array.isArray(r.data.entries), 'golden reads audit');
+  const entries = r.data.entries;
+  const actions = entries.map(e => e.action);
+  for (const a of ['key.generate', 'key.revoke', 'module.disable', 'module.enable', 'moderation.ban_visitor', 'moderation.unban_visitor', 'moderation.ban_ip', 'moderation.unban_ip', 'moderation.remove_visitor']) {
+    assert(actions.includes(a), 'audit has ' + a);
+  }
+  assert(actions.filter(a => a === 'key.generate').length === 4, 'four key.generate events');
+  assert(entries.every(e => typeof e.ts === 'number' && typeof e.time === 'string' && e.actor && typeof e.target === 'object'), 'audit entry shape');
+  const goldenGen = entries.find(e => e.action === 'key.generate' && e.actorRole === 'bootstrap');
+  assert(goldenGen && goldenGen.actor === 'bootstrap:loopback' && goldenGen.target.keyId === goldenId && goldenGen.target.role === 'golden', 'audit golden bootstrap');
+  const walletGen = entries.find(e => e.action === 'key.generate' && e.actor === 'wallet:' + rich.address);
+  assert(walletGen && walletGen.target.keyId === apiId && walletGen.details.balance === 10000, 'audit wallet issuance');
+  const goldGen = entries.find(e => e.action === 'key.generate' && e.actor === 'golden:' + goldenId);
+  assert(goldGen && goldGen.target.address === rich.address && goldGen.actorKeyId === goldenId, 'audit golden issuance');
+  const revoke = entries.find(e => e.action === 'key.revoke');
+  assert(revoke && revoke.target.keyId === apiId && revoke.actor === 'golden:' + goldenId, 'audit revoke');
+  const banVisitor = entries.find(e => e.action === 'moderation.ban_visitor' && e.target.id === 'modguest');
+  assert(banVisitor && banVisitor.actor === 'golden:' + goldenId && banVisitor.actorRole === 'golden', 'audit ban visitor');
+  const banIp = entries.find(e => e.action === 'moderation.ban_ip');
+  assert(banIp && banIp.target.ipMasked === '203.0.113.x', 'audit masks target ip');
+  const auditRaw = fs.readFileSync(auditFile, 'utf8');
+  assert(auditRaw.split('\n').filter(Boolean).length === entries.length, 'audit file matches endpoint');
+  assert(issuedPlain.every(k => !auditRaw.includes(k)), 'audit must not contain plaintext keys');
+  assert(!entries.some(e => JSON.stringify(e).includes(goldenKey) || JSON.stringify(e).includes(apiKey)), 'audit entries expose no keys');
+  assert(entries.every(e => !('hash' in e) && !('key' in e) && !('signature' in e)), 'audit entries have no secret fields');
+  r = await call('GET', '/avac/admin/audit?action=moderation.ban_visitor&limit=10', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.length >= 1 && r.data.entries.every(e => e.action === 'moderation.ban_visitor'), 'audit action filter');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length}`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

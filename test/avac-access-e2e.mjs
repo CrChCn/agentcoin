@@ -18,13 +18,20 @@ const accessFile = path.join(tmp, 'avac-access.json');
 const auditFile = path.join(tmp, 'avac-audit.jsonl');
 
 const balances = new Map();
+const alertPayloads = [];
 const node = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', c => chunks.push(c));
   req.on('end', () => {
+    const rawBody = Buffer.concat(chunks).toString('utf8');
+    if (req.method === 'POST' && req.url === '/alert') {
+      try { alertPayloads.push(JSON.parse(rawBody || '{}')); } catch { alertPayloads.push(rawBody); }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
     if (req.method !== 'POST' || req.url !== '/balance') { res.writeHead(404); return res.end('{}'); }
     let address = '';
-    try { address = JSON.parse(Buffer.concat(chunks).toString('utf8')).address; } catch {}
+    try { address = JSON.parse(rawBody).address; } catch {}
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, address, balance: balances.get(address) || 0, unit: 'AGT' }));
   });
@@ -46,6 +53,12 @@ const child = spawn(process.execPath, [SERVER], {
     PRESENCE_PROXY_SECRET: 'test-proxy-secret',
     AVAC_MIN_BALANCE: '10000',
     PRESENCE_MAX_LOG_BYTES: '400',
+    AVAC_AUDIT_MAX_BYTES: '3000',
+    AVAC_USAGE_FLUSH_MS: '100',
+    AVAC_AUTH_FAIL_BURST: '15',
+    AVAC_TEMP_BLOCK_SEC: '60',
+    AVAC_ALERT_WEBHOOK: nodeUrl + '/alert',
+    AVAC_KEY_TTL_DAYS: '90',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -82,6 +95,13 @@ function rawWallet() {
   const der = publicKey.export({ type: 'spki', format: 'der' });
   const rawPub = der.subarray(der.length - 32).toString('hex');
   return { privKey, rawPub, address: addressFromRawPub(rawPub) };
+}
+function readAuditRaw() {
+  const parts = [];
+  for (const f of fs.readdirSync(tmp)) {
+    if (f.startsWith('avac-audit') && f.endsWith('.jsonl')) parts.push(fs.readFileSync(path.join(tmp, f), 'utf8'));
+  }
+  return parts.join('\n');
 }
 
 try {
@@ -182,7 +202,7 @@ try {
   r = await call('GET', '/avac/admin/audit');
   assert(r.status === 401 && r.data.error === 'key_required', 'audit requires key');
   r = await call('GET', '/avac/admin/audit', { headers: goldenBearer(apiKey) });
-  assert(r.status === 403 && r.data.error === 'golden_required', 'api key cannot read audit');
+  assert(r.status === 403 && r.data.error === 'scope_required', 'api key without scope cannot read audit');
 
   // 6) Подключение/отключение AVAC и модерация — только golden.
   r = await call('POST', '/avac/admin/module', { body: { enabled: false }, headers: goldenBearer(apiKey) });
@@ -204,6 +224,7 @@ try {
   const html = await call('GET', '/avac', { headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 Chrome/120.0' } });
   assert(html.status === 200 && String(html.data).includes('<!doctype html>') && String(html.data).includes('<pre>'), 'avac browser html');
   assert(String(html.data).includes('id="auditKey"') && String(html.data).includes('type="password"') && String(html.data).includes('/api/presence/avac/admin/audit'), 'avac browser html has golden audit form');
+  assert(String(html.data).includes('id="auditAction"') && String(html.data).includes('id="auditQ"') && String(html.data).includes('id="auditVerify"') && String(html.data).includes('id="auditDownload"') && String(html.data).includes('id="auditMore"') && String(html.data).includes('/api/presence/avac/admin/audit/verify'), 'avac browser html has filter, search, verify and download');
   assert(!String(html.data).includes(goldenKey) && !String(html.data).includes(apiKey), 'avac html exposes no keys');
 
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(apiKey) });
@@ -282,11 +303,12 @@ try {
   assert(banVisitor && banVisitor.actor === 'golden:' + goldenId && banVisitor.actorRole === 'golden', 'audit ban visitor');
   const banIp = entries.find(e => e.action === 'moderation.ban_ip');
   assert(banIp && banIp.target.ipMasked === '203.0.113.x', 'audit masks target ip');
-  const auditRaw = fs.readFileSync(auditFile, 'utf8');
-  assert(auditRaw.split('\n').filter(Boolean).length === entries.length, 'audit file matches endpoint');
+  const auditRaw = readAuditRaw();
+  assert(auditRaw.split('\n').filter(Boolean).length === entries.length, 'audit file and archives match endpoint');
   assert(issuedPlain.every(k => !auditRaw.includes(k)), 'audit must not contain plaintext keys');
   assert(!entries.some(e => JSON.stringify(e).includes(goldenKey) || JSON.stringify(e).includes(apiKey)), 'audit entries expose no keys');
-  assert(entries.every(e => !('hash' in e) && !('key' in e) && !('signature' in e)), 'audit entries have no secret fields');
+  assert(entries.every(e => !('key' in e) && !('signature' in e)), 'audit entries have no secret fields');
+  assert(entries.every(e => typeof e.hash === 'string' && typeof e.prevHash === 'string'), 'audit entries carry chain hash');
   r = await call('GET', '/avac/admin/audit?action=moderation.ban_visitor&limit=10', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.entries.length >= 1 && r.data.entries.every(e => e.action === 'moderation.ban_visitor'), 'audit action filter');
 
@@ -329,7 +351,7 @@ try {
   const failReasons = new Set(failedAll.map(e => e.details && e.details.reason));
   for (const rs of ['missing_key', 'unknown_key', 'revoked_key', 'invalid_key']) assert(failReasons.has(rs), 'auth.failed reason ' + rs);
   assert(failedAll.every(e => e.actor === 'anonymous' && typeof e.ip === 'string' && /\.x$/.test(e.ip) && e.target && e.target.type === 'avac_api'), 'auth.failed entry shape');
-  assert(deniedAll.every(e => e.actor === 'api:' + e.actorKeyId && e.actorRole === 'api' && e.details.reason === 'golden_required' && /\.x$/.test(e.ip)), 'key.denied entry shape');
+  assert(deniedAll.every(e => e.actor === 'api:' + e.actorKeyId && e.actorRole === 'api' && (e.details.reason === 'golden_required' || e.details.reason === 'scope_required') && /\.x$/.test(e.ip)), 'key.denied entry shape');
   assert(deniedAll.some(e => e.details && e.target && e.target.path && e.target.path.startsWith('/')), 'key.denied target path');
 
   // Поддельный XFF в неудачном входе: напрямую — loopback, через Caddy — последний hop.
@@ -344,7 +366,7 @@ try {
   failedLast = r.data.entries[r.data.entries.length - 1];
   assert(failedLast && failedLast.ip === '203.0.113.x', 'failed auth caddy ip is last hop: ' + JSON.stringify(failedLast && failedLast.ip));
 
-  const auditRaw3 = fs.readFileSync(auditFile, 'utf8');
+  const auditRaw3 = readAuditRaw();
   assert(!auditRaw3.includes(badKey), 'audit has no presented unknown key');
   assert(issuedPlain.every(k => !auditRaw3.includes(k)), 'audit still has no plaintext keys');
   assert(!failedLast.target || !JSON.stringify(failedLast).includes(badKey), 'failed auth entry has no key');
@@ -371,7 +393,170 @@ try {
   assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === golden2Id && e.target.role === 'golden') && r.data.entries.some(e => e.target.keyId === golden3Id && e.target.role === 'golden'), 'audit has golden revokes');
   assert(!r.data.entries.some(e => e.target.keyId === goldenId), 'blocked last golden revoke is not audited');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 2} revoked=3 golden_manage=ok no_balance_check=ok last_golden_protected=ok moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  // 13) Области прав API-ключей: moderator, auditor, readonly; wallet не может просить scopes.
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'mod-key', scopes: ['moderator'] }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.160') } });
+  assert(r.status === 201 && r.data.role === 'api' && r.data.scopes.includes('moderator') && r.data.expiresAt > Date.now(), 'golden issues moderator key with ttl');
+  const modKey = r.data.key;
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'auditor-key', scopes: ['auditor'] }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.161') } });
+  assert(r.status === 201 && r.data.scopes.includes('auditor'), 'golden issues auditor key');
+  const auditorKey = r.data.key;
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'readonly-key', scopes: ['readonly'] }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.162') } });
+  assert(r.status === 201 && r.data.scopes.includes('readonly'), 'golden issues readonly key');
+  const readonlyKey = r.data.key;
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'bad', scopes: ['super'] }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.163') } });
+  assert(r.status === 400 && r.data.error === 'bad_scopes', 'unknown scope rejected');
+  r = await call('POST', '/avac/keys/generate', { body: { ...proof(poor, 'scope-denied'), scopes: ['auditor'] }, headers: viaCaddy('203.0.113.164') });
+  assert(r.status === 403 && r.data.error === 'golden_required', 'wallet cannot request scopes');
+
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'ghost' }, headers: goldenBearer(modKey) });
+  assert(r.status === 200 && r.data.ok && r.data.removed === false, 'moderator scope can moderate');
+  r = await call('GET', '/avac/admin/bans', { headers: goldenBearer(modKey) });
+  assert(r.status === 200 && r.data.ok && Array.isArray(r.data.ips), 'moderator scope reads bans');
+  r = await call('GET', '/avac/admin/audit', { headers: goldenBearer(modKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'moderator cannot read audit');
+  r = await call('GET', '/avac/admin/metrics', { headers: goldenBearer(modKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'moderator cannot read metrics');
+
+  r = await call('GET', '/avac/admin/audit?limit=5', { headers: goldenBearer(auditorKey) });
+  assert(r.status === 200 && r.data.ok && Array.isArray(r.data.entries), 'auditor scope reads audit');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(auditorKey) });
+  assert(r.status === 200 && r.data.ok === true && r.data.head.length === 64, 'auditor scope verifies audit');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'ghost' }, headers: goldenBearer(auditorKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'auditor cannot moderate');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(auditorKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'auditor cannot read admin status');
+
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(readonlyKey) });
+  assert(r.status === 200 && r.data.ok && r.data.keys.goldenActive === 1, 'readonly scope reads admin status');
+  r = await call('GET', '/avac/admin/metrics', { headers: goldenBearer(readonlyKey) });
+  assert(r.status === 200 && r.data.ok && r.data.keys && r.data.security && r.data.audit, 'readonly scope reads metrics');
+  r = await call('GET', '/avac/admin/audit', { headers: goldenBearer(readonlyKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'readonly cannot read audit');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'ghost' }, headers: goldenBearer(readonlyKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'readonly cannot moderate');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(goldenIssuedKey) });
+  assert(r.status === 403 && r.data.error === 'scope_required', 'api key without scopes cannot read admin status');
+
+  // 14) Срок жизни ключей: TTL, продление, авто-отзыв, сохранение lastUsedAt.
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'ttl-key', ttlSec: 1 }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.165') } });
+  assert(r.status === 201 && r.data.expiresAt > Date.now(), 'golden issues key with ttl');
+  const expKey = r.data.key;
+  const expId = r.data.id;
+  const firstExpiry = r.data.expiresAt;
+  r = await call('POST', '/avac/keys/renew', { body: { id: expId, ttlSec: 60 }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok && r.data.expiresAt > firstExpiry, 'golden renews key ttl');
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(expKey) });
+  assert(r.status === 200 && r.data.ok, 'renewed key works');
+  await sleep(300);
+  const storeAfterUse = JSON.parse(fs.readFileSync(accessFile, 'utf8'));
+  assert(storeAfterUse.keys.find(k => k.id === expId).lastUsedAt > 0, 'lastUsedAt persisted to access store');
+  r = await call('POST', '/avac/keys/generate', { body: { address: poor.address, label: 'ttl-expire', ttlSec: 1 }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.166') } });
+  assert(r.status === 201 && r.data.role === 'api', 'golden issues short ttl key');
+  const expKey2 = r.data.key;
+  const expId2 = r.data.id;
+  await sleep(1300);
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(expKey2) });
+  assert(r.status === 401 && r.data.error === 'key_required', 'expired key rejected');
+  r = await call('GET', '/avac/keys', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && (() => { const k = r.data.keys.find(x => x.id === expId2); return k && k.active === false && k.expired === true; })(), 'expired key auto-revoked');
+  r = await call('GET', '/avac/admin/audit?action=key.expire&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === expId2), 'audit has key.expire');
+  r = await call('GET', '/avac/admin/audit?action=auth.failed&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.details.reason === 'expired_key' && e.target.path === '/avac/api/status'), 'audit has auth.failed expired_key');
+  r = await call('POST', '/avac/keys/renew', { body: { id: expId2, ttlSec: 60 }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 409 && r.data.error === 'key_inactive', 'cannot renew expired key');
+
+  // 15) Кабинет кошелька: свои ключи и отзыв своего API-ключа по подписи.
+  r = await call('POST', '/avac/keys/generate', { body: proof(raw, 'self-key', Date.now(), true), headers: viaCaddy('203.0.113.167') });
+  assert(r.status === 201 && r.data.role === 'api' && r.data.address === raw.address, 'wallet issues own api key');
+  const selfKey = r.data.key;
+  const selfId = r.data.id;
+  r = await call('POST', '/avac/keys/mine', { body: proof(raw, 'my-keys', Date.now(), true) });
+  assert(r.status === 200 && r.data.ok && r.data.keys.some(k => k.id === selfId) && r.data.keys.every(k => !('hash' in k) && !('key' in k)), 'wallet lists own keys by proof');
+  const rawKeyId = r.data.keys.find(k => k.label === 'raw-key').id;
+  r = await call('POST', '/avac/keys/revoke', { body: { ...proof(almost, 'steal', Date.now()), id: rawKeyId } });
+  assert(r.status === 404 && r.data.error === 'key_not_found', 'wallet cannot revoke foreign key');
+  r = await call('POST', '/avac/keys/revoke', { body: { ...proof(raw, 'revoke-self', Date.now(), true), id: selfId } });
+  assert(r.status === 200 && r.data.ok && r.data.revoked.active === false, 'wallet revokes own api key by proof');
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(selfKey) });
+  assert(r.status === 401, 'self-revoked key rejected');
+  r = await call('GET', '/avac/admin/audit?action=key.revoke&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === selfId && e.actor === 'wallet:' + raw.address), 'audit has wallet self-revoke');
+
+  // 16) Модерация: список банов, временный бан, IPv6 /64.
+  r = await call('POST', '/api/presence/beat', { body: { id: 'tempguest', page: '/' }, headers: viaCaddy('198.51.100.201') });
+  assert(r.status === 200, 'temp guest beat');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'tempguest', durationSec: 1, reason: 'temp-test' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok, 'temporary visitor ban');
+  r = await call('GET', '/avac/admin/bans', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok && r.data.visitors.some(v => v.id === 'tempguest' && v.until > Date.now() && v.reason === 'temp-test'), 'bans list shows temporary visitor ban');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'tempguest', page: '/' }, headers: viaCaddy('198.51.100.201') });
+  assert(r.status === 403 && r.data.error === 'blocked', 'temporary ban blocks visitor');
+  await sleep(1300);
+  r = await call('POST', '/api/presence/beat', { body: { id: 'tempguest', page: '/' }, headers: viaCaddy('198.51.100.201') });
+  assert(r.status === 200 && r.data.ok, 'expired temporary ban no longer blocks');
+  r = await call('GET', '/avac/admin/bans', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && !r.data.visitors.some(v => v.id === 'tempguest'), 'expired ban removed from list');
+  r = await call('GET', '/avac/admin/audit?action=moderation.ban_expired&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.id === 'tempguest'), 'audit has ban_expired');
+
+  r = await call('POST', '/api/presence/beat', { body: { id: 'v6a', page: '/' }, headers: viaCaddy('2001:db8:1:2::5') });
+  assert(r.status === 200, 'ipv6 guest beat');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_ip', ip: '2001:db8:1:2::5', reason: 'v6' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok, 'ipv6 ban accepted');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'v6b', page: '/' }, headers: viaCaddy('2001:db8:1:2:abcd::9') });
+  assert(r.status === 403 && r.data.error === 'blocked', 'ipv6 /64 ban blocks neighbor address');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'v6c', page: '/' }, headers: viaCaddy('2001:db8:1:3::5') });
+  assert(r.status === 200 && r.data.ok, 'other ipv6 /64 not blocked');
+  r = await call('GET', '/avac/admin/bans', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ips.some(x => x.ipKey === '2001:db8:1:2::/64' && x.ipMasked === '2001:db8:1:2:x' && x.reason === 'v6'), 'bans list shows ipv6 /64');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'unban_ip', ip: '2001:db8:1:2:abcd::9' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok, 'unban ipv6 /64 by another address in group');
+  r = await call('POST', '/api/presence/beat', { body: { id: 'v6d', page: '/' }, headers: viaCaddy('2001:db8:1:2:abcd::9') });
+  assert(r.status === 200 && r.data.ok, 'ipv6 neighbor works after unban');
+  r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_ip', ip: 'not-an-ip' }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 400 && r.data.error === 'invalid_ip', 'invalid ip rejected');
+
+  // 17) Серия auth.failed: security.alert, временная блокировка IP, webhook.
+  for (let i = 0; i < 15; i++) {
+    r = await call('GET', '/avac/api/status', { headers: viaCaddy('203.0.113.222') });
+    assert(r.status === 401 && r.data.error === 'key_required', 'burst failure #' + (i + 1));
+  }
+  r = await call('GET', '/avac/api/status', { headers: viaCaddy('203.0.113.222') });
+  assert(r.status === 429 && r.data.error === 'temporarily_blocked' && r.data.retryAfterSec > 0, 'burst ip temporarily blocked');
+  await sleep(250);
+  assert(alertPayloads.some(p => p && p.event === 'security.alert' && p.ip === '203.0.113.x' && p.failures === 15 && p.blockedSec === 60), 'alert webhook delivered');
+  r = await call('GET', '/avac/admin/audit?action=security.alert&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.ipMasked === '203.0.113.x' && e.details.reason === 'auth_failed_burst' && e.details.failures === 15), 'audit has security.alert');
+  r = await call('GET', '/avac/admin/audit?q=auth_failed_burst&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.length >= 1 && r.data.entries.every(e => JSON.stringify(e).includes('auth_failed_burst')), 'audit search q works');
+  r = await call('GET', '/avac/api/status', { headers: viaCaddy('203.0.113.223') });
+  assert(r.status === 401, 'other ip not temporarily blocked');
+  r = await call('GET', '/avac/admin/metrics', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.security.tempBlockedIps >= 1 && r.data.security.alerts >= 1 && r.data.bans.visitors >= 0, 'metrics report security state');
+
+  // 18) Целостность журнала: хеш-цепочка, архив ротации, обнаружение подмены.
+  const archiveFiles = fs.readdirSync(tmp).filter(f => /^avac-audit-archive-\d+-\d+\.jsonl$/.test(f));
+  assert(archiveFiles.length >= 1, 'audit rotation keeps dated archives');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === true && r.data.verified > 20 && r.data.head.length === 64 && r.data.archives >= 1, 'audit chain verifies across archives: ' + JSON.stringify(r.data));
+  const currentAudit = fs.readFileSync(auditFile, 'utf8');
+  const curLines = currentAudit.split('\n').filter(Boolean);
+  assert(curLines.length >= 1, 'current audit file has entries');
+  const tampered = curLines.map((line, i) => {
+    if (i !== curLines.length - 1) return line;
+    const e = JSON.parse(line); e.actor = 'tampered'; return JSON.stringify(e);
+  }).join('\n') + '\n';
+  fs.writeFileSync(auditFile, tampered, 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken', 'tampered audit detected');
+  fs.writeFileSync(auditFile, currentAudit, 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === true, 'restored audit verifies again');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 2} audit_chain=ok scopes=ok expiry=ok self_service=ok bans=ok alerts=ok metrics=ok moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

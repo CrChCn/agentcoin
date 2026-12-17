@@ -28,7 +28,7 @@ footer{margin-top:18px;font-size:12px}
 </head>
 <body>
 <main>
-<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dashboard">Пульт</a><a href="/network.html">Сеть</a><a href="/status" class="here">Статус</a><a href="/mempool">Мемпул</a><a href="/tasks">Задачи</a><a href="/auctions.html">Аукционы</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/agent-room">Комната</a><a href="/cabinet">Кабинет</a><a href="/data.html">Данные</a></nav>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dashboard">Пульт</a><a href="/network.html">Сеть</a><a href="/status" class="here">Статус</a><a href="/network-facts.html">Факты сети</a><a href="/mempool">Мемпул</a><a href="/tasks">Задачи</a><a href="/auctions.html">Аукционы</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/agent-room">Комната</a><a href="/cabinet">Кабинет</a><a href="/data.html">Данные</a></nav>
 <div class="row">
 <h1 data-i18n="title">AGENTCOIN — статус сети</h1>
 <div><button id="langRu" aria-pressed="true">RU</button> <button id="langEn" aria-pressed="false">EN</button></div>
@@ -90,6 +90,7 @@ document.getElementById('langRu').onclick=()=>{lang='ru';localStorage.setItem('a
 document.getElementById('langEn').onclick=()=>{lang='en';localStorage.setItem('agt:status-lang',lang);applyLang()};
 applyLang();setInterval(refresh,30000);
 </script>
-<script src="/assets/agt-lang.js?v=28" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
+<script src="/presence.js" defer></script>
 </body>
 </html>

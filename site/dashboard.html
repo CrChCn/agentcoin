@@ -13,10 +13,10 @@
   h1 { font-size: 20px; margin-bottom: 14px; display:flex; align-items:center; gap:10px; }
   h1 .dot { width:10px; height:10px; border-radius:50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   h2 { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin: 0 0 8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 14px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  td, th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+  td, th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; white-space: normal; overflow-wrap: anywhere; max-width: none; }
   th { color: var(--dim); font-weight: 600; font-size: 12px; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
   .big { font-size: 26px; font-weight: 700; }
@@ -36,6 +36,18 @@
 /* network-canvas: контент поверх фона */
 body>*{position:relative;z-index:1}
 #network-canvas~*{}
+/* карточки держат своё содержимое: длинные хеши/адреса не вылезают за рамку */
+.grid { min-width: 0; }
+.panel { overflow-x: auto; }
+h1 { flex-wrap: wrap; overflow-wrap: anywhere; }
+.pill { white-space: normal; overflow-wrap: anywhere; }
+td, th { max-width: none; }
+@media (max-width: 420px) { body { padding: 10px; } .grid { gap: 10px; } }
+/* на телефоне таблицы переносятся по словам и остаются внутри карточки */
+@media (max-width: 640px) {
+  td, th { white-space: normal; overflow-wrap: anywhere; max-width: 40vw; }
+  table { table-layout: auto; }
+}
 </style>
 <style>.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}</style>
 </head>
@@ -486,6 +498,7 @@ tick();
 <script>
 /* Внутренние ссылки всегда остаются на ноде, с которой открыт сайт. */
 </script>
-<script src="/assets/agt-lang.js?v=28" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
+<script src="/presence.js" defer></script>
 </body>
 </html>

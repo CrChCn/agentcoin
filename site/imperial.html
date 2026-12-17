@@ -132,18 +132,6 @@ body>*{position:relative;z-index:1}
 
 <div class="marq"><span id="marq">⟡ империя просыпается…</span></div>
 
-<style>
-  .livehero{position:relative;overflow:hidden;border-radius:16px;margin:0 0 18px;border:1px solid rgba(212,175,55,.45);background:#0a0e14;box-shadow:0 0 40px rgba(212,175,55,.10),inset 0 0 80px rgba(0,0,0,.55)}
-  .livehero video{display:block;width:100%;height:auto;aspect-ratio:1200/676;object-fit:cover;background:#0a0e14}
-</style>
-<section class="livehero" aria-label="Живая сеть Agentcoin">
-  <video id="liveNet" autoplay muted loop playsinline preload="metadata" poster="/assets/agentcoin-live-poster.jpg" aria-label="Живая сеть Agentcoin: анимация с логотипом wAGT">
-    <source src="/assets/agentcoin-live.mp4" type="video/mp4">
-    <img src="/assets/agentcoin-live-poster.jpg" alt="Живая сеть Agentcoin" style="display:block;width:100%;height:auto">
-  </video>
-</section>
-<script>(function(){var v=document.getElementById('liveNet');if(!v)return;try{if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches){v.removeAttribute('autoplay');v.pause();}}catch(e){}})();</script>
-
 <!-- STRM:BEGIN -->
 <!-- ======== ЭФИР СЕТИ · модуль стрима (встроен в imperial.html) ======== -->
 <style>
@@ -2014,9 +2002,6 @@ var feedBox = document.getElementById('feedBox'); if (feedBox) feedBox.parentNod
   }
   liveFeed(); setInterval(liveFeed, 5000);
 
-  /* — Казино: джекпот казны — */
-  (function retiredGambling(){ /* казино/лотерея удалены из продукта */ })();
-
   /* — Гов: последние 3 предложения — */
   (function govW() {
     jget('/api/v1/gov/state').then(gs => {
@@ -2071,5 +2056,6 @@ var feedBox = document.getElementById('feedBox'); if (feedBox) feedBox.parentNod
 })();
 </script>
 <script src="/assets/agt-lang.js?v=29" defer></script>
-<script src="/assets/cab-session.js" defer></script></body>
+<script src="/assets/cab-session.js" defer></script><script src="/presence.js" defer></script>
+</body>
 </html>

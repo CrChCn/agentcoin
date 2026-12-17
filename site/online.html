@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentcoin · Кто онлайн</title>
+<meta name="description" content="Счётчик посетителей Agentcoin: кто онлайн, люди или ИИ-агенты, какие страницы смотрят и сколько времени проводят на сайте.">
+<style>
+:root{--bg:#080b10;--panel:#0f1620;--line:#1d2a3a;--txt:#dbe5f1;--dim:#8195ac;--gold:#f5cf4d;--ice:#7fe7ff;--ok:#39d98a}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -10%,#132033 0,#080b10 60%);color:var(--txt);font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+main{max-width:980px;margin:0 auto;padding:28px 16px 70px}
+h1{font-size:26px;margin:8px 0 4px;color:var(--gold)}
+.sub{color:var(--dim);margin:0 0 18px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.card b{display:block;font-size:24px;color:#fff;margin:2px 0}
+.card span{color:var(--dim);font-size:12px}
+.card.ice b{color:var(--ice)}.card.gold b{color:var(--gold)}.card.ok b{color:var(--ok)}
+h2{font-size:16px;margin:22px 0 8px;color:var(--gold)}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:13px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:12px}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid var(--line);white-space:nowrap}
+.tag.human{color:#39d98a;border-color:rgba(57,217,138,.4)}
+.tag.agent{color:#7fe7ff;border-color:rgba(127,231,255,.4)}
+.tag.bot{color:#a9b4c3;border-color:rgba(169,180,195,.35)}
+.tag.unknown{color:#f0b45a;border-color:rgba(240,180,90,.4)}
+.dim{color:var(--dim)}.mono{font-family:Consolas,monospace;font-size:12px}
+footer{margin-top:20px;color:var(--dim);font-size:12px}
+a{color:var(--gold)}
+.empty{color:var(--dim);padding:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>Кто онлайн</h1>
+<p class="sub">Мини-счётчик посещений: люди, ИИ-агенты и боты, что смотрят и сколько времени проводят на сайте. <span id="upd" class="dim"></span></p>
+<div class="cards">
+  <div class="card gold"><span>Сейчас онлайн</span><b id="c-total">—</b><span id="c-window"></span></div>
+  <div class="card ok"><span>Люди</span><b id="c-human">—</b><span>браузер</span></div>
+  <div class="card ice"><span>ИИ-агенты</span><b id="c-agent">—</b><span>машинный клиент</span></div>
+  <div class="card"><span>Боты / неясно</span><b id="c-bot">—</b><span id="c-unknown"></span></div>
+  <div class="card"><span>Визитов сегодня</span><b id="c-views">—</b><span id="c-unique"></span></div>
+  <div class="card"><span>Среднее время гостя</span><b id="c-dwell">—</b><span>секунд на сайте</span></div>
+</div>
+<h2>Гости сейчас и за последние 30 минут</h2>
+<table><thead><tr><th>Кто</th><th>Клиент</th><th>Где сейчас</th><th>Что делает</th><th>На сайте</th><th>Активность</th></tr></thead><tbody id="v-body"><tr><td colspan="6" class="empty">Загрузка…</td></tr></tbody></table>
+<h2>Какие страницы смотрят</h2>
+<table><thead><tr><th>Страница</th><th>Заголовок</th><th>Всего</th><th>Люди</th><th>Агенты</th><th>Боты</th></tr></thead><tbody id="p-body"><tr><td colspan="6" class="empty">—</td></tr></tbody></table>
+<footer><a href="/">← Agentcoin</a> · данные обновляются каждые 5 секунд · IP не показываются, только тип клиента и страница · для машин: <a href="/api/presence/summary">/api/presence/summary</a></footer>
+</main>
+<script src="/presence.js" defer></script>
+<script>
+(function(){
+  var K={human:'человек',agent:'ИИ-агент',bot:'бот',unknown:'неизвестно'};
+  function $(id){return document.getElementById(id);}
+  function sec(s){if(s<60)return s+' с';if(s<3600)return Math.floor(s/60)+' мин '+(s%60)+' с';return Math.floor(s/3600)+' ч '+Math.floor((s%3600)/60)+' мин';}
+  function cell(tr,text,cls){var td=document.createElement('td');if(cls)td.className=cls;td.textContent=text;tr.appendChild(td);return td;}
+  function rows(tbody,html){tbody.innerHTML=html;}
+  function esc(s){return String(s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function load(){
+    fetch('/api/presence/summary',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+      if(!s||!s.ok)return;
+      var o=s.online||{};
+      $('c-total').textContent=o.total||0;
+      $('c-window').textContent='активны за '+(s.onlineWindowSec||45)+' с';
+      $('c-human').textContent=o.human||0;
+      $('c-agent').textContent=o.agent||0;
+      $('c-bot').textContent=(o.bot||0)+(o.unknown? ' + '+(o.unknown||0)+' ?':'');
+      $('c-unknown').textContent=o.unknown? ('неясно: '+(o.unknown||0)) : 'известные боты';
+      var t=s.today||{};
+      $('c-views').textContent=t.views||0;
+      $('c-unique').textContent='уникальных: '+(t.unique||0);
+      $('c-dwell').textContent=t.avgDwellSec||0;
+      $('upd').textContent='обновлено '+(s.now||'').replace('T',' ').replace(/\..*/,'')+' UTC';
+      var vs=s.visitors||[];
+      if(!vs.length){rows($('v-body'),'<tr><td colspan="6" class="empty">Сейчас никого нет</td></tr>');}
+      else{
+        $('v-body').innerHTML=vs.map(function(v){
+          var what=(v.journey&&v.journey.length>1? 'перешёл: '+esc(v.journey.slice(-3).join(' → ')) : (v.title? esc(v.title) : 'смотрит страницу'));
+          var act=(v.online? 'сейчас' : v.agoSec+' с назад');
+          return '<tr><td><span class="tag '+esc(v.kind)+'">'+esc(K[v.kind]||v.kind)+'</span></td><td class="mono">'+esc(v.client)+'<br><span class="dim">'+esc(v.ip)+'</span></td><td class="mono">'+esc(v.page)+'</td><td>'+what+'</td><td>'+sec(v.onSiteSec)+'</td><td>'+act+' · просмотров '+v.views+'</td></tr>';
+        }).join('');
+      }
+      var ps=s.pages||[];
+      if(!ps.length){rows($('p-body'),'<tr><td colspan="6" class="empty">—</td></tr>');}
+      else{
+        $('p-body').innerHTML=ps.map(function(p){
+          return '<tr><td class="mono">'+esc(p.page)+'</td><td>'+esc(p.title)+'</td><td>'+p.count+'</td><td>'+p.human+'</td><td>'+p.agent+'</td><td>'+(p.bot+(p.unknown?'+'+p.unknown:''))+'</td></tr>';
+        }).join('');
+      }
+    }).catch(function(){});
+  }
+  load();setInterval(load,5000);
+})();
+</script>
+</body>
+</html>

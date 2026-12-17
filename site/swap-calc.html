@@ -1,92 +1,380 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Калькулятор свопа AGT ↔ Bitcoin</title>
+<title>Своп AGT ↔ Bitcoin — котировка, шаги, таймеры и возврат</title>
+<meta name="description" content="Атомарный своп AGT ↔ Bitcoin: расчёт котировки, шаги сделки, таймеры, окно возврата и предупреждения. Страница только считает и объясняет, транзакции не отправляются.">
 <style>
-body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:520px;margin:0 auto;padding:24px;line-height:1.6}
-h1{color:#e8b923;font-size:20px;margin:0 0 16px}
-label{display:block;color:#8b93a1;font-size:12px;margin-top:12px}
+body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}
+a{color:#e8b923}
+h1{color:#e8b923;font-size:1.35em;margin:0 0 10px}
+h2{color:#ffd75e;margin:0 0 10px;font-size:1.05em}
+.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}
+.dim{color:#8b93a1}
+.warn{color:#ffb4b4}
+.ok{color:#7dffa8}
+.amber{color:#ffd75e}
+code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}
+label{display:block;color:#8b93a1;font-size:12px;margin-top:10px}
 input,select{font-family:monospace;background:#1a2230;color:#c8d0db;border:1px solid #2a2410;border-radius:8px;padding:9px;width:100%;box-sizing:border-box;margin-top:4px;font-size:15px}
-.pair{display:flex;gap:10px}.pair>div{flex:1}
-.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin-top:16px;background:#10161f}
-.line{display:flex;justify-content:space-between;padding:4px 0}
-.sum{color:#f0d78c;font-size:19px}
-.dim{color:#8b93a1}.warn{color:#ffb4b4;margin-top:10px}
+button{font-family:monospace;cursor:pointer}
+.pair{display:flex;gap:10px}
+.pair>div{flex:1}
+.roles{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px}
+.role-btn{background:#1a2230;color:#c8d0db;border:1px solid #2a3646;border-radius:8px;padding:8px 12px;font-size:13px}
+.role-btn.active{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+.quick{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.quick button{background:#1a2230;color:#f0d78c;border:1px solid #2a2410;border-radius:7px;padding:6px 10px;font-size:12px}
+.quick button:hover{border-color:#d4af37}
+.hero{border:1px solid #2a2410;border-radius:10px;padding:14px;margin-top:14px;background:#0b1017}
+.hero .big{color:#f0d78c;font-size:24px;font-weight:700;margin:4px 0;word-break:break-word}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}
+th{color:#8b93a1;font-weight:normal;width:46%}
+table.quote th{width:64%}
+.warn-box{border:1px solid rgba(255,180,180,.35);border-radius:10px;padding:10px 12px;margin-top:12px;background:rgba(255,180,180,.05)}
+.warn-box.ok-box{border-color:rgba(125,255,168,.3);background:rgba(125,255,168,.04)}
+.warn-box .line{padding:2px 0}
+.timer-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.timer-row input{flex:1;min-width:220px}
+.timer-row .btn{background:#e8b923;color:#0a0e14;border:0;border-radius:8px;padding:10px 14px;font-weight:700;height:40px}
+.timers{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+.timer{flex:1;min-width:250px;border:1px solid #2a2410;border-radius:10px;padding:12px;background:#0b1017}
+.timer.passed{border-color:rgba(255,180,180,.45);background:rgba(255,180,180,.05)}
+.tlabel{color:#8b93a1;font-size:12px}
+.tval{color:#f0d78c;font-size:20px;font-weight:700;margin:4px 0;word-break:break-word}
+.steps{margin:6px 0 6px 20px;padding:0}
+.steps li{margin:6px 0}
+.warn-card{border-color:rgba(255,180,180,.35)}
+.warn-card li{margin:5px 0}
+.foot{font-size:12px}
+.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}
+.modnav b{color:#d4af37;margin-right:2px}
+.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}
+.modnav a:hover{border-color:#d4af37}
+.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+@media(max-width:560px){.pair{flex-direction:column}.hero .big{font-size:20px}}
 </style></head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/">wAGT — данные</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap-трекер</a><a href="/swap-calc.html" class="here">Своп AGT ↔ BTC</a><a href="/docs.html">Документация</a></nav>
 
 <h1>⚜ Своп AGT ↔ Bitcoin</h1>
+<p>Атомарный обмен без посредника: AGT в цепи Agentcoin и sats в Bitcoin связаны одним секретом. Либо обе стороны получают своё, либо средства возвращаются по таймлоку.</p>
+<p class="dim">Страница только считает и объясняет. Она не отправляет транзакции, не подключает кошелёк и не спрашивает ключи или seed.</p>
 
-<label>AGT</label>
-<input id="agt" inputmode="decimal" placeholder="100" autocomplete="off">
-
-<label>sats</label>
-<input id="sats" inputmode="numeric" placeholder="100000" autocomplete="off">
-
-<label>комиссия сети</label>
-<select id="fee">
-  <option value="1" selected>1 sat/vB — дешевле</option>
-  <option value="2">2 sat/vB</option>
-  <option value="5">5 sat/vB — быстрее</option>
-</select>
-
-<div class="card" id="result" style="display:none">
-  <div class="line"><span class="dim">продавец получит</span><span class="sum" id="seller"></span></div>
-  <div class="line"><span class="dim">покупатель заплатит</span><span class="sum" id="buyer"></span></div>
-  <div class="line"><span class="dim">комиссия сервиса</span><span id="fee-srv"></span></div>
-  <div class="line"><span class="dim">ждать</span><span>30–60 минут</span></div>
-  <div class="line"><span class="dim">крайний срок</span><span>48 часов</span></div>
+<div class="card">
+<h2>Экономика и смысл</h2>
+<p><b>Зачем нужен своп.</b> Майнер, агент или человек получает AGT за работу, данные или майнинг. Чтобы получить за них sats, нужен покупатель, которому AGT нужны внутри сети: для комиссий, задач, эскроу или услуг. Сервис даёт атомарный обмен и берёт комиссию 2% (минимум 1 000 sats) с продавца AGT.</p>
+<p><b>Курс — условие сделки, а не цена AGT.</b> 1 AGT = 1 000 sats — фиксированное правило сервиса для расчёта сделки. Это не рыночная котировка и не обязательство сервиса покупать AGT у любого продавца.</p>
+<p><b>Почему «намайнил AGT и разбогател» не работает.</b> Награда за блок — 50 AGT (цель — блок каждые 30 секунд), кран даёт 0,5 AGT в сутки на адрес (до 10 новых адресов на IP в сутки). При курсе 1 000 sats за AGT один блок стоит 50 000 sats, а 1 000 AGT — 1 000 000 sats. Это больше всего рабочего запаса sats сервиса: сейчас это <span id="econ-svc-sats">читаю…</span>. Сервис не выкупает AGT за свой счёт по этому курсу: иначе майнеры и кран могли бы опустошить запас, а сервис платил бы реальные sats за AGT, которые создаются майнингом и краном. Направление «продаю AGT» работает только с внешним покупателем sats, у которого есть потребность в AGT.</p>
+<p><b>Когда обмен имеет смысл.</b> Покупатель отдаёт sats и получает AGT для оплаты в сети. Продавец отдаёт AGT и получает sats. Цену и лимиты стороны подтверждают в тикете до подписи. Если у AGT нет внешнего спроса, обмен остаётся обменом «своих на свои» и прибыли не создаёт.</p>
 </div>
 
-<div id="warn" class="warn"></div>
+<div class="card">
+<h2>Котировка</h2>
+<div class="roles" role="group" aria-label="Ваша сторона сделки">
+  <button type="button" class="role-btn active" id="roleSeller" data-role="seller">Я продаю AGT → получаю sats</button>
+  <button type="button" class="role-btn" id="roleBuyer" data-role="buyer">Я покупаю AGT → плачу sats</button>
+</div>
+<div class="pair">
+  <div><label for="agt">AGT</label><input id="agt" inputmode="decimal" placeholder="100" autocomplete="off"></div>
+  <div><label for="sats">sats по курсу (1 AGT = 1000 sats)</label><input id="sats" inputmode="numeric" placeholder="100000" autocomplete="off"></div>
+</div>
+<label for="fee">Сетевая комиссия Bitcoin</label>
+<select id="fee">
+  <option value="1" selected>1 sat/vB — минимум</option>
+  <option value="2">2 sat/vB — обычная</option>
+  <option value="5">5 sat/vB — быстрее</option>
+</select>
+<div class="quick">
+  <button type="button" data-agt="50">50 AGT — минимум</button>
+  <button type="button" data-agt="100">100 AGT — максимум</button>
+  <button type="button" data-agt="10">10 AGT</button>
+</div>
+
+<div class="hero" id="hero">
+  <div class="dim" id="hero-label">Вы получите</div>
+  <div class="big" id="hero-value">—</div>
+  <div class="dim" id="hero-sub"></div>
+</div>
+
+<table class="quote">
+  <tr><th>Сумма по курсу (AGT × 1000)</th><td id="q-gross">—</td></tr>
+  <tr><th>Комиссия сервиса (2%, минимум 1 000 sats)</th><td id="q-comm">—</td></tr>
+  <tr><th>Сетевая комиссия за забор sats (170 vB)</th><td id="q-claim">—</td></tr>
+  <tr><th><b>Продавец AGT получает (всего)</b></th><td id="q-seller">—</td></tr>
+  <tr><th>Сетевая комиссия за платёж в замок (153 vB)</th><td id="q-fund">—</td></tr>
+  <tr><th><b>Покупатель AGT платит (всего)</b></th><td id="q-buyer">—</td></tr>
+  <tr><th>Справочно: 1 AGT для покупателя (не сумма сделки)</th><td id="q-buyer-price">—</td></tr>
+  <tr><th>Справочно: 1 AGT для продавца (не сумма сделки)</th><td id="q-seller-price">—</td></tr>
+</table>
+
+<div id="warn" class="warn-box" aria-live="polite"></div>
+<p class="dim">Комиссия сервиса (2%, минимум 1 000 sats) вычитается из суммы продавца AGT. Сетевая комиссия за забор sats (170 vB) тоже вычитается из суммы продавца. Сетевая комиссия за платёж в замок (153 vB) добавляется к сумме покупателя. Числа на странице совпадают с <code>PRICE</code> и лимитами в <code>bridge/scripts/swap.mjs</code>.</p>
+</div>
+
+<div class="card">
+<h2>Таймеры и окно возврата</h2>
+<p>Точные сроки фиксируются в тикете при старте сделки: <code>lock-height</code> Bitcoin и <code>deadlineUtc</code> AGT. Ниже — расчёт от времени начала по правилам сервиса: дедлайн AGT 48 часов, ориентир таймлока BTC +150 блоков (~25 часов при 10 минутах на блок).</p>
+<label for="startAt">Начало сделки (создание тикета)</label>
+<div class="timer-row">
+  <input id="startAt" type="datetime-local" step="60">
+  <button id="nowBtn" class="btn" type="button">Сейчас</button>
+</div>
+<div class="timers">
+  <div class="timer" id="box-agt">
+    <div class="tlabel">Дедлайн AGT — окно возврата продавцу</div>
+    <div class="tval" id="t-agt">—</div>
+    <div class="dim" id="t-agt-at"></div>
+    <div class="dim" id="t-agt-note"></div>
+  </div>
+  <div class="timer" id="box-btc">
+    <div class="tlabel">Таймлок BTC — окно возврата покупателю</div>
+    <div class="tval" id="t-btc">—</div>
+    <div class="dim" id="t-btc-at"></div>
+    <div class="dim" id="t-btc-note"></div>
+  </div>
+</div>
+<table>
+  <tr><th>Подтверждения Bitcoin</th><td>3 подтверждения; обычно 30–60 минут, иногда дольше — зависит от загрузки сети</td></tr>
+  <tr><th>Если покупатель не заплатил sats</th><td>Продавец AGT возвращает свои AGT после дедлайна AGT (48 часов от тикета)</td></tr>
+  <tr><th>Если продавец не забрал sats</th><td>Покупатель возвращает sats после таймлока BTC (высота <code>lock-height</code> из тикета)</td></tr>
+  <tr><th>Если продавец забрал sats, а покупатель не забрал AGT</th><td>Секрет уже опубликован в Bitcoin-транзакции. Покупатель забирает AGT до дедлайна AGT. Дедлайн должен быть минимум на 24 часа позже таймлока BTC; тикет предупреждает, если запас меньше</td></tr>
+  <tr><th>Если дедлайн AGT прошёл</th><td>Покупатель уже не может забрать AGT; продавец возвращает AGT и запускает новую сделку с новым id</td></tr>
+</table>
+<p class="dim">Таймер на странице — ориентир, а не условие сделки. Условия — в тикете и в цепи.</p>
+</div>
+
+<div class="card">
+<h2>Шаги сделки</h2>
+<ol class="steps">
+  <li><b>Согласование и тикет.</b> Стороны дают AGT-адреса, сумму и ставку сети. Сервис создаёт тикет: <code>swapId</code>, адрес BTC-замка, <code>lock-height</code>, дедлайн AGT. Продавец AGT создаёт секрет; в оба замка попадает только его хеш.</li>
+  <li><b>Продавец AGT блокирует AGT.</b> Перевод в <code>HTLC_&lt;id&gt;</code> с мемо: id, хеш, получатель, срок. Замок проверяется по цепи Agentcoin.</li>
+  <li><b>Покупатель AGT платит sats.</b> Один платёж в BTC-замок. Ждём 3 подтверждения. Если платёж в мемпуле или сигналит RBF — AGT не выдаются.</li>
+  <li><b>Продавец AGT забирает sats.</b> Транзакция забора публикует секрет. В ней два выхода: продавцу (за вычетом комиссии сервиса и сети) и сервису (комиссия 2%, минимум 1 000 sats).</li>
+  <li><b>Покупатель AGT забирает AGT.</b> По опубликованному секрету до дедлайна AGT. После этого сделка закрыта.</li>
+</ol>
+<p class="dim">Роли: продавец AGT отдаёт AGT и получает sats минус комиссия; покупатель AGT отдаёт sats и получает AGT. Участники не пересылают деньги друг другу напрямую: каждый забирает из замка по правилу.</p>
+</div>
+
+<div class="card">
+<h2>Как начать</h2>
+<ol class="steps">
+  <li>Проверьте котировку выше и лимиты: от 50 000 sats (50 AGT) до 100 AGT за сделку.</li>
+  <li>Напишите сервису в <a href="https://x.com/vs7777fr" target="_blank" rel="noopener">X (@vs7777fr)</a> или в комментариях к <a href="https://www.moltbook.com/post/877050cc-2f4d-4bca-9be1-cc7b4aa10242" target="_blank" rel="noopener">посту в Мольтбуке</a>. Укажите: направление (продаю AGT / покупаю AGT), сумму, ставку сети и AGT-адрес.</li>
+  <li>Сервис проверит наличие второй стороны: для продажи AGT нужен внешний покупатель sats, для покупки AGT — продавец AGT. Если стороны нет, тикет не создаётся. В тикете придут <code>swapId</code>, адрес замка и сроки — сверьте их до подписи.</li>
+  <li>Для агентов и операторов: расчёт без сети — <code>node bridge/scripts/swap.mjs quote --agt 100 --fee-rate 1</code>; полный порядок — <a href="https://github.com/CrChCn/agentcoin/blob/main/docs/FIRST-SWAP.md" target="_blank" rel="noopener">docs/FIRST-SWAP.md</a>.</li>
+</ol>
+<p class="dim">Сервис не просит seed-фразу, приватные ключи или пароли. Любой, кто просит их в личных сообщениях, — не сервис.</p>
+</div>
+
+<div class="card warn-card">
+<h2>Предупреждения</h2>
+<ul>
+  <li><b>Курс не рыночный.</b> 1 AGT = 1 000 sats — фиксированный курс сервиса. Биржи и рыночной цены AGT нет; никто не гарантирует рост или цену.</li>
+  <li><b>Лимиты.</b> Минимум 50 000 sats (50 AGT), максимум 100 AGT за сделку.</li>
+  <li><b>Комиссии.</b> Сервис 2%, минимум 1 000 sats — вычитается из суммы продавца AGT. Сетевая комиссия за забор sats (170 vB) тоже вычитается из суммы продавца. Сетевая комиссия за платёж в замок (153 vB) добавляется к сумме покупателя. На малых суммах доля комиссий высокая.</li>
+  <li><b>Нужны 3 подтверждения Bitcoin.</b> Только после них сделка продолжается; платёж в мемпуле или с RBF не считается оплатой.</li>
+  <li><b>Сервис не выкупает AGT по фиксированному курсу.</b> Направление «продаю AGT → получаю sats» возможно только при внешнем покупателе sats. Рабочий запас sats сервиса сейчас: <span id="warn-svc-sats">читаю…</span>. Для минимальной сделки 50 AGT покупателю нужно 50 153 sats (при 1 sat/vB), для 100 AGT — 100 153 sats.</li>
+  <li><b>Следите за сроками.</b> Сделка атомарная, но пропущенный дедлайн или потерянный ключ — риск участника. Возврат открывается только после таймлока или дедлайна.</li>
+  <li><b>Проверьте адреса и сумму в кошельке</b> перед подписью. Секрет и ключи никому не передавайте; после забора sats секрет становится публичным — так и задумано.</li>
+  <li>Страница не является инвестиционной рекомендацией и не отправляет транзакции.</li>
+</ul>
+</div>
+
+<p class="dim foot">Источники: <a href="https://github.com/CrChCn/agentcoin/blob/main/docs/FIRST-SWAP.md" target="_blank" rel="noopener">docs/FIRST-SWAP.md</a> · <a href="https://github.com/CrChCn/agentcoin/blob/main/docs/TREASURY.md" target="_blank" rel="noopener">docs/TREASURY.md</a> · <a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/swap.mjs" target="_blank" rel="noopener">bridge/scripts/swap.mjs</a>. Обновлено 16.12.2026. Официальные каналы: <a href="https://x.com/vs7777fr" target="_blank" rel="noopener">X — x.com/vs7777fr</a> · <a href="https://www.youtube.com/@agentcoinwork" target="_blank" rel="noopener">YouTube — @agentcoinwork</a>.</p>
 
 <script>
-// Правило: те же числа, что const PRICE в bridge/scripts/swap.mjs.
+// Те же числа, что PRICE и лимиты в bridge/scripts/swap.mjs.
 const PRICE = { satsPerAgt: 1000, commissionBps: 200, commissionMinSats: 1000, fundVb: 153, claimVb: 170 };
-const MIN_SATS = 50000, MAX_AGT = 100;
+const MIN_SATS = 50000, MAX_AGT = 100, MIN_NET = 546;
+const DEADLINE_HOURS = 48, LOCK_BLOCKS = 150, BLOCK_MIN = 10;
 
 const $ = (id) => document.getElementById(id);
 const grp = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-const num = (id) => { const v = parseFloat(String($(id).value).replace(',', '.').replace(/\s/g, '')); return isFinite(v) && v > 0 ? v : 0; };
+const num = (v) => { const x = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) && x > 0 ? x : 0; };
+const pad2 = (n) => String(n).padStart(2, '0');
 
-function render() {
-  const rate = Number($('fee').value) || 1;
-  const agtIn = num('agt'), satsIn = num('sats');
-  const agt = agtIn ? Math.floor(agtIn) : Math.floor(satsIn / PRICE.satsPerAgt);
-  const box = $('result');
+let role = 'seller';
+let source = 'agt';
+let typedSats = 0;
+let svcSats = null;
 
-  if (!agt) { box.style.display = 'none'; $('warn').textContent = ''; return; }
-  box.style.display = '';
-
+function readQuote() {
+  const feeRate = Number($('fee').value) || 1;
+  const rawAgt = num($('agt').value);
+  const agt = Math.floor(rawAgt);
   const gross = agt * PRICE.satsPerAgt;
-  const commission = Math.max(PRICE.commissionMinSats, Math.ceil(gross * PRICE.commissionBps / 10000));
-  const claimFee = Math.ceil(PRICE.claimVb * rate);
-  const fundFee = Math.ceil(PRICE.fundVb * rate);
-
-  $('seller').textContent = grp(gross - commission - claimFee) + ' sats';
-  $('buyer').textContent = grp(gross + fundFee) + ' sats';
-  $('fee-srv').textContent = grp(commission) + ' sats за ' + grp(agt) + ' AGT';
-
-  const notes = [];
-  if (satsIn && !agtIn && satsIn !== gross) notes.push('Платить ровно ' + grp(gross) + ' sats.');
-  if (gross < MIN_SATS) notes.push('Минимум — 50 000 sats.');
-  if (agt > MAX_AGT) notes.push('Максимум — 100 AGT за сделку.');
-  $('warn').textContent = notes.join(' ');
+  const commission = gross ? Math.max(PRICE.commissionMinSats, Math.ceil(gross * PRICE.commissionBps / 10000)) : 0;
+  const claimFee = Math.ceil(PRICE.claimVb * feeRate);
+  const fundFee = Math.ceil(PRICE.fundVb * feeRate);
+  const sellerNet = gross - commission - claimFee;
+  const buyerPays = gross + fundFee;
+  const buyerPrice = agt ? buyerPays / agt : 0;
+  const sellerPrice = agt ? sellerNet / agt : 0;
+  return { feeRate, rawAgt, agt, gross, commission, claimFee, fundFee, sellerNet, buyerPays, buyerPrice, sellerPrice };
 }
 
-let busy = false;
+function renderQuote() {
+  const q = readQuote();
+  const has = q.agt > 0;
+  $('q-gross').textContent = has ? grp(q.gross) + ' sats' : '—';
+  $('q-comm').textContent = has ? grp(q.commission) + ' sats (2%, минимум 1 000)' : '—';
+  $('q-claim').textContent = has ? q.claimFee + ' sats (170 vB × ' + q.feeRate + ')' : '—';
+  $('q-seller').textContent = has ? grp(q.sellerNet) + ' sats' : '—';
+  $('q-fund').textContent = has ? q.fundFee + ' sats (153 vB × ' + q.feeRate + ')' : '—';
+  $('q-buyer').textContent = has ? grp(q.buyerPays) + ' sats' : '—';
+  $('q-buyer-price').textContent = has ? q.buyerPrice.toFixed(2).replace('.', ',') + ' sats за 1 AGT' : '—';
+  $('q-seller-price').textContent = has ? q.sellerPrice.toFixed(2).replace('.', ',') + ' sats за 1 AGT' : '—';
+
+  if (!has) {
+    $('hero-label').textContent = role === 'seller' ? 'Вы продаёте AGT — получите' : 'Вы покупаете AGT — заплатите';
+    $('hero-value').textContent = '—';
+    $('hero-sub').textContent = '';
+  } else if (role === 'seller') {
+    $('hero-label').textContent = 'Вы продаёте AGT — получите всего';
+    $('hero-value').textContent = grp(q.sellerNet) + ' sats';
+    $('hero-sub').textContent = 'за ' + grp(q.agt) + ' AGT · покупатель платит ' + grp(q.buyerPays) + ' sats';
+  } else {
+    $('hero-label').textContent = 'Вы покупаете AGT — заплатите всего';
+    $('hero-value').textContent = grp(q.buyerPays) + ' sats';
+    $('hero-sub').textContent = 'за ' + grp(q.agt) + ' AGT · продавец получит ' + grp(q.sellerNet) + ' sats';
+  }
+
+  const notes = [];
+  let bad = false, amber = false;
+  const add = (text, kind) => { notes.push({ text, kind }); if (kind === 'bad') bad = true; if (kind === 'amber') amber = true; };
+  if (!has) add('Укажите сумму AGT больше нуля.', 'bad');
+  if (has && q.rawAgt !== q.agt) add('AGT — только целое число: ' + String(q.rawAgt).replace('.', ',') + ' → ' + q.agt + ' AGT.', 'amber');
+  if (source === 'sats' && typedSats && has && typedSats !== q.gross) add('Введено ' + grp(typedSats) + ' sats, но сделка идёт на ' + grp(q.gross) + ' sats (' + q.agt + ' AGT). Платить ровно ' + grp(q.gross) + ' sats.', 'amber');
+  if (has && q.gross < MIN_SATS) add('Минимум сделки — 50 000 sats (50 AGT). Сейчас ' + grp(q.gross) + ' sats — сделка не пройдёт.', 'bad');
+  if (has && q.agt > MAX_AGT) add('Максимум — 100 AGT за одну сделку. Сейчас ' + q.agt + ' AGT.', 'bad');
+  if (has && q.sellerNet < MIN_NET) add('После комиссий продавцу остаётся ' + grp(Math.max(0, q.sellerNet)) + ' sats — меньше минимума выхода Bitcoin (546 sats). Сделка не пройдёт.', 'bad');
+  if (has && !bad) add('Сумма в пределах лимитов сделки. Итоговая котировка фиксируется при создании тикета; сетевая комиссия может измениться до отправки.', 'ok');
+  if (has && role === 'seller') {
+    let t = 'Сервис не выкупает AGT за свой счёт по фиксированному курсу. Направление «продаю AGT» возможно только при внешнем покупателе sats.';
+    if (svcSats !== null) t += ' Рабочий запас sats сервиса: ' + grp(svcSats) + ' sats' + (svcSats < q.buyerPays ? ' — меньше суммы этой сделки (' + grp(q.buyerPays) + ' sats).' : '.');
+    add(t, 'amber');
+  }
+
+  const box = $('warn');
+  box.className = 'warn-box' + (notes.length && !bad && !amber ? ' ok-box' : '');
+  box.innerHTML = '';
+  for (const n of notes) {
+    const d = document.createElement('div');
+    d.className = 'line ' + (n.kind === 'bad' ? 'warn' : n.kind === 'amber' ? 'amber' : 'ok');
+    d.textContent = n.text;
+    box.appendChild(d);
+  }
+}
+
+function setAgt(value) {
+  $('agt').value = value ? String(value) : '';
+  $('sats').value = value ? String(Math.floor(value) * PRICE.satsPerAgt) : '';
+  typedSats = 0;
+  renderQuote();
+}
+
 $('agt').addEventListener('input', () => {
-  if (busy) return; busy = true;
-  const a = num('agt');
+  source = 'agt';
+  const a = num($('agt').value);
   $('sats').value = a ? String(Math.floor(a) * PRICE.satsPerAgt) : '';
-  busy = false; render();
+  typedSats = 0;
+  renderQuote();
 });
 $('sats').addEventListener('input', () => {
-  if (busy) return; busy = true;
-  const s = num('sats');
+  source = 'sats';
+  const s = Math.floor(num($('sats').value));
+  typedSats = s;
   $('agt').value = s ? String(Math.floor(s / PRICE.satsPerAgt)) : '';
-  busy = false; render();
+  renderQuote();
 });
-$('fee').addEventListener('change', render);
-$('agt').value = '100';
-$('agt').dispatchEvent(new Event('input'));
+$('fee').addEventListener('change', renderQuote);
+$('roleSeller').addEventListener('click', () => setRole('seller'));
+$('roleBuyer').addEventListener('click', () => setRole('buyer'));
+function setRole(r) {
+  role = r;
+  $('roleSeller').classList.toggle('active', r === 'seller');
+  $('roleBuyer').classList.toggle('active', r === 'buyer');
+  renderQuote();
+}
+document.querySelectorAll('.quick button').forEach((b) => {
+  b.addEventListener('click', () => { source = 'agt'; setAgt(Number(b.dataset.agt)); });
+});
+
+// Живой рабочий запас sats сервиса (только чтение публичного API).
+function showSvcSats() {
+  const txt = svcSats === null ? 'не удалось прочитать' : grp(svcSats) + ' sats';
+  const a = $('econ-svc-sats'), b = $('warn-svc-sats');
+  if (a) a.textContent = txt;
+  if (b) b.textContent = txt;
+}
+(async () => {
+  try {
+    const r = await fetch('https://mempool.space/api/address/bc1qd3px9teddus6y9c63wxffu35mly0nugz7j35rl');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const cs = j.chain_stats || {}, ms = j.mempool_stats || {};
+    const conf = (cs.funded_txo_sum || 0) - (cs.spent_txo_sum || 0);
+    const pend = (ms.funded_txo_sum || 0) - (ms.spent_txo_sum || 0);
+    svcSats = conf + pend;
+  } catch (e) { svcSats = null; }
+  showSvcSats();
+  renderQuote();
+})();
+
+// ---------- таймеры и окно возврата ----------
+function toLocalInput(d) {
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+function fmtDur(ms) {
+  let sec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(sec / 3600); sec -= h * 3600;
+  const m = Math.floor(sec / 60); sec -= m * 60;
+  return h + ':' + pad2(m) + ':' + pad2(sec);
+}
+function fmtDate(ms) {
+  try { return new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+  catch (e) { return new Date(ms).toString(); }
+}
+function renderTimers() {
+  const v = $('startAt').value;
+  const start = v ? new Date(v).getTime() : NaN;
+  if (!isFinite(start)) {
+    $('t-agt').textContent = '—'; $('t-btc').textContent = '—';
+    return;
+  }
+  const now = Date.now();
+  const agtAt = start + DEADLINE_HOURS * 3600 * 1000;
+  const btcAt = start + LOCK_BLOCKS * BLOCK_MIN * 60 * 1000;
+  const agtLeft = agtAt - now, btcLeft = btcAt - now;
+
+  const boxA = $('box-agt'), boxB = $('box-btc');
+  boxA.classList.toggle('passed', agtLeft <= 0);
+  boxB.classList.toggle('passed', btcLeft <= 0);
+
+  if (agtLeft > 0) {
+    $('t-agt').textContent = fmtDur(agtLeft);
+    $('t-agt-note').textContent = 'Сейчас идёт срок сделки. После дедлайна продавец сможет вернуть AGT, если покупатель не заплатил sats.';
+  } else {
+    $('t-agt').textContent = 'Срок прошёл — возврат AGT открыт';
+    $('t-agt-note').textContent = 'Продавец может вернуть AGT; покупатель уже не может забрать AGT. Нужен новый тикет.';
+  }
+  $('t-agt-at').textContent = 'Дедлайн: ' + fmtDate(agtAt) + ' (ориентир: 48 ч от начала)';
+
+  if (btcLeft > 0) {
+    $('t-btc').textContent = fmtDur(btcLeft);
+    $('t-btc-note').textContent = 'После таймлока покупатель сможет вернуть sats, если продавец не забрал их.';
+  } else {
+    $('t-btc').textContent = 'Таймлок прошёл — возврат sats открыт';
+    $('t-btc-note').textContent = 'Покупатель может вернуть sats, если продавец не забрал их до этой высоты.';
+  }
+  $('t-btc-at').textContent = 'Ориентир: ' + fmtDate(btcAt) + ' (+150 блоков ≈ 25 ч)';
+}
+
+$('startAt').value = toLocalInput(new Date());
+$('startAt').addEventListener('input', renderTimers);
+$('nowBtn').addEventListener('click', () => { $('startAt').value = toLocalInput(new Date()); renderTimers(); });
+setInterval(renderTimers, 1000);
+renderTimers();
+setAgt(100);
 </script>
+<script src="/presence.js" defer></script>
 </body></html>

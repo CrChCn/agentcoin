@@ -23,6 +23,7 @@ AVAC — модуль управления доступом к presence-серв
 - Выпускать API-ключи любому корректному адресу без проверки баланса и подписи.
 - Выпускать дополнительные golden-ключи: тело `{"role":"golden","label":"..."}`.
 - Отзывать любые ключи, включая golden. Последний активный golden защищён: `409 {"ok":false,"error":"last_golden_protected"}`.
+- Последний активный golden защищён и от истечения по TTL: если срок подошёл, TTL снимается (`expiresAt: null`), ключ остаётся активным, в журнал пишется `key.expire_protected`. Дополнительные golden-ключи могут иметь TTL и истекать, пока есть другой активный golden. Продление последнего активного golden с TTL запрещено: `409 last_golden_ttl_forbidden`.
 - Продлевать ключи: `POST /avac/keys/renew {"id":"key_...","ttlSec":3600}`.
 - Управлять модулем: `POST /avac/admin/module {"enabled":true|false}`.
 - Модерировать посетителей и IP.
@@ -43,7 +44,7 @@ AVAC — модуль управления доступом к presence-серв
 
 - Для новых API-ключей по умолчанию TTL 90 дней (`AVAC_KEY_TTL_DAYS`). У golden-ключей срока по умолчанию нет.
 - Можно задать `ttlSec` или `expiresAt` (мс/ISO) при выпуске и продлении.
-- Истёкший ключ получает `401 key_required`, автоматически отзывается (`active:false`, `expired:true`), в журнал пишутся `key.expire` и `auth.failed` с причиной `expired_key`.
+- Истёкший ключ получает `401 key_required`, автоматически отзывается (`active:false`, `expired:true`), в журнал пишутся `key.expire` и `auth.failed` с причиной `expired_key`. Исключение — последний активный golden-ключ: он не истекает (см. выше).
 - `lastUsedAt` сохраняется на диск периодически (`AVAC_USAGE_FLUSH_MS`, по умолчанию 30 с).
 
 ## Маршруты
@@ -76,12 +77,13 @@ AVAC — модуль управления доступом к presence-серв
 
 - `GET /avac/admin/audit?limit=100&action=<событие>&q=<текст>` (auditor/golden).
   - `limit` 1..500; `action` — фильтр по событию; `q` — поиск по тексту записи (IP, `keyId`, путь, причина).
-- `GET /avac/admin/audit/verify` (auditor/golden) — проверка цепочки хешей по всем файлам (архивы + текущий): `{ok, verified, legacy, head, files, archives}`. При подмене: `{"ok":false,"error":"audit_chain_broken","reason":"hash_mismatch|prev_hash_mismatch|hash_missing|head_mismatch",...}`.
-- Запись: время, действие, актор, роль, `keyId`, маскированный IP, цель, детали, `prevHash`, `hash`.
+- `GET /avac/admin/audit/verify` (auditor/golden) — проверка HMAC-цепочки по всем файлам (архивы + текущий) и по подписанному чекпоинту: `{ok, alg:"hmac-sha256", verified, unsigned, legacy, head, files, archives}`. При подмене: `{"ok":false,"error":"audit_chain_broken","reason":"hash_mismatch|prev_hash_mismatch|hash_missing|unsigned_entry|head_mismatch|checkpoint_bad_signature|checkpoint_mismatch|checkpoint_missing",...}`.
+- Запись: время, действие, актор, роль, `keyId`, маскированный IP, цель, детали, `alg: "hmac-sha256"`, `prevHash`, `hash` (HMAC-SHA256 с секретом сервера). Без секрета пересчитать хеш нельзя; старые записи без `alg` проверяются как `unsigned`/`legacy` и не ломают цепочку.
+- Чекпоинт: файл `avac-audit.head.json` хранит голову цепочки и её HMAC-подпись; обновляется при каждой записи. Обрезка или подмена файла журнала расходится с чекпоинтом и обнаруживается.
 - Ключи, хеши ключей, подписи и секреты в журнал не пишутся. IP маскируется.
-- Файлы: `/var/lib/agentcoin-presence/avac-audit.jsonl` (текущий) и `avac-audit-archive-<ts>-<n>.jsonl` (архивы ротации при 5 МБ), права 600.
+- Файлы (права 600): `/var/lib/agentcoin-presence/avac-audit.jsonl` (текущий), `avac-audit-archive-<ts>-<n>.jsonl` (архивы ротации при 5 МБ), `avac-audit.head.json` (чекпоинт), `avac-audit-secret.key` (секрет HMAC, создаётся автоматически 32 байта).
 
-События: `key.generate`, `key.revoke`, `key.renew`, `key.expire`, `key.denied`, `auth.failed`, `module.enable`, `module.disable`, `moderation.ban_visitor`, `moderation.unban_visitor`, `moderation.remove_visitor`, `moderation.ban_ip`, `moderation.unban_ip`, `moderation.ban_expired`, `security.alert`.
+События: `key.generate`, `key.revoke`, `key.renew`, `key.expire`, `key.expire_protected`, `key.denied`, `auth.failed`, `module.enable`, `module.disable`, `moderation.ban_visitor`, `moderation.unban_visitor`, `moderation.remove_visitor`, `moderation.ban_ip`, `moderation.unban_ip`, `moderation.ban_expired`, `security.alert`.
 
 ### Веб-страница `/avac`
 
@@ -107,6 +109,9 @@ AVAC — модуль управления доступом к presence-серв
 | `AVAC_TEMP_BLOCK_SEC` | `300` | Длительность временной блокировки IP |
 | `AVAC_ALERT_WEBHOOK` | — | URL для POST-уведомлений `security.alert` |
 | `AVAC_AUDIT_MAX_BYTES` | `5242880` | Порог ротации журнала в архив |
+| `AVAC_AUDIT_SECRET` | — | Секрет HMAC для журнала; если не задан, берётся из `avac-audit-secret.key` |
+| `AVAC_AUDIT_SECRET_FILE` | рядом с журналом | Путь к файлу секрета HMAC |
+| `AVAC_AUDIT_HEAD_FILE` | рядом с журналом | Путь к файлу подписанного чекпоинта |
 | `AVAC_BOOTSTRAP_SECRET` | — | Секрет для первого golden-ключа снаружи loopback |
 
 ## Тест
@@ -115,4 +120,4 @@ AVAC — модуль управления доступом к presence-серв
 node test/avac-access-e2e.mjs
 ```
 
-Проверяет все маршруты, права и scopes, TTL и продление, кабинет кошелька, модерацию и IPv6 /64, цепочку хешей и подмену журнала, ротацию в архивы, серию `auth.failed` с блокировкой и webhook, метрики.
+Проверяет все маршруты, права и scopes, TTL и продление, защиту последнего golden-ключа от истечения по TTL, кабинет кошелька, модерацию и IPv6 /64, HMAC-цепочку, пересчёт обычного SHA-256 и подмену/обрезку журнала и чекпоинта, ротацию в архивы, серию `auth.failed` с блокировкой и webhook, метрики.

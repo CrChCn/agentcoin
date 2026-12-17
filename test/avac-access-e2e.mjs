@@ -16,6 +16,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'avac-access-'));
 const dataFile = path.join(tmp, 'visits.jsonl');
 const accessFile = path.join(tmp, 'avac-access.json');
 const auditFile = path.join(tmp, 'avac-audit.jsonl');
+const auditHeadFile = path.join(tmp, 'avac-audit.head.json');
+const auditSecretFile = path.join(tmp, 'avac-audit-secret.key');
 
 const balances = new Map();
 const alertPayloads = [];
@@ -537,11 +539,15 @@ try {
   r = await call('GET', '/avac/admin/metrics', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.security.tempBlockedIps >= 1 && r.data.security.alerts >= 1 && r.data.bans.visitors >= 0, 'metrics report security state');
 
-  // 18) Целостность журнала: хеш-цепочка, архив ротации, обнаружение подмены.
+  // 18) Целостность журнала: HMAC-цепочка, архив ротации, чекпоинт, обнаружение подмены.
   const archiveFiles = fs.readdirSync(tmp).filter(f => /^avac-audit-archive-\d+-\d+\.jsonl$/.test(f));
   assert(archiveFiles.length >= 1, 'audit rotation keeps dated archives');
+  assert(fs.existsSync(auditSecretFile) && fs.readFileSync(auditSecretFile, 'utf8').trim().length >= 32, 'audit hmac secret persisted');
+  assert(fs.existsSync(auditHeadFile), 'audit checkpoint persisted');
+  r = await call('GET', '/avac/admin/audit?limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.length >= 1 && r.data.entries.every(e => e.alg === 'hmac-sha256' && typeof e.hash === 'string'), 'audit entries signed with hmac');
   r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
-  assert(r.status === 200 && r.data.ok === true && r.data.verified > 20 && r.data.head.length === 64 && r.data.archives >= 1, 'audit chain verifies across archives: ' + JSON.stringify(r.data));
+  assert(r.status === 200 && r.data.ok === true && r.data.alg === 'hmac-sha256' && r.data.verified > 20 && r.data.head.length === 64 && r.data.archives >= 1, 'signed audit chain verifies across archives: ' + JSON.stringify(r.data));
   const currentAudit = fs.readFileSync(auditFile, 'utf8');
   const curLines = currentAudit.split('\n').filter(Boolean);
   assert(curLines.length >= 1, 'current audit file has entries');
@@ -551,12 +557,73 @@ try {
   }).join('\n') + '\n';
   fs.writeFileSync(auditFile, tampered, 'utf8');
   r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
-  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken', 'tampered audit detected');
+  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken' && r.data.reason === 'hash_mismatch', 'tampered audit detected');
   fs.writeFileSync(auditFile, currentAudit, 'utf8');
   r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.ok === true, 'restored audit verifies again');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 2} audit_chain=ok scopes=ok expiry=ok self_service=ok bans=ok alerts=ok metrics=ok moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
+  // Подделка с пересчётом обычного SHA-256 (без секрета) должна отвергаться.
+  const forged = curLines.map((line, i) => {
+    if (i !== curLines.length - 1) return line;
+    const e = JSON.parse(line); e.actor = 'forged';
+    const { hash, ...rest } = e;
+    e.hash = crypto.createHash('sha256').update(JSON.stringify(rest)).digest('hex');
+    return JSON.stringify(e);
+  }).join('\n') + '\n';
+  fs.writeFileSync(auditFile, forged, 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken' && r.data.reason === 'hash_mismatch', 'recomputed plain hash rejected');
+  fs.writeFileSync(auditFile, currentAudit, 'utf8');
+  // Обрезка хвоста журнала должна отвергаться по подписанному чекпоинту.
+  fs.writeFileSync(auditFile, curLines.slice(0, -1).join('\n') + (curLines.length > 1 ? '\n' : ''), 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken', 'truncated audit rejected by checkpoint: ' + JSON.stringify(r.data));
+  fs.writeFileSync(auditFile, currentAudit, 'utf8');
+  // Подмена чекпоинта без секрета должна отвергаться.
+  const cpOrig = fs.readFileSync(auditHeadFile, 'utf8');
+  const cp = JSON.parse(cpOrig);
+  cp.head = '0'.repeat(64);
+  fs.writeFileSync(auditHeadFile, JSON.stringify(cp) + '\n', 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === false && r.data.error === 'audit_chain_broken' && r.data.reason === 'checkpoint_bad_signature', 'tampered checkpoint rejected');
+  fs.writeFileSync(auditHeadFile, cpOrig, 'utf8');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok === true, 'restored audit verifies again after checkpoint');
+
+  // 19) Последний активный golden-ключ не истекает по TTL; TTL последнего golden запрещён.
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'golden', label: 'golden-ttl', ttlSec: 1 }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.168') } });
+  assert(r.status === 201 && r.data.role === 'golden' && r.data.expiresAt > Date.now(), 'golden issues temporary golden key');
+  const goldenTtlKey = r.data.key;
+  const goldenTtlId = r.data.id;
+  await sleep(1300);
+  r = await call('GET', '/avac/api/status', { headers: goldenBearer(goldenTtlKey) });
+  assert(r.status === 401 && r.data.error === 'key_required', 'temporary golden expires while another golden active');
+  r = await call('GET', '/avac/admin/audit?action=key.expire&limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === goldenTtlId && e.target.role === 'golden'), 'temporary golden expire audited');
+
+  r = await call('POST', '/avac/keys/generate', { body: { role: 'golden', label: 'golden-last-ttl', ttlSec: 2 }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('203.0.113.169') } });
+  assert(r.status === 201 && r.data.role === 'golden' && r.data.expiresAt > Date.now(), 'golden issues second temporary golden key');
+  const lastGoldenKey = r.data.key;
+  const lastGoldenId = r.data.id;
+  r = await call('POST', '/avac/keys/revoke', { body: { id: goldenId }, headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.revoked.active === false, 'previous golden revoked while two active');
+  await sleep(2300);
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && r.data.ok && r.data.keys.goldenActive === 1, 'last active golden survives ttl expiry');
+  r = await call('GET', '/avac/keys', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && (() => { const k = r.data.keys.find(x => x.id === lastGoldenId); return k && k.active === true && k.expiresAt === null && k.expired !== true; })(), 'last golden ttl cleared and key active');
+  r = await call('GET', '/avac/admin/audit?action=key.expire_protected&limit=500', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && r.data.entries.some(e => e.target.keyId === lastGoldenId && e.details.expiresAt > 0), 'audit has key.expire_protected');
+  r = await call('GET', '/avac/admin/audit?action=key.expire&limit=500', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && !r.data.entries.some(e => e.target.keyId === lastGoldenId), 'last golden not in key.expire');
+  r = await call('POST', '/avac/keys/renew', { body: { id: lastGoldenId, ttlSec: 60 }, headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 409 && r.data.error === 'last_golden_ttl_forbidden', 'ttl renewal forbidden for last golden');
+  r = await call('GET', '/avac/admin/status', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && r.data.ok && r.data.keys.goldenActive === 1, 'last golden still works after forbidden renewal');
+  r = await call('GET', '/avac/admin/audit/verify', { headers: goldenBearer(lastGoldenKey) });
+  assert(r.status === 200 && r.data.ok === true && r.data.alg === 'hmac-sha256' && r.data.verified > 20, 'audit chain verifies after golden ttl events');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 2} audit_chain=hmac checkpoint=ok golden_ttl_protected=ok scopes=ok expiry=ok self_service=ok bans=ok alerts=ok metrics=ok moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

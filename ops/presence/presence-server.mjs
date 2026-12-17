@@ -36,6 +36,8 @@ const ACCESS_FILE = process.env.AVAC_ACCESS_FILE || path.join(path.dirname(DATA_
 const AUDIT_FILE = process.env.AVAC_AUDIT_FILE || path.join(path.dirname(ACCESS_FILE), 'avac-audit.jsonl');
 const AUDIT_MAX_BYTES = (() => { const n = Number(process.env.AVAC_AUDIT_MAX_BYTES || 5 * 1024 * 1024); return Number.isFinite(n) && n > 0 ? n : 5 * 1024 * 1024; })();
 const AUDIT_MEMORY_LIMIT = 2000;
+const AUDIT_SECRET_FILE = process.env.AVAC_AUDIT_SECRET_FILE || path.join(path.dirname(AUDIT_FILE), 'avac-audit-secret.key');
+const AUDIT_HEAD_FILE = process.env.AVAC_AUDIT_HEAD_FILE || path.join(path.dirname(AUDIT_FILE), 'avac-audit.head.json');
 const MAX_KEYS_PER_ADDRESS = 5;
 const MAX_KEYS_TOTAL = 2000;
 const PROOF_WINDOW_MS = 5 * 60_000;
@@ -329,11 +331,20 @@ function pruneExpiredBans(now, req) {
 }
 function expireKeyRecord(k, now) {
   if (!k || !k.active || !k.expiresAt || k.expiresAt > now) return false;
+  const expiresAt = k.expiresAt;
+  if (k.role === 'golden' && access.keys.filter(x => x && x.active && x.role === 'golden').length <= 1) {
+    // последний активный golden не истекает: снимаем TTL, чтобы не потерять админ-доступ
+    k.expiresAt = null;
+    k.ttlProtectedAt = now;
+    saveAccess();
+    appendAudit('key.expire_protected', null, { actor: 'system', role: 'system' }, { type: 'key', keyId: k.id, role: 'golden', label: k.label || '' }, { expiresAt });
+    return false;
+  }
   k.active = false;
-  k.revokedAt = k.expiresAt;
+  k.revokedAt = expiresAt;
   k.expired = true;
   saveAccess();
-  appendAudit('key.expire', null, { actor: 'system', role: 'system' }, { type: 'key', keyId: k.id, role: k.role, address: k.address || null, label: k.label || '' }, { expiresAt: k.expiresAt });
+  appendAudit('key.expire', null, { actor: 'system', role: 'system' }, { type: 'key', keyId: k.id, role: k.role, address: k.address || null, label: k.label || '' }, { expiresAt });
   return true;
 }
 function pruneExpiredKeys(now) {
@@ -361,9 +372,49 @@ function auditSafe(value, depth = 0) {
   }
   return String(value).slice(0, 200);
 }
+let AUDIT_SECRET = null;
+function auditHmac(data) {
+  return crypto.createHmac('sha256', AUDIT_SECRET || '').update(String(data)).digest('hex');
+}
+function loadAuditSecret() {
+  const env = String(process.env.AVAC_AUDIT_SECRET || '').trim();
+  if (env) { AUDIT_SECRET = env; return; }
+  try {
+    const s = fs.readFileSync(AUDIT_SECRET_FILE, 'utf8').trim();
+    if (s && s.length >= 32) { AUDIT_SECRET = s; return; }
+  } catch { /* создадим секрет ниже */ }
+  AUDIT_SECRET = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_SECRET_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(AUDIT_SECRET_FILE, AUDIT_SECRET + '\n', { mode: 0o600 });
+  } catch (e) {
+    console.log('[presence] audit secret save failed:', e.message);
+  }
+}
 function auditEntryHash(entry) {
   const { hash, ...rest } = entry;
-  return sha256Hex(JSON.stringify(rest));
+  const data = JSON.stringify(rest);
+  if (rest.alg === 'hmac-sha256') return auditHmac(data);
+  return sha256Hex(data); // старый формат без HMAC
+}
+function writeAuditCheckpoint(head) {
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_HEAD_FILE), { recursive: true, mode: 0o700 });
+    const updatedAt = new Date().toISOString();
+    const cp = { head, updatedAt, sig: auditHmac(head + '|' + updatedAt) };
+    const tmp = AUDIT_HEAD_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(cp) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, AUDIT_HEAD_FILE);
+  } catch (e) {
+    console.log('[presence] audit head save failed:', e.message);
+  }
+}
+function readAuditCheckpoint() {
+  try {
+    const cp = JSON.parse(fs.readFileSync(AUDIT_HEAD_FILE, 'utf8'));
+    if (cp && typeof cp.head === 'string' && typeof cp.sig === 'string' && typeof cp.updatedAt === 'string') return cp;
+  } catch { /* чекпоинта ещё нет */ }
+  return null;
 }
 function listAuditFiles() {
   const dir = path.dirname(AUDIT_FILE);
@@ -388,18 +439,27 @@ function loadAudit() {
       try { const e = JSON.parse(line); if (e && typeof e === 'object' && !Array.isArray(e)) auditEntries.push(e); } catch { /* битая строка */ }
     }
   } catch { /* журнала ещё нет */ }
-  for (let i = auditEntries.length - 1; i >= 0; i--) {
-    if (typeof auditEntries[i].hash === 'string') { auditLastHash = auditEntries[i].hash; return; }
+  let fileHead = null;
+  for (let i = auditEntries.length - 1; i >= 0 && !fileHead; i--) {
+    if (typeof auditEntries[i].hash === 'string') fileHead = auditEntries[i].hash;
   }
-  const files = listAuditFiles().reverse();
-  for (const f of files) {
-    try {
-      const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try { const e = JSON.parse(lines[i]); if (e && typeof e.hash === 'string') { auditLastHash = e.hash; return; } } catch { /* битая строка */ }
-      }
-    } catch { /* файл не читается */ }
+  if (!fileHead) {
+    const files = listAuditFiles().reverse();
+    for (const f of files) {
+      try {
+        const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
+        for (let i = lines.length - 1; i >= 0 && !fileHead; i--) {
+          try { const e = JSON.parse(lines[i]); if (e && typeof e.hash === 'string') fileHead = e.hash; } catch { /* битая строка */ }
+        }
+      } catch { /* файл не читается */ }
+      if (fileHead) break;
+    }
   }
+  if (fileHead) auditLastHash = fileHead;
+  // Чекпоинт — внешний по отношению к файлам журнала якорь: если файл обрезали или подменили,
+  // цепочка продолжается от подписанной головы и проверка покажет расхождение.
+  const cp = readAuditCheckpoint();
+  if (cp && cp.sig === auditHmac(cp.head + '|' + cp.updatedAt) && cp.head !== auditLastHash) auditLastHash = cp.head;
 }
 function writeAuditFile(entry) {
   try {
@@ -417,7 +477,7 @@ function writeAuditFile(entry) {
 }
 function verifyAuditChain() {
   const files = listAuditFiles();
-  let expectedPrev = AUDIT_GENESIS, verified = 0, legacy = 0, lineNo = 0, seenHashed = false;
+  let expectedPrev = AUDIT_GENESIS, verified = 0, legacy = 0, unsigned = 0, lineNo = 0, seenHashed = false, seenSigned = false;
   for (const f of files) {
     let content;
     try { content = fs.readFileSync(f, 'utf8'); }
@@ -431,16 +491,33 @@ function verifyAuditChain() {
         legacy++;
         continue;
       }
+      if (e.alg !== 'hmac-sha256') {
+        if (seenSigned) return { ok: false, error: 'audit_chain_broken', reason: 'unsigned_entry', line: lineNo, file: path.basename(f) };
+        seenHashed = true;
+        if (e.prevHash !== expectedPrev) return { ok: false, error: 'audit_chain_broken', reason: 'prev_hash_mismatch', line: lineNo, file: path.basename(f) };
+        if (auditEntryHash(e) !== e.hash) return { ok: false, error: 'audit_chain_broken', reason: 'hash_mismatch', line: lineNo, file: path.basename(f) };
+        expectedPrev = e.hash;
+        unsigned++;
+        continue;
+      }
       seenHashed = true;
+      seenSigned = true;
       if (e.prevHash !== expectedPrev) return { ok: false, error: 'audit_chain_broken', reason: 'prev_hash_mismatch', line: lineNo, file: path.basename(f) };
       if (auditEntryHash(e) !== e.hash) return { ok: false, error: 'audit_chain_broken', reason: 'hash_mismatch', line: lineNo, file: path.basename(f) };
       expectedPrev = e.hash;
       verified++;
     }
   }
+  const cp = readAuditCheckpoint();
+  if (cp) {
+    if (cp.sig !== auditHmac(cp.head + '|' + cp.updatedAt)) return { ok: false, error: 'audit_chain_broken', reason: 'checkpoint_bad_signature', file: path.basename(AUDIT_HEAD_FILE) };
+    if (cp.head !== expectedPrev) return { ok: false, error: 'audit_chain_broken', reason: 'checkpoint_mismatch', file: path.basename(AUDIT_HEAD_FILE) };
+  } else if (seenSigned) {
+    return { ok: false, error: 'audit_chain_broken', reason: 'checkpoint_missing', file: path.basename(AUDIT_HEAD_FILE) };
+  }
   const memHashed = [...auditEntries].reverse().find(e => e && typeof e.hash === 'string');
   if (memHashed && memHashed.hash !== expectedPrev) return { ok: false, error: 'audit_chain_broken', reason: 'head_mismatch', file: 'memory', expected: memHashed.hash, actual: expectedPrev };
-  return { ok: true, verified, legacy, head: expectedPrev, files: files.length, archives: Math.max(0, files.length - (fs.existsSync(AUDIT_FILE) ? 1 : 0)) };
+  return { ok: true, alg: 'hmac-sha256', verified, unsigned, legacy, head: expectedPrev, files: files.length, archives: Math.max(0, files.length - (fs.existsSync(AUDIT_FILE) ? 1 : 0)) };
 }
 function goldenActor(rec) {
   return { actor: 'golden:' + rec.id, role: 'golden', keyId: rec.id, address: rec.address || null };
@@ -462,6 +539,7 @@ function appendAudit(action, req, actor = {}, target = {}, details = {}) {
     ip: maskIp(req ? clientIp(req) : ''),
     target: auditSafe(target),
     details: auditSafe(details),
+    alg: 'hmac-sha256',
     prevHash: auditLastHash,
   };
   const entry = { ...payload, hash: auditEntryHash(payload) };
@@ -469,6 +547,7 @@ function appendAudit(action, req, actor = {}, target = {}, details = {}) {
   auditEntries.push(entry);
   if (auditEntries.length > AUDIT_MEMORY_LIMIT) auditEntries.splice(0, auditEntries.length - AUDIT_MEMORY_LIMIT);
   writeAuditFile(entry);
+  writeAuditCheckpoint(entry.hash);
   return entry;
 }
 
@@ -795,7 +874,7 @@ function avacPage(text) {
 .ev{border:1px solid #1d2937;border-radius:8px;padding:8px 10px;background:#0c1118;word-break:break-word}
 .ev b{color:#9fd4ff}
 .ev .m{color:#8fa3b8;font-size:12px}
-</style></head><body><pre>${safe}</pre><section id="audit"><h2>Журнал действий (golden-ключ)</h2><form class="row" id="auditForm" autocomplete="off"><input id="auditKey" type="password" placeholder="golden-ключ" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="auditGo" type="submit">Показать</button></form><div class="row" style="margin-top:8px"><select id="auditAction"><option value="">все события</option><option value="auth.failed">auth.failed</option><option value="key.denied">key.denied</option><option value="key.generate">key.generate</option><option value="key.revoke">key.revoke</option><option value="key.renew">key.renew</option><option value="key.expire">key.expire</option><option value="module.enable">module.enable</option><option value="module.disable">module.disable</option><option value="moderation.ban_visitor">moderation.ban_visitor</option><option value="moderation.unban_visitor">moderation.unban_visitor</option><option value="moderation.remove_visitor">moderation.remove_visitor</option><option value="moderation.ban_ip">moderation.ban_ip</option><option value="moderation.unban_ip">moderation.unban_ip</option><option value="moderation.ban_expired">moderation.ban_expired</option><option value="security.alert">security.alert</option></select><input id="auditQ" placeholder="поиск: IP, keyId, путь" autocomplete="off"></div><div class="row" style="margin-top:8px"><button id="auditVerify" type="button">Проверить целостность</button><button id="auditDownload" type="button">Скачать JSON</button></div><div id="auditStatus"></div><div id="auditErr"></div><div id="auditOut"></div><button id="auditMore" type="button">Показать ещё</button></section><script>
+</style></head><body><pre>${safe}</pre><section id="audit"><h2>Журнал действий (golden-ключ)</h2><form class="row" id="auditForm" autocomplete="off"><input id="auditKey" type="password" placeholder="golden-ключ" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="auditGo" type="submit">Показать</button></form><div class="row" style="margin-top:8px"><select id="auditAction"><option value="">все события</option><option value="auth.failed">auth.failed</option><option value="key.denied">key.denied</option><option value="key.generate">key.generate</option><option value="key.revoke">key.revoke</option><option value="key.renew">key.renew</option><option value="key.expire">key.expire</option><option value="key.expire_protected">key.expire_protected</option><option value="module.enable">module.enable</option><option value="module.disable">module.disable</option><option value="moderation.ban_visitor">moderation.ban_visitor</option><option value="moderation.unban_visitor">moderation.unban_visitor</option><option value="moderation.remove_visitor">moderation.remove_visitor</option><option value="moderation.ban_ip">moderation.ban_ip</option><option value="moderation.unban_ip">moderation.unban_ip</option><option value="moderation.ban_expired">moderation.ban_expired</option><option value="security.alert">security.alert</option></select><input id="auditQ" placeholder="поиск: IP, keyId, путь" autocomplete="off"></div><div class="row" style="margin-top:8px"><button id="auditVerify" type="button">Проверить целостность</button><button id="auditDownload" type="button">Скачать JSON</button></div><div id="auditStatus"></div><div id="auditErr"></div><div id="auditOut"></div><button id="auditMore" type="button">Показать ещё</button></section><script>
 (function(){
   var f=document.getElementById('auditForm'),k=document.getElementById('auditKey'),e=document.getElementById('auditErr'),o=document.getElementById('auditOut'),b=document.getElementById('auditGo');
   var sel=document.getElementById('auditAction'),q=document.getElementById('auditQ'),st=document.getElementById('auditStatus'),more=document.getElementById('auditMore'),vb=document.getElementById('auditVerify'),db=document.getElementById('auditDownload');
@@ -1000,6 +1079,9 @@ const server = http.createServer(async (req, res) => {
     const expiry = parseKeyExpiry({ ttlSec: body.ttlSec, expiresAt: body.expiresAt }, now, 'golden');
     if (!expiry.ok) return json(res, 400, { ok: false, error: expiry.error });
     if (!expiry.expiresAt) return json(res, 400, { ok: false, error: 'bad_expiry' });
+    if (rec.role === 'golden' && access.keys.filter(k => k && k.active && k.role === 'golden').length <= 1) {
+      return json(res, 409, { ok: false, error: 'last_golden_ttl_forbidden', hint: 'нельзя ставить срок последнему активному golden-ключу' });
+    }
     rec.expiresAt = expiry.expiresAt;
     rec.expired = false;
     if (!saveAccess()) return json(res, 500, { ok: false, error: 'access_store_write_failed' });
@@ -1205,6 +1287,7 @@ server.headersTimeout = 8_000;
 server.keepAliveTimeout = 5_000;
 loadToday();
 loadAccess();
+loadAuditSecret();
 loadAudit();
 setInterval(() => { rollDay(Date.now()); }, 60_000).unref();
 setInterval(() => { if (lastUsedDirty) saveAccess(); }, USAGE_FLUSH_MS).unref();

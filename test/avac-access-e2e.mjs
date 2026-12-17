@@ -43,6 +43,7 @@ const child = spawn(process.execPath, [SERVER], {
     AVAC_ACCESS_FILE: accessFile,
     AVAC_AUDIT_FILE: auditFile,
     AVAC_NODE_URL: nodeUrl,
+    PRESENCE_PROXY_SECRET: 'test-proxy-secret',
     AVAC_MIN_BALANCE: '10000',
     PRESENCE_MAX_LOG_BYTES: '400',
   },
@@ -87,6 +88,7 @@ try {
   await waitReady();
   const now = Date.now();
   const goldenBearer = (key) => ({ 'x-avac-key': key });
+  const viaCaddy = (xff, extra = {}) => ({ 'x-presence-proxy': 'test-proxy-secret', 'x-forwarded-for': xff, ...extra });
 
   // 1) Bootstrap запрещён для проксированного запроса; первый loopback-ключ — golden.
   let r = await call('POST', '/avac/keys/generate', { body: { label: 'proxied' }, headers: { 'x-forwarded-for': '203.0.113.10' } });
@@ -194,29 +196,29 @@ try {
 
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(apiKey) });
   assert(r.status === 403, 'api key cannot moderate');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: viaCaddy('198.51.100.77') });
   assert(r.status === 200 && r.data.ok, 'guest beat before ban');
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_visitor', id: 'modguest' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.action === 'ban_visitor', 'golden bans visitor');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: viaCaddy('198.51.100.77') });
   assert(r.status === 403 && r.data.error === 'blocked', 'banned visitor blocked');
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'unban_visitor', id: 'modguest' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200, 'golden unbans visitor');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.77' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'modguest', page: '/' }, headers: viaCaddy('198.51.100.77') });
   assert(r.status === 200 && r.data.ok, 'unbanned visitor beats again');
 
-  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest', page: '/' }, headers: viaCaddy('203.0.113.55') });
   assert(r.status === 200, 'ip guest beat before ban');
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'ban_ip', ip: '203.0.113.55' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.blockedIps >= 1, 'golden bans ip');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: viaCaddy('203.0.113.55') });
   assert(r.status === 403 && r.data.error === 'blocked', 'banned ip blocked');
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'unban_ip', ip: '203.0.113.55' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200, 'golden unbans ip');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: { 'x-forwarded-for': '203.0.113.55' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'ipguest2', page: '/' }, headers: viaCaddy('203.0.113.55') });
   assert(r.status === 200 && r.data.ok, 'unbanned ip beats again');
 
-  r = await call('POST', '/api/presence/beat', { body: { id: 'rmguest', page: '/' }, headers: { 'x-forwarded-for': '198.51.100.88' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'rmguest', page: '/' }, headers: viaCaddy('198.51.100.88') });
   assert(r.status === 200, 'remove guest beat');
   r = await call('POST', '/avac/admin/moderate', { body: { action: 'remove_visitor', id: 'rmguest' }, headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.removed === true, 'golden removes visitor');
@@ -236,9 +238,9 @@ try {
   assert(r.status === 200 && r.data.ok, 'presence summary old alias');
   r = await call('GET', '/visitors');
   assert(r.status === 404, 'removed alias stays removed');
-  r = await call('POST', '/presence/beat', { body: { id: 'human1', page: '/', title: 'Home' }, headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0', 'x-forwarded-for': '198.51.100.2' } });
+  r = await call('POST', '/presence/beat', { body: { id: 'human1', page: '/', title: 'Home' }, headers: viaCaddy('198.51.100.2', { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0' }) });
   assert(r.status === 200 && r.data.kind === 'human', 'human guest beat');
-  r = await call('POST', '/api/presence/beat', { body: { id: 'big', page: '/' + 'x'.repeat(3000) }, headers: { 'x-forwarded-for': '198.51.100.3' } });
+  r = await call('POST', '/api/presence/beat', { body: { id: 'big', page: '/' + 'x'.repeat(3000) }, headers: viaCaddy('198.51.100.3') });
   assert(r.status === 413, 'oversized body rejected');
   r = await call('GET', '/api/presence/avac/api/status', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.role === 'golden', 'presence-prefixed avac alias works');
@@ -274,7 +276,30 @@ try {
   r = await call('GET', '/avac/admin/audit?action=moderation.ban_visitor&limit=10', { headers: goldenBearer(goldenKey) });
   assert(r.status === 200 && r.data.entries.length >= 1 && r.data.entries.every(e => e.action === 'moderation.ban_visitor'), 'audit action filter');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length}`);
+  // 10) IP из X-Forwarded-For — только от Caddy (loopback + секрет прокси), последний hop.
+  const readVisits = () => fs.readFileSync(dataFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+  async function beatAndIp(id, headers) {
+    const res = await call('POST', '/api/presence/beat', { body: { id, page: '/' }, headers });
+    assert(res.status === 200 && res.data.ok, 'beat ok: ' + id);
+    await new Promise(res => setTimeout(res, 150));
+    const ev = readVisits().find(e => e.id === id);
+    return ev && ev.ip;
+  }
+  assert(await beatAndIp('spoofdirect', { 'x-forwarded-for': '203.0.113.123' }) === '127.0.0.x', 'direct forged xff ignored');
+  assert(await beatAndIp('spoofwrong', { 'x-forwarded-for': '203.0.113.124', 'x-presence-proxy': 'wrong' }) === '127.0.0.x', 'wrong proxy secret ignored');
+  assert(await beatAndIp('viacaddy', viaCaddy('198.51.100.9, 203.0.113.125')) === '203.0.113.x', 'caddy xff last hop used');
+
+  r = await call('POST', '/avac/admin/module', { body: { enabled: true }, headers: { ...goldenBearer(goldenKey), 'x-forwarded-for': '203.0.113.201' } });
+  assert(r.status === 200, 'direct module audit event');
+  let modEntries = (await call('GET', '/avac/admin/audit?action=module.enable&limit=500', { headers: goldenBearer(goldenKey) })).data.entries;
+  assert(modEntries.length >= 1 && modEntries[modEntries.length - 1].ip === '127.0.0.x', 'direct forged header does not spoof audit ip: ' + JSON.stringify(modEntries[modEntries.length - 1]));
+  r = await call('POST', '/avac/admin/module', { body: { enabled: true }, headers: { ...goldenBearer(goldenKey), ...viaCaddy('198.51.100.9, 203.0.113.202') } });
+  assert(r.status === 200, 'proxied module audit event');
+  modEntries = (await call('GET', '/avac/admin/audit?action=module.enable&limit=500', { headers: goldenBearer(goldenKey) })).data.entries;
+  assert(modEntries[modEntries.length - 1].ip === '203.0.113.x', 'caddy audit ip is last hop: ' + JSON.stringify(modEntries[modEntries.length - 1]));
+  assert(!fs.readFileSync(auditFile, 'utf8').includes('198.51.100.9'), 'spoofed first hop not stored');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length} proxy_ip=ok`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

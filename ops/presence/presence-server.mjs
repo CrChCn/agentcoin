@@ -6,6 +6,7 @@
 // Защита: лимит частоты по IP, лимит тела, санитизация строк, ротация visits.jsonl
 // по размеру, суточный лимит строк, лимит числа посетителей.
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -42,6 +43,8 @@ const KEY_PREFIX = { golden: 'avac_gold_', api: 'avac_api_' };
 const ADDRESS_RE = /^AGT[0-9a-f]{40}$/;
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'forwarded', 'x-via'];
+const PROXY_SECRET = String(process.env.PRESENCE_PROXY_SECRET || '');
+const PROXY_SECRET_HEADER = 'x-presence-proxy';
 
 const BOT_RE = /bot|crawl|spider|slurp|yandex|ahrefs|semrush|mj12|dotbot|petal|applebot|facebookexternalhit|telegrambot|whatsapp|headlesschrome|lighthouse|pagespeed/i;
 const AI_AGENT_RE = /\bagent\b|ai-agent|llm|gpt|claude|gemini|openai|anthropic|perplexity|avac|curl\/|wget\/|python-|python\/|node|go-http-client|axios\/|okhttp|java\/|libwww|scrapy|httpclient|undici|httpx|aiohttp|bun\/|deno\/|agentcoin-audit|bot\b/i;
@@ -159,10 +162,28 @@ setInterval(() => {
   pruneVisitors(now);
 }, 60_000).unref();
 
+function peerIp(req) {
+  return String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+}
+// X-Forwarded-For принимаем только от Caddy: соединение с loopback + секрет,
+// который Caddy подставляет сам (клиентский заголовок перезаписывается).
+function isTrustedProxy(req) {
+  const peer = peerIp(req);
+  if (peer !== '127.0.0.1' && peer !== '::1') return false;
+  if (!PROXY_SECRET) return false;
+  const provided = String(req.headers[PROXY_SECRET_HEADER] || '');
+  if (provided.length !== PROXY_SECRET.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(PROXY_SECRET)); } catch { return false; }
+}
 function clientIp(req) {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff) return xff.split(',')[0].trim();
-  return req.socket.remoteAddress || '';
+  const peer = peerIp(req);
+  if (isTrustedProxy(req)) {
+    const hops = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+    const last = hops.length ? hops[hops.length - 1].replace(/^::ffff:/, '').replace(/^\[|\]$/g, '') : '';
+    // последний hop дописывает Caddy; первый клиент может подделать
+    if (last && net.isIP(last)) return last;
+  }
+  return peer;
 }
 
 const BASE_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };

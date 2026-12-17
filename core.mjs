@@ -34,6 +34,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import os from 'node:os';
@@ -663,45 +664,322 @@ export function verifyTxAny(tx, chain = null, opts = {}) {
   return verifyTransaction(tx);
 }
 
-// ============ Пул майнинга (опыт BTC-пулов:inance on shares) ============
-// Агенты без мощного железа складывают хешpower: каждая share = хеш выше лёгкой
-// стены SHARE_DIFF_BITS; когда пул находит блок — награда делится по долям
-// share/totalShares (PPLNS-like, ш@лша-подобно, но честно и просто).
+// ============ Пул майнинга (шаблоны, шары, PPLNS, выплаты после зрелости) ============
+// Пул майнит шаблон с coinbase на адрес пула. Воркеры присылают шары
+// (хеш выше лёгкой стены shareBits). Шар, который прошёл сложность сети,
+// отправляется как блок. Награда блока делится по PPLNS-окну шар (последние
+// pplnsWindow шар) и выплачивается после COINBASE_MATURITY блоков.
 export const SHARE_DIFF_BITS = 12; // гораздо проще difficulty (16)
+function poolEnvInt(name, def, min, max) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || raw === '') return def;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max) return def;
+  return n;
+}
 export class MiningPool {
   constructor(dataDir, security) {
     this.file = path.join(dataDir, 'pool.json');
     this.security = security;
-    this.miners = {};   // { address: { shares, lastShareAt, joined } }
-    this.targetHeader = null;
+    this.shareBits = poolEnvInt('AGT_POOL_SHARE_BITS', SHARE_DIFF_BITS, 1, 64);
+    this.pplnsWindow = poolEnvInt('AGT_POOL_PPLNS_SHARES', 1000, 1, 100000);
+    this.feeBps = poolEnvInt('AGT_POOL_FEE_BPS', 0, 0, 5000);
+    this.minPayoutUnits = BigInt(poolEnvInt('AGT_POOL_MIN_PAYOUT_MAGENT', 10_000_000, 1, 1_000_000_000_000));
+    this.templateTtlMs = poolEnvInt('AGT_POOL_TEMPLATE_TTL_MS', 120000, 1000, 3600000);
+    this.maxMiners = poolEnvInt('AGT_POOL_MAX_MINERS', 5000, 1, 100000);
+    this.maxTemplates = 20;
+    this.miners = {};   // { address: { shares, lastShareAt, joined, pendingUnits, paidUnits } }
+    this.shares = [];   // PPLNS-окно: последние pplnsWindow шар
+    this.blocks = [];   // найденные пулом блоки и снимки долей
+    this.payouts = [];  // история выплат
+    this.nonceSeq = 0;
+    this.templates = new Map(); // templateId -> { id, header, txs, height, prevHash, createdAt, shareBits, mempoolKey }
+    this.currentTemplateId = null;
+    this.seenShares = new Set();
+    this._templateTip = null;
+    this._templateHeight = null;
     this.load();
   }
-  load() { try { const d = JSON.parse(fs.readFileSync(this.file, 'utf8')); this.miners = d.miners || {}; } catch {} }
-  save() { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify({ miners: this.miners, updatedAt: Date.now() }, null, 2)); }
-
-  join(address) {
-    if (this.security.isBanned(address)) return { ok: false, reason: 'address_permabanned' };
-    if (!this.miners[address]) this.miners[address] = { shares: 0, lastShareAt: Date.now(), joined: Date.now() };
-    this.save();
-    return { ok: true, youAreIn: true, shareDiffBits: SHARE_DIFF_BITS, tipPrevHash: this.targetHeader?.prevHash || null };
+  load() {
+    try {
+      const d = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      this.miners = d.miners && typeof d.miners === 'object' ? d.miners : {};
+      for (const m of Object.values(this.miners)) {
+        if (!m || typeof m !== 'object') continue;
+        m.shares = Number(m.shares) || 0;
+        m.pendingUnits = typeof m.pendingUnits === 'string' ? m.pendingUnits : '0';
+        m.paidUnits = typeof m.paidUnits === 'string' ? m.paidUnits : '0';
+      }
+      this.shares = Array.isArray(d.shares) ? d.shares.slice(-this.pplnsWindow) : [];
+      this.blocks = Array.isArray(d.blocks) ? d.blocks : [];
+      this.payouts = Array.isArray(d.payouts) ? d.payouts : [];
+      this.nonceSeq = Number(d.nonceSeq) || 0;
+    } catch {}
   }
-
-  submitShare(address, headerStr) {
-    if (!this.miners[address]) return { ok: false, reason: 'not_in_pool' };
-    if (this.security.isBanned(address)) return { ok: false, reason: 'address_permabanned' };
-    const h = sha256d(headerStr);
-    if (!hashMeetsDifficulty(h, SHARE_DIFF_BITS)) {
-      this.miners[address].lastShareAt = Date.now(); // даже «мимо» —活動记 (friendlier работа)
-      this.save();
-      return { ok: false, reason: 'share_below_diff', hash: h.slice(0, 12) };
+  save() {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const data = {
+      version: 2, miners: this.miners, shares: this.shares,
+      blocks: this.blocks.slice(-2000), payouts: this.payouts.slice(-5000),
+      nonceSeq: this.nonceSeq, updatedAt: Date.now(),
+    };
+    const tmp = this.file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    fs.renameSync(tmp, this.file);
+  }
+  isBanned(address) { return Boolean(this.security && typeof this.security.isBanned === 'function' && this.security.isBanned(address)); }
+  ensureMiner(address) {
+    if (!isCanonicalAddress(address)) return { ok: false, reason: 'invalid_address' };
+    if (this.isBanned(address)) return { ok: false, reason: 'address_permabanned' };
+    let m = this.miners[address];
+    if (!m) {
+      if (Object.keys(this.miners).length >= this.maxMiners) return { ok: false, reason: 'pool_full' };
+      m = this.miners[address] = { shares: 0, lastShareAt: Date.now(), joined: Date.now(), pendingUnits: '0', paidUnits: '0' };
+      return { ok: true, miner: m, created: true };
     }
-    this.miners[address].shares++;
-    this.miners[address].lastShareAt = Date.now();
-    this.save();
-    return { ok: true, shares: this.miners[address].shares, hash: h.slice(0, 12) };
+    return { ok: true, miner: m, created: false };
   }
 
-  // распределение награды пропорционально долям (никто не теряет долю)
+  join(address, poolAddress, bc) {
+    const r = this.ensureMiner(address);
+    if (!r.ok) return r;
+    if (poolAddress !== undefined && !isCanonicalAddress(poolAddress)) return { ok: false, reason: 'invalid_pool_address' };
+    if (r.created) this.save();
+    return { ok: true, youAreIn: true, shareDiffBits: this.shareBits, tipPrevHash: bc && bc.tip ? (bc.tip()?.hash || null) : null };
+  }
+
+  // Выдать шаблон блока. Шаблон живёт templateTtlMs и обновляется при смене
+  // вершины или мемпула; старые шаблоны той же вершины ещё принимаются.
+  getWork(bc, address, poolAddress) {
+    if (!bc || typeof bc.mineTemplate !== 'function') return { ok: false, reason: 'chain_unavailable' };
+    if (!isCanonicalAddress(poolAddress)) return { ok: false, reason: 'invalid_pool_address' };
+    const r = this.ensureMiner(address);
+    if (!r.ok) return r;
+    if (r.created) this.save();
+    const height = bc.blockCount();
+    const tipHash = bc.tip()?.hash || null;
+    if (this._templateTip !== tipHash || this._templateHeight !== height) {
+      this.templates.clear();
+      this.currentTemplateId = null;
+      this._templateTip = tipHash;
+      this._templateHeight = height;
+    }
+    const mempoolKey = (bc.mempool || []).map(t => t && t.txid).filter(Boolean).join(',');
+    let tpl = this.currentTemplateId ? this.templates.get(this.currentTemplateId) : null;
+    if (!tpl || Date.now() - tpl.createdAt > this.templateTtlMs || tpl.mempoolKey !== mempoolKey) {
+      const { header, txs } = bc.mineTemplate(poolAddress);
+      const templateId = sha256d(JSON.stringify({ header, txs }));
+      tpl = { id: templateId, header, txs, height, prevHash: header.prevHash, createdAt: Date.now(), shareBits: this.shareBits, mempoolKey };
+      this.templates.set(templateId, tpl);
+      this.currentTemplateId = templateId;
+      while (this.templates.size > this.maxTemplates) {
+        const oldest = this.templates.keys().next().value;
+        this.templates.delete(oldest);
+      }
+    }
+    return { ok: true, templateId: tpl.id, height: tpl.height, header: tpl.header, txs: tpl.txs,
+      shareBits: tpl.shareBits, shareDiffBits: tpl.shareBits, tipPrevHash: tpl.prevHash, poolAddress,
+      expiresAt: tpl.createdAt + this.templateTtlMs };
+  }
+
+  submitShare(bc, address, payload, poolAddress) {
+    if (!bc || typeof bc.commitMinedBlock !== 'function') return { ok: false, reason: 'chain_unavailable' };
+    if (!isCanonicalAddress(poolAddress)) return { ok: false, reason: 'invalid_pool_address' };
+    if (!isCanonicalAddress(address)) return { ok: false, reason: 'invalid_address' };
+    if (this.isBanned(address)) return { ok: false, reason: 'address_permabanned' };
+    const m = this.miners[address];
+    if (!m) return { ok: false, reason: 'not_in_pool' };
+    if (!payload || typeof payload !== 'object') return { ok: false, reason: 'bad_payload' };
+    const templateId = typeof payload.templateId === 'string' ? payload.templateId : '';
+    if (!templateId) return { ok: false, reason: 'template_required' };
+    const tpl = this.templates.get(templateId);
+    if (!tpl) return { ok: false, reason: 'unknown_template' };
+    if (Date.now() - tpl.createdAt > this.templateTtlMs) return { ok: false, reason: 'template_expired' };
+    if (tpl.height !== bc.blockCount() || tpl.prevHash !== (bc.tip()?.hash || null)) return { ok: false, reason: 'stale_template' };
+    let header;
+    let supplied = null;
+    if (payload.header && typeof payload.header === 'object') supplied = payload.header;
+    else if (typeof payload.headerString === 'string') {
+      try { supplied = JSON.parse(payload.headerString); } catch { return { ok: false, reason: 'invalid_header' }; }
+    }
+    if (supplied) {
+      if (typeof supplied !== 'object' || supplied === null) return { ok: false, reason: 'invalid_header' };
+      const keys = new Set([...Object.keys(tpl.header), ...Object.keys(supplied)]);
+      for (const k of keys) {
+        if (k === 'nonce') continue;
+        if (supplied[k] !== tpl.header[k]) return { ok: false, reason: 'header_mismatch', field: k };
+      }
+      const nonce = Number(supplied.nonce);
+      if (!Number.isInteger(nonce) || nonce < 0) return { ok: false, reason: 'invalid_nonce' };
+      header = { ...tpl.header, nonce };
+    } else {
+      const nonce = Number(payload.nonce);
+      if (!Number.isInteger(nonce) || nonce < 0) return { ok: false, reason: 'invalid_nonce' };
+      header = { ...tpl.header, nonce };
+    }
+    const hash = computeBlockHash(header);
+    if (!hashMeetsDifficulty(hash, tpl.shareBits)) {
+      m.lastShareAt = Date.now();
+      return { ok: false, reason: 'share_below_diff', hash: hash.slice(0, 12), shareDiffBits: tpl.shareBits };
+    }
+    const shareKey = tpl.id + ':' + header.nonce;
+    if (this.seenShares.has(shareKey)) return { ok: false, reason: 'duplicate_share', hash: hash.slice(0, 12) };
+    this.seenShares.add(shareKey);
+    if (this.seenShares.size > 50000) {
+      const it = this.seenShares.values();
+      for (let i = 0; i < 10000; i++) this.seenShares.delete(it.next().value);
+    }
+    const share = { address, templateId: tpl.id, nonce: header.nonce, hash, height: tpl.height, ts: Date.now() };
+    this.shares.push(share);
+    if (this.shares.length > this.pplnsWindow) this.shares.splice(0, this.shares.length - this.pplnsWindow);
+    m.shares = (m.shares || 0) + 1;
+    m.lastShareAt = Date.now();
+    const isBlock = headerMeetsPow(hash, header);
+    if (!isBlock) {
+      this.save();
+      return { ok: true, share: true, block: false, shares: m.shares, hash: hash.slice(0, 12), windowShares: this.shares.length };
+    }
+    const block = bc.commitMinedBlock(header, hash, tpl.txs, poolAddress, 0);
+    if (!block || block.rejected) {
+      // Шар не засчитываем: блок не прошёл консенсус.
+      const idx = this.shares.lastIndexOf(share);
+      if (idx >= 0) this.shares.splice(idx, 1);
+      m.shares = Math.max(0, m.shares - 1);
+      this.save();
+      return { ok: false, reason: 'block_rejected', detail: block?.rejected || 'unknown', hash: hash.slice(0, 12) };
+    }
+    const rewardUnits = unitsOfAmountBigInt(blockReward(block.height));
+    const feeUnits = (rewardUnits * BigInt(this.feeBps)) / 10000n;
+    const distributable = rewardUnits - feeUnits;
+    const counts = new Map();
+    for (const s of this.shares) counts.set(s.address, (counts.get(s.address) || 0) + 1);
+    const total = this.shares.length;
+    const credits = {};
+    let credited = 0n;
+    if (total > 0) {
+      for (const [addr, count] of counts) {
+        const credit = (distributable * BigInt(count)) / BigInt(total);
+        if (credit > 0n) { credits[addr] = credit.toString(); credited += credit; }
+      }
+    }
+    const record = {
+      height: block.height, hash: block.hash, rewardUnits: rewardUnits.toString(),
+      feeUnits: feeUnits.toString(), distributableUnits: distributable.toString(),
+      credits, totalShares: total, remainderUnits: (distributable - credited).toString(),
+      status: 'immature', createdAt: Date.now(),
+    };
+    this.blocks.push(record);
+    if (this.blocks.length > 2000) this.blocks.splice(0, this.blocks.length - 2000);
+    this.templates.clear();
+    this.currentTemplateId = null;
+    this._templateTip = null;
+    this._templateHeight = null;
+    this.save();
+    const creditAgt = {};
+    for (const [addr, units] of Object.entries(credits)) creditAgt[addr] = Number(formatUnits(BigInt(units), 9));
+    return { ok: true, share: true, block: {
+      height: block.height, hash: block.hash, reward: blockReward(block.height),
+      fee: Number(formatUnits(feeUnits, 9)), totalShares: total, credits: creditAgt,
+      remainder: Number(formatUnits(BigInt(record.remainderUnits), 9)),
+    }, shares: m.shares, hash: hash.slice(0, 12), windowShares: this.shares.length };
+  }
+
+  _nextNonce() {
+    this.nonceSeq = (this.nonceSeq || 0) + 1;
+    return Date.now() * 1000 + (this.nonceSeq % 1000);
+  }
+
+  // Зрелые блоки → pending майнерам; затем выплаты с кошелька пула.
+  processPayouts(bc, wallet) {
+    if (!wallet || !wallet.address || !wallet.privKey || !wallet.pub) return { ok: false, reason: 'pool_wallet_missing' };
+    if (!isCanonicalAddress(wallet.address)) return { ok: false, reason: 'invalid_pool_address' };
+    const poolAddress = wallet.address;
+    const chainTxids = bc.knownChainTxids ? bc.knownChainTxids() : new Set();
+    const mempoolTxids = new Set((bc.mempool || []).map(t => t && t.txid).filter(Boolean));
+    let reconciled = 0;
+    for (const p of this.payouts) {
+      if (p.status !== 'submitting') continue;
+      if (chainTxids.has(p.txid) || mempoolTxids.has(p.txid)) {
+        p.status = 'submitted'; p.sentAt = p.sentAt || Date.now(); reconciled++;
+      } else {
+        const m = this.miners[p.address];
+        if (m) m.pendingUnits = (BigInt(m.pendingUnits || '0') + BigInt(p.units || '0')).toString();
+        p.status = 'failed'; p.reason = 'not_found_after_restart'; reconciled++;
+      }
+    }
+    const height = bc.blockCount();
+    let matured = 0;
+    for (const blk of this.blocks) {
+      if (blk.status !== 'immature') continue;
+      if (height < blk.height + COINBASE_MATURITY) continue;
+      for (const [addr, unitsStr] of Object.entries(blk.credits || {})) {
+        const m = this.miners[addr];
+        if (!m) continue;
+        m.pendingUnits = (BigInt(m.pendingUnits || '0') + BigInt(unitsStr)).toString();
+      }
+      blk.status = 'mature'; blk.maturedAt = Date.now(); matured++;
+    }
+    const scale = 10n ** (REPLAY_SCALE_EXP - 9n);
+    const balU = bc.balanceUnits()[poolAddress] || 0n;
+    const immU = coinbaseImmatureOf(bc.chain, poolAddress, height);
+    const queuedU = (bc.mempool || []).filter(t => t && t.from === poolAddress).reduce((s, t) => {
+      try { return s + unitsOfAmountBigInt(t.amount) * scale; } catch { return s; }
+    }, 0n);
+    const availReplay = balU - immU - queuedU;
+    let availMagent = availReplay > 0n ? availReplay / scale : 0n;
+    const txs = [];
+    const sent = [];
+    const addresses = Object.keys(this.miners).sort();
+    for (const addr of addresses) {
+      const m = this.miners[addr];
+      const pending = BigInt(m.pendingUnits || '0');
+      if (pending < this.minPayoutUnits) continue;
+      let pay = pending;
+      if (availMagent < pay) pay = availMagent;
+      if (pay < this.minPayoutUnits) break;
+      const amount = Number(formatUnits(pay, 9));
+      if (!(amount > 0)) continue;
+      const nonce = this._nextNonce();
+      const tx = { from: poolAddress, fromPub: wallet.pub, to: addr, amount, nonce, ts: Math.floor(Date.now() / 1000), memo: 'pool:payout' };
+      tx.txid = txDigest(tx);
+      tx.signature = signTransaction(tx, wallet.privKey);
+      m.pendingUnits = (pending - pay).toString();
+      const payout = { address: addr, units: pay.toString(), amount, txid: tx.txid, status: 'submitting', createdAt: Date.now() };
+      this.payouts.push(payout);
+      if (this.payouts.length > 5000) this.payouts.splice(0, this.payouts.length - 5000);
+      this.save();
+      const r = bc.addTransaction(tx);
+      if (!r || !r.ok) {
+        m.pendingUnits = (BigInt(m.pendingUnits || '0') + pay).toString();
+        payout.status = 'failed'; payout.reason = (r && r.reason) || 'add_tx_failed';
+        this.save();
+        if (r && r.reason === 'coinbase_immature') break;
+        continue;
+      }
+      payout.status = 'submitted'; payout.sentAt = Date.now();
+      m.paidUnits = (BigInt(m.paidUnits || '0') + pay).toString();
+      availMagent -= pay;
+      txs.push(tx);
+      sent.push({ address: addr, amount, txid: tx.txid, units: pay.toString() });
+      this.save();
+    }
+    if (matured || reconciled) this.save();
+    const pendingMiners = addresses.filter(a => BigInt(this.miners[a].pendingUnits || '0') >= this.minPayoutUnits).length;
+    return { ok: true, poolAddress, height, matured, reconciled, payouts: sent, txs,
+      available: Number(formatUnits(availMagent > 0n ? availMagent : 0n, 9)), pendingMiners };
+  }
+
+  payoutsFor(address) {
+    const list = this.payouts.filter(p => !address || p.address === address).slice(-100).map(p => ({
+      address: p.address, amount: p.amount, txid: p.txid, status: p.status,
+      createdAt: p.createdAt, sentAt: p.sentAt || null, reason: p.reason || null,
+    }));
+    const m = address ? this.miners[address] : null;
+    return { ok: true, address: address || null, payouts: list,
+      ...(m ? { pending: Number(formatUnits(BigInt(m.pendingUnits || '0'), 9)), paid: Number(formatUnits(BigInt(m.paidUnits || '0'), 9)), shares: m.shares || 0 } : {}) };
+  }
+
+  // Легаси-расчёт долей (без выплат); оставлен для совместимости API.
   distribute(rewardAGT) {
     const total = Object.entries(this.miners).reduce((s, [, m]) => s + Math.max(0, m.shares), 0);
     if (!total) return { ok: false, reason: 'no_shares' };
@@ -710,7 +988,24 @@ export class MiningPool {
     return { ok: true, totalShares: total, payouts };
   }
 
-  stats() { return { miners: Object.keys(this.miners).length, shares: Object.values(this.miners).reduce((s, m) => s + m.shares, 0), shareDiffBits: SHARE_DIFF_BITS }; }
+  stats(poolAddress) {
+    const totalShares = Object.values(this.miners).reduce((s, m) => s + (m.shares || 0), 0);
+    const pendingUnits = Object.values(this.miners).reduce((s, m) => s + BigInt(m.pendingUnits || '0'), 0n);
+    const paidUnits = Object.values(this.miners).reduce((s, m) => s + BigInt(m.paidUnits || '0'), 0n);
+    const immatureBlocks = this.blocks.filter(b => b.status === 'immature').length;
+    const matureBlocks = this.blocks.filter(b => b.status === 'mature').length;
+    const last = this.blocks.length ? this.blocks[this.blocks.length - 1] : null;
+    return {
+      miners: Object.keys(this.miners).length, shares: totalShares, windowShares: this.shares.length,
+      shareDiffBits: this.shareBits, poolAddress: poolAddress || null,
+      feeBps: this.feeBps, pplnsWindow: this.pplnsWindow,
+      minPayout: Number(formatUnits(this.minPayoutUnits, 9)),
+      blocksFound: this.blocks.length, immatureBlocks, matureBlocks,
+      pendingPayout: Number(formatUnits(pendingUnits, 9)), paidTotal: Number(formatUnits(paidUnits, 9)),
+      lastBlock: last ? { height: last.height, hash: String(last.hash).slice(0, 16), status: last.status, reward: Number(formatUnits(BigInt(last.rewardUnits), 9)) } : null,
+      updatedAt: Date.now(),
+    };
+  }
 }
 export const CHAIN_ID = 'AGENTCOIN';
 // R-01/R-03: активная сеть — env AGT_CHAIN_ID (для тестнет/регтеста) иначе main.
@@ -2080,17 +2375,115 @@ export class Blockchain {
     return { ok: true, forkedFrom: d, dropped: ourTail.length, added: blocks.length, ourWork, candWork, ...(reorgWarned ? { reorgWarn: true, depth: ourTail.length } : {}) };
   }
 
+  // Предел, до которого цепь пишется синхронно (тесты, свежая нода): файл
+  // в несколько мегабайт пишется за миллисекунды, зато save() остаётся
+  // синхронным для кода, который сразу читает chain.json с диска.
+  static SYNC_SAVE_MAX_BLOCKS = 5000;
+  // Не чаще одной фоновой записи в это окно. Блоки идут раз в ~600 с, поэтому
+  // запись раз в минуту — уже с большим запасом. Меньшее окно (5 с) на почти
+  // полном диске давало гигабайты записи в час и лаги ввода в системе.
+  static ASYNC_SAVE_MIN_INTERVAL_MS = 300000;
+
   save() {
+    // Синхронная перезапись всей цепи (70–100 МБ) на каждый блок держала event
+    // loop десятки секунд (loopLag 20–50 с на node4). Большую цепь пишем в фоне
+    // потоком по блокам: без единого 100-МБ stringify, с уступанием loop'у на
+    // каждой порции, несколько save() подряд склеиваются в одну запись.
+    if (this.chain.length <= Blockchain.SYNC_SAVE_MAX_BLOCKS) return this.saveSync();
+    this._ensureFlushHooks();
+    // На диске уже ровно это состояние (длина + tip): запись не нужна, а
+    // запланированную ранее — снимаем, чтобы не переписывать 70–100 МБ впустую.
+    if (this._isStateSaved()) {
+      this._savePending = false;
+      if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
+      return;
+    }
+    this._savePending = true;
+    if (this._saveTimer || this._saving) return;
+    const wait = Math.max(0, Blockchain.ASYNC_SAVE_MIN_INTERVAL_MS - (Date.now() - (this._lastSaveAt || 0)));
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      this._flushChain();
+    }, wait);
+  }
+
+  _isStateSaved() {
+    const tip = this.chain.length ? this.chain[this.chain.length - 1] : null;
+    const tipHash = tip ? (tip.hash || tip.header?.hash || null) : null;
+    return this._lastSavedLength === this.chain.length
+      && this._lastSavedDifficulty === this.difficultyBits
+      && (this._lastSavedTipHash || null) === tipHash;
+  }
+
+  // AGIP-17: компактный JSON + атомарная замена .tmp → rename (kill во время
+  // записи не рвёт chain.json; при сбое читаем .tmp как фолбэк).
+  saveSync() {
     fs.mkdirSync(this.dataDir, { recursive: true });
-    // AGIP-17 (разгрузка): 1) компактный JSON — pretty-print съедал ~40% объёма
-    // и лишний CPU на stringify на каждом блоке (это заметная доля loopLag);
-    // 2) атомарная запись .tmp → rename: kill/crash во время записи не рвёт chain.json.
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({
       chainId: networkChainId(), chain: this.chain, difficultyBits: this.difficultyBits,
       genesisHeader: this.genesisHeader,
     }));
     fs.renameSync(tmp, this.file);
+  }
+
+  async _flushChain() {
+    if (this._saving) return; // идущая запись сама доберёт pending после себя
+    this._saving = true;
+    try {
+      while (this._savePending) {
+        this._savePending = false;
+        if (this._isStateSaved()) continue; // состояние уже на диске
+        await this._writeChainStreamed();
+      }
+    } catch {
+      this._savePending = true; // следующий save() попробует снова
+    } finally {
+      this._saving = false;
+    }
+  }
+
+  async _writeChainStreamed() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    const chain = this.chain;
+    const length = chain.length;
+    const tmp = this.file + '.tmp';
+    const handle = await fsp.open(tmp, 'w');
+    try {
+      let chunk = '{"chainId":' + JSON.stringify(networkChainId())
+        + ',"difficultyBits":' + JSON.stringify(this.difficultyBits)
+        + ',"genesisHeader":' + JSON.stringify(this.genesisHeader)
+        + ',"chain":[';
+      for (let i = 0; i < length; i++) {
+        if (i) chunk += ',';
+        chunk += JSON.stringify(chain[i]);
+        if (chunk.length >= 4 * 1024 * 1024) { await handle.write(chunk); chunk = ''; }
+      }
+      chunk += ']}';
+      await handle.write(chunk);
+    } finally {
+      await handle.close();
+    }
+    await fsp.rename(tmp, this.file);
+    this._lastSaveAt = Date.now();
+    this._lastSavedLength = length;
+    this._lastSavedDifficulty = this.difficultyBits;
+    const tip = length ? chain[length - 1] : null;
+    this._lastSavedTipHash = tip ? (tip.hash || tip.header?.hash || null) : null;
+  }
+
+  // Останов процесса не должен терять последний блок: пишем недописанное
+  // синхронно, если фоновая запись не идёт прямо сейчас.
+  _ensureFlushHooks() {
+    if (Blockchain._flushHooked) return;
+    Blockchain._flushHooked = true;
+    const flush = () => {
+      if (this._saving || !this._savePending) return;
+      try { this.saveSync(); this._savePending = false; } catch { /* диск/права — пусть решает рестарт */ }
+    };
+    process.once('exit', flush);
+    process.once('SIGINT', () => { flush(); process.exit(130); });
+    process.once('SIGTERM', () => { flush(); process.exit(143); });
   }
 
   blockCount() { return this.chain.length; }

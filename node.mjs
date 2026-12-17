@@ -411,7 +411,7 @@ const PUBLIC_READS = [
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
   '/gov/state', '/gov/projects', '/treasury/state', '/mbc20/state', '/mbc20/book',
   '/tax/state', '/passport/count', '/passport/ownership', '/identity/export', '/gate/export', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
-  '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
+  '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/pool/work', '/pool/payouts', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
   '/gateway/list', '/balances', '/policy.json',
 ];
@@ -649,7 +649,7 @@ const RATE_MAP_MAX = 10_000;
 const rateHits = new Map();  const announceHits = new Map();
 // Антибот-бюджет выдачи паспортов (см. identity-budget.mjs): 30 на IP в сутки,
 // 600 на ноду — бесплатная фабрика паспортов упирается в этот потолок.
-const identityBudget = createIdentityBudget({ perIp: 30, global: 600 });  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
+const identityBudget = createIdentityBudget({ perIp: 30, global: 600 });  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|pool\/|join)/;
 function rateAllow(ip, heavy, direct = true) {
   const now = Date.now();
   // loopback = локальные доверенные процессы ноды/майнеры/guard — без лимита (но глубже /
@@ -726,6 +726,37 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
   return { accepted: true, txid: String(tx.txid).slice(0, 16), mempool: r.mempoolSize };
 }
 
+// Пул: кошелёк пула — AGT_POOL_ADDRESS или локальный кошелёк с label pool/pool-avac.
+function resolvePoolWallet() {
+  const all = loadWallets();
+  const envAddr = process.env.AGT_POOL_ADDRESS;
+  if (envAddr) {
+    const w = all[envAddr];
+    return { address: envAddr, wallet: w && w.privKey ? { ...w, address: envAddr } : null };
+  }
+  for (const [addr, w] of Object.entries(all)) {
+    if (w && w.privKey && (w.label === 'pool' || w.label === 'pool-avac')) return { address: addr, wallet: { ...w, address: addr } };
+  }
+  return { address: null, wallet: null };
+}
+function poolPayoutTick() {
+  try {
+    const pw = resolvePoolWallet();
+    if (!pw.address || !pw.wallet) return { ok: false, reason: 'pool_wallet_missing' };
+    const r = bc.pool.processPayouts(bc, pw.wallet);
+    for (const tx of r.txs || []) {
+      setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
+    }
+    if (r.payouts && r.payouts.length) console.log(`[pool] выплаты: ${r.payouts.length} tx, matured=${r.matured}`);
+    return r;
+  } catch (e) {
+    console.log('[pool] payout tick error', e.message);
+    return { ok: false, reason: 'payout_tick_error', detail: e.message };
+  }
+}
+const POOL_PAYOUT_INTERVAL_MS = Math.max(1000, Number(process.env.AGT_POOL_PAYOUT_INTERVAL_MS) || 30000);
+setInterval(() => { poolPayoutTick(); }, POOL_PAYOUT_INTERVAL_MS).unref();
+
 // ====== AGIP-37.LOCAL: развязка админ-плоскости от публичного порта ======
 // Ревью deploy-гайда 2026-10-17: внешняя нода слушает 0.0.0.0:9335, при этом
 // /tx/sign подписывал транзакции ЛОКАЛЬНОГО кошелька любому пришедшему извне
@@ -738,12 +769,12 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|diagnostics|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|diagnostics|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/(?:stats|work|payouts)|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/community/pin', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/community/pin', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/pool/join', '/pool/submit', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -4154,20 +4185,47 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   if (p === '/pool/join' && req.method === 'POST') {
     const { address } = await body(req);
-    const header = bc.headHeaderTemplate();
-    bc.pool.targetHeader = header;
-    const r = bc.pool.join(address);
-    return r.ok ? json(res, 201, { ...r, template: header }) : json(res, 400, r);
+    const pw = resolvePoolWallet();
+    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured', hint: 'создай кошелёк пула: POST /wallet/create {"label":"pool"} или задай AGT_POOL_ADDRESS' });
+    const joined = bc.pool.join(address, pw.address, bc);
+    if (!joined.ok) return json(res, 400, joined);
+    const work = bc.pool.getWork(bc, address, pw.address);
+    if (!work.ok) return json(res, 400, work);
+    return json(res, 201, { ...joined, ...work });
   }
-  if (p === '/pool/stats') return json(res, 200, bc.pool.stats());
+  if (p === '/pool/work' && req.method === 'GET') {
+    const address = url.searchParams.get('address');
+    const pw = resolvePoolWallet();
+    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured' });
+    const work = bc.pool.getWork(bc, address, pw.address);
+    return work.ok ? json(res, 200, work) : json(res, 400, work);
+  }
+  if (p === '/pool/stats') {
+    const pw = resolvePoolWallet();
+    return json(res, 200, bc.pool.stats(pw.address));
+  }
+  if (p === '/pool/payouts' && req.method === 'GET') {
+    const address = url.searchParams.get('address') || null;
+    return json(res, 200, bc.pool.payoutsFor(address));
+  }
   if (p === '/pool/submit' && req.method === 'POST') {
-    const { address, headerString } = await body(req);
-    const r = bc.pool.submitShare(address, headerString);
-    return r.ok ? json(res, 200, r) : json(res, 400, r);
+    const payload = await body(req);
+    const pw = resolvePoolWallet();
+    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured' });
+    const r = bc.pool.submitShare(bc, payload.address, payload, pw.address);
+    if (r.ok && r.block) {
+      const committed = bc.chain[bc.chain.length - 1];
+      try { cloud.onBlockMined(committed.height, bc.info().nextReward, committed.hash); } catch {}
+      hub.broadcast({ type: 'inv-block', block: { height: committed.height, hash: committed.hash, header: committed.header, txs: committed.txs } });
+    }
+    if (r.ok) return json(res, 200, r);
+    return json(res, r.reason === 'block_rejected' ? 409 : 400, r);
   }
   if (p === '/pool/distribute' && req.method === 'POST') {
-    const r = bc.pool.distribute(bc.info().nextReward);
-    return r.ok ? json(res, 200, r) : json(res, 400, r);
+    const pw = resolvePoolWallet();
+    if (!pw.address || !pw.wallet) return json(res, 503, { ok: false, error: 'pool_wallet_missing', hint: 'нужен кошелёк пула с ключом (label pool или AGT_POOL_ADDRESS)' });
+    const r = poolPayoutTick();
+    return json(res, r.ok ? 200 : 409, r);
   }
 
   // --- межузловая синхронизация реестров ---

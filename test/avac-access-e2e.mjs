@@ -299,7 +299,43 @@ try {
   assert(modEntries[modEntries.length - 1].ip === '203.0.113.x', 'caddy audit ip is last hop: ' + JSON.stringify(modEntries[modEntries.length - 1]));
   assert(!fs.readFileSync(auditFile, 'utf8').includes('198.51.100.9'), 'spoofed first hop not stored');
 
-  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length} proxy_ip=ok`);
+  // 11) Неудачные попытки входа и отказы по ключам — в журнал, без ключей, IP маскирован.
+  const badKey = 'avac_api_' + 'f'.repeat(64);
+  r = await call('GET', '/avac/api/status', { headers: { authorization: `Bearer ${badKey}` } });
+  assert(r.status === 401 && r.data.error === 'key_required', 'unknown key rejected');
+  r = await call('POST', '/avac/keys/generate', { body: { address: rich.address, label: 'bad-key-generate' }, headers: { ...viaCaddy('203.0.113.150'), 'x-avac-key': badKey } });
+  assert(r.status === 401 && r.data.error === 'wallet_proof_required', 'generate with unknown key rejected');
+  r = await call('GET', '/avac/admin/audit?limit=500', { headers: goldenBearer(goldenKey) });
+  assert(r.status === 200 && r.data.ok, 'golden reads full audit');
+  let allAudit = r.data.entries;
+  const failedAll = allAudit.filter(e => e.action === 'auth.failed');
+  const deniedAll = allAudit.filter(e => e.action === 'key.denied');
+  assert(failedAll.length >= 5, 'auth.failed events recorded: ' + failedAll.length);
+  assert(deniedAll.length >= 4, 'key.denied events recorded: ' + deniedAll.length);
+  const failReasons = new Set(failedAll.map(e => e.details && e.details.reason));
+  for (const rs of ['missing_key', 'unknown_key', 'revoked_key', 'invalid_key']) assert(failReasons.has(rs), 'auth.failed reason ' + rs);
+  assert(failedAll.every(e => e.actor === 'anonymous' && typeof e.ip === 'string' && /\.x$/.test(e.ip) && e.target && e.target.type === 'avac_api'), 'auth.failed entry shape');
+  assert(deniedAll.every(e => e.actor === 'api:' + e.actorKeyId && e.actorRole === 'api' && e.details.reason === 'golden_required' && /\.x$/.test(e.ip)), 'key.denied entry shape');
+  assert(deniedAll.some(e => e.details && e.target && e.target.path && e.target.path.startsWith('/')), 'key.denied target path');
+
+  // Поддельный XFF в неудачном входе: напрямую — loopback, через Caddy — последний hop.
+  r = await call('GET', '/avac/api/status', { headers: { 'x-forwarded-for': '203.0.113.210' } });
+  assert(r.status === 401, 'direct forged failed auth');
+  r = await call('GET', '/avac/admin/audit?action=auth.failed&limit=500', { headers: goldenBearer(goldenKey) });
+  let failedLast = r.data.entries[r.data.entries.length - 1];
+  assert(failedLast && failedLast.ip === '127.0.0.x', 'failed auth direct ip is loopback: ' + JSON.stringify(failedLast && failedLast.ip));
+  r = await call('GET', '/avac/api/status', { headers: viaCaddy('198.51.100.9, 203.0.113.211') });
+  assert(r.status === 401, 'proxied failed auth');
+  r = await call('GET', '/avac/admin/audit?action=auth.failed&limit=500', { headers: goldenBearer(goldenKey) });
+  failedLast = r.data.entries[r.data.entries.length - 1];
+  assert(failedLast && failedLast.ip === '203.0.113.x', 'failed auth caddy ip is last hop: ' + JSON.stringify(failedLast && failedLast.ip));
+
+  const auditRaw3 = fs.readFileSync(auditFile, 'utf8');
+  assert(!auditRaw3.includes(badKey), 'audit has no presented unknown key');
+  assert(issuedPlain.every(k => !auditRaw3.includes(k)), 'audit still has no plaintext keys');
+  assert(!failedLast.target || !JSON.stringify(failedLast).includes(badKey), 'failed auth entry has no key');
+
+  console.log(`AVAC_ACCESS_E2E_OK golden=1 apiKeys=${keyCount - 1} revoked=1 moderation=ok module=ok audit=${entries.length} proxy_ip=ok fail_audit=ok failed=${failedAll.length} denied=${deniedAll.length}`);
 } catch (e) {
   console.error('AVAC_ACCESS_E2E_FAIL', e && e.stack || e);
   if (childLog) console.error('server log:', childLog.slice(-1000));

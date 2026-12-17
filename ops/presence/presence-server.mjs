@@ -414,15 +414,35 @@ function keyMeta(k) {
   return { id: k.id, role: k.role, prefix: k.prefix, address: k.address || null, label: k.label || '',
     createdAt: k.createdAt, active: !!k.active, revokedAt: k.revokedAt || null, lastUsedAt: k.lastUsedAt || 0, issuedBy: k.issuedBy || null };
 }
+const AUTH_FAIL_LIMIT_PER_MIN = 30;
+function auditAuthFailure(req, action, actor, reason) {
+  const ip = clientIp(req);
+  // лимит, чтобы перебор ключей не забил журнал
+  if (!rateAllow(ip, 'audit_fail', AUTH_FAIL_LIMIT_PER_MIN, 60_000)) return null;
+  const pathOnly = clean(String(req.url || '').split('?')[0], 120);
+  return appendAudit(action, req, actor, { type: 'avac_api', method: String(req.method || '').slice(0, 8), path: pathOnly }, { reason });
+}
 function requireKey(req, res) {
-  const rec = authKey(req);
-  if (!rec) { json(res, 401, { ok: false, error: 'key_required', hint: 'передай X-AVAC-Key или Authorization: Bearer <key>' }); return null; }
+  const raw = keyFromReq(req);
+  const rec = raw ? keyIndex.get(hashKey(raw)) : null;
+  if (!rec || !rec.active) {
+    const reason = !raw ? 'missing_key' : !rec ? 'unknown_key' : 'revoked_key';
+    auditAuthFailure(req, 'auth.failed', { actor: 'anonymous', role: null }, reason);
+    json(res, 401, { ok: false, error: 'key_required', hint: 'передай X-AVAC-Key или Authorization: Bearer <key>' });
+    return null;
+  }
+  const now = Date.now();
+  if (now - (rec.lastUsedAt || 0) > 60_000) rec.lastUsedAt = now;
   return rec;
 }
 function requireGolden(req, res) {
   const rec = requireKey(req, res);
   if (!rec) return null;
-  if (rec.role !== 'golden') { json(res, 403, { ok: false, error: 'golden_required' }); return null; }
+  if (rec.role !== 'golden') {
+    auditAuthFailure(req, 'key.denied', { actor: 'api:' + rec.id, role: rec.role, keyId: rec.id, address: rec.address || null }, 'golden_required');
+    json(res, 403, { ok: false, error: 'golden_required' });
+    return null;
+  }
   return rec;
 }
 async function fetchWalletBalance(address) {
@@ -626,6 +646,7 @@ const server = http.createServer(async (req, res) => {
     if (!isCanonicalAddress(address)) return json(res, 400, { ok: false, error: 'canonical_wallet_address_required' });
     const label = clean(body.label || 'api', 60);
     const auth = authKey(req);
+    if (!auth && keyFromReq(req)) auditAuthFailure(req, 'auth.failed', { actor: 'anonymous', role: null }, 'invalid_key');
     let proof = null;
     if (!(auth && auth.role === 'golden')) {
       proof = verifyWalletProof(body, address, label, now);

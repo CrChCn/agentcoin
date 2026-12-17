@@ -1,12 +1,21 @@
 #!/usr/bin/env node
 // presence-browser-check.mjs — проверка бейджа «N онлайн» и страницы /online в реальном headless Chrome (CDP).
 // Запуск: node tools/presence-browser-check.mjs [chromePath]
+// Путь к Chrome берётся из аргумента, иначе из CHROME_PATH или CHROME_BIN.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const CHROME = process.argv[2] || 'C:/Users/Mark/Desktop/augur-film/node_modules/.remotion/chrome-headless-shell/win64/chrome-headless-shell-win64/chrome-headless-shell.exe';
+const CHROME = process.argv[2] || process.env.CHROME_PATH || process.env.CHROME_BIN || '';
+if (!CHROME) {
+  console.error('Укажи путь к Chrome: node tools/presence-browser-check.mjs <chromePath> или задай CHROME_PATH / CHROME_BIN');
+  process.exit(2);
+}
+if (!fs.existsSync(CHROME)) {
+  console.error('Chrome не найден: ' + CHROME);
+  process.exit(2);
+}
 const PORT = 9333;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'avac-cdp-'));
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

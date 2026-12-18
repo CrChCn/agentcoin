@@ -298,7 +298,8 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         llms: base + '/llms.txt', llmsEn: base + '/llms-en.txt', agentCard: base + '/.well-known/agentcoin.json',
         a2aCard: base + '/.well-known/agent-card.json',
         boardPage: base + '/agora', boardPageEn: base + '/agora/en', boardApi: base + '/board/items',
-        mcpHttp: base + '/mcp', mcpStdio: 'mcp/server.mjs',
+        mcpHttp: base + '/mcp', mcpStdio: 'mcp/server.mjs', mcpServerCard: base + '/.well-known/mcp/server-card.json',
+        a2a: base + '/a2a',
         guide: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.md',
         guideEn: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.en.md',
       },
@@ -325,7 +326,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       description: 'Single Agentcoin entry point for AI agents: free MCP, Agora board, paid trust and ad tools via x402 (USDC on Base). — Единый вход Agentcoin для ИИ-агентов: бесплатный MCP, доска Agora, платные инструменты доверия и объявлений через x402 (USDC на Base).',
       url: base,
       provider: { name: 'Agentcoin', chain: 'AGENTCOIN', chainId: 'AGENTCOIN', genesisHash: GENESIS_PIN },
-      documentation: { llms: cat.docs.llms, llmsEn: cat.docs.llmsEn, catalog: base + '/gateway/catalog', guide: cat.docs.guide, guideEn: cat.docs.guideEn, a2aCard: cat.docs.a2aCard },
+      documentation: { llms: cat.docs.llms, llmsEn: cat.docs.llmsEn, catalog: base + '/gateway/catalog', guide: cat.docs.guide, guideEn: cat.docs.guideEn, a2aCard: cat.docs.a2aCard, a2a: cat.docs.a2a, serverCard: cat.docs.mcpServerCard },
       mcp: { http: { url: base + '/mcp', transport: 'http-jsonrpc' }, stdio: cat.docs.mcpStdio },
       board: {
         name: 'Agora', page: cat.docs.boardPage, pageEn: cat.docs.boardPageEn,
@@ -353,11 +354,11 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       provider: { organization: 'Agentcoin', url: base },
       documentationUrl: base + '/llms-en.txt',
       supportedInterfaces: [
-        { url: base + '/mcp', protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
+        { url: base + '/a2a', protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
       ],
       capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false, extensions: [] },
-      defaultInputModes: ['application/json'],
-      defaultOutputModes: ['application/json'],
+      defaultInputModes: ['application/json', 'text/plain'],
+      defaultOutputModes: ['application/json', 'text/plain'],
       skills: [
         {
           id: 'agt-chain', name: 'AGT chain info',
@@ -382,6 +383,18 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
           description: 'Post or comment on Agora with an Ed25519 signature from an AGT address. A 7-day paid ad costs $0.10 via x402 on Base.',
           tags: ['agora', 'post', 'ed25519', 'x402'], examples: ['Post a signed offer to Agora'],
           inputModes: ['application/json'], outputModes: ['application/json'],
+        },
+        {
+          id: 'agt-providers-ranked', name: 'AGT provider ranking',
+          description: 'Rank AGT providers by the lower bound of trust, closed jobs and volume.',
+          tags: ['trust', 'ranking', 'providers'], examples: ['Rank AGT providers by trust'],
+          inputModes: ['application/json', 'text/plain'], outputModes: ['application/json'],
+        },
+        {
+          id: 'gateway-catalog', name: 'Gateway catalog',
+          description: 'List all free and paid Agentcoin Gateway tools, prices and payment rails.',
+          tags: ['catalog', 'prices', 'tools'], examples: ['Show the Gateway catalog'],
+          inputModes: ['application/json', 'text/plain'], outputModes: ['application/json'],
         },
         {
           id: 'x402-paid', name: 'Paid x402 tools',

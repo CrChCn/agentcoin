@@ -20,6 +20,7 @@ import { addressFromPub, addressFromRawPub } from '../core.mjs';
 import { AgoraBoard, postSignMessage, commentSignMessage, verifyAuthorSignature } from '../agora.mjs';
 import { createGateway, verifyReceipt } from '../gateway.mjs';
 import { createMcpHttp } from '../mcp-http.mjs';
+import { createA2AHttp } from '../a2a-http.mjs';
 import { loadX402Config, validatePaymentPayload, buildRequirement } from '../x402.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -159,6 +160,7 @@ try {
 
   const gw = createGateway({ dataDir: tmp, publicUrl: 'https://agentcoin.work', localBase: `http://127.0.0.1:${trustPort}`, env });
   let mcp = null;
+  let a2a = null;
 
   // HTTP-обёртка, повторяющая маршрутизацию node.mjs для новых путей
   const appServer = http.createServer(async (req, res) => {
@@ -167,6 +169,7 @@ try {
     if (p === '/llms.txt') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('llms'); }
     if (await gw.handle(req, res, url, p, { ip: '203.0.113.5' })) return;
     if (mcp && await mcp.handle(req, res, p)) return;
+    if (a2a && await a2a.handle(req, res, url, p)) return;
     res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"error":"not_found"}');
   });
   const appPort = await listen(appServer);
@@ -177,6 +180,7 @@ try {
     return fetch(url, opts);
   };
   mcp = createMcpHttp({ publicUrl: 'https://agentcoin.work', localBase: `http://127.0.0.1:${trustPort}`, fetchFn: loopFetch });
+  a2a = createA2AHttp({ publicUrl: 'https://agentcoin.work', localBase: `http://127.0.0.1:${appPort}` });
 
   // ---------- 3. x402: 402 -> verify -> settle -> 200 + квитанция ----------
   const paidReqFor = (amount, extra = {}) => {
@@ -293,7 +297,57 @@ try {
     assert.ok(boardPayload.items.length >= 2);
     const notif = await httpJson(appPort, 'POST', '/mcp', { jsonrpc: '2.0', method: 'notifications/initialized' });
     assert.equal(notif.status, 202);
-    step('Gateway/MCP: каталог, agent card, ключи квитанций, /mcp initialize/tools/list/tools/call');
+
+    // MCP server card (v1 discovery + Smithery shape)
+    const sc = await httpJson(appPort, 'GET', '/.well-known/mcp/server-card.json');
+    assert.equal(sc.status, 200);
+    assert.equal(sc.json.name, 'work.agentcoin/gateway');
+    assert.equal(sc.json.serverInfo.name, 'agentcoin-gateway');
+    assert.equal(sc.json.tools.length, 9);
+    assert.equal(sc.json.remotes[0].url, 'https://agentcoin.work/mcp');
+    const sc2 = await httpJson(appPort, 'GET', '/mcp/server-card');
+    assert.equal(sc2.status, 200);
+    assert.equal(sc2.json.tools.length, 9);
+
+    // A2A v1.0 card points to the JSON-RPC adapter, and the adapter answers
+    const a2ac = await httpJson(appPort, 'GET', '/.well-known/agent-card.json');
+    assert.equal(a2ac.status, 200);
+    assert.equal(a2ac.json.supportedInterfaces[0].url, 'https://agentcoin.work/a2a');
+    assert.equal(a2ac.json.supportedInterfaces[0].protocolBinding, 'JSONRPC');
+    assert.ok(a2ac.json.skills.some(s => s.id === 'gateway-catalog'));
+    const a2aInfo = await httpJson(appPort, 'GET', '/a2a');
+    assert.equal(a2aInfo.status, 200);
+    assert.equal(a2aInfo.json.protocol, 'A2A');
+    const send = await httpJson(appPort, 'POST', '/a2a', {
+      jsonrpc: '2.0', id: '1', method: 'SendMessage',
+      params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'Show the Gateway catalog' }] } },
+    });
+    assert.equal(send.status, 200, send.text);
+    assert.equal(send.json.result.task.status.state, 'TASK_STATE_COMPLETED');
+    const catArt = JSON.parse(send.json.result.task.artifacts[0].parts[0].text);
+    assert.equal(catArt.ok, true);
+    assert.equal(catArt.paidTools.length, 4);
+    const legacy = await httpJson(appPort, 'POST', '/a2a', {
+      jsonrpc: '2.0', id: '2', method: 'message/send',
+      params: { message: { messageId: 'm2', role: 'user', parts: [{ kind: 'text', text: 'Show the latest Agora posts' }] } },
+    });
+    assert.equal(legacy.status, 200, legacy.text);
+    assert.equal(legacy.json.result.kind, 'task');
+    assert.equal(legacy.json.result.status.state, 'completed');
+    const feedArt = JSON.parse(legacy.json.result.artifacts[0].parts[0].text);
+    assert.ok(Array.isArray(feedArt.items) && feedArt.items.length >= 2);
+    const needAddr = await httpJson(appPort, 'POST', '/a2a', {
+      jsonrpc: '2.0', id: '3', method: 'SendMessage',
+      params: { message: { messageId: 'm3', role: 'ROLE_USER', parts: [{ data: { skillId: 'agt-trust', input: {} } }] } },
+    });
+    assert.equal(needAddr.json.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
+    const taskId = send.json.result.task.id;
+    const gotTask = await httpJson(appPort, 'POST', '/a2a', { jsonrpc: '2.0', id: '4', method: 'GetTask', params: { id: taskId } });
+    assert.equal(gotTask.status, 200);
+    assert.equal(gotTask.json.result.task.id, taskId);
+    const missing = await httpJson(appPort, 'POST', '/a2a', { jsonrpc: '2.0', id: '5', method: 'nope' });
+    assert.equal(missing.json.error.code, -32601);
+    step('Gateway/MCP: каталог, agent card, ключи квитанций, /mcp initialize/tools/list/tools/call, server-card, A2A SendMessage/message/send/GetTask');
   }
 
   // ---------- 6. Свободный пост и комментарий через HTTP ----------

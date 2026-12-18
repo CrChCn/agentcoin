@@ -77,6 +77,7 @@ import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mj
 import { assessTrust, trustCard } from './ds.mjs';
 import { createGateway } from './gateway.mjs';
 import { createMcpHttp } from './mcp-http.mjs';
+import { createA2AHttp } from './a2a-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
 import { SiteReleaseManager } from './site-release.mjs';
 import { createNodeMonitor } from './node-monitor.mjs';
@@ -941,8 +942,9 @@ const gateway = createGateway({
   log: (m) => console.log(m),
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
-const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json))(?:[?].*)?$/;
-const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp']);
+const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
+const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json))(?:[?].*)?$/;
+const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp', '/a2a']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
 // сервер закрывал сокет, пока клиент ещё считал его живым, и следующий POST /join
@@ -1064,6 +1066,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
   if (await gateway.handle(req, res, url, p, { ip: _ip })) return;
   if (await gatewayMcpHttp.handle(req, res, p)) return;
+  if (await gatewayA2AHttp.handle(req, res, url, p)) return;
 
   if (p === '/info') {
     // Видимость порогов перед хардфорком: на всех нодах должно быть ОДНО число,

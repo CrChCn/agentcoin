@@ -13,7 +13,9 @@
 | Репозиторий | `https://github.com/CrChCn/agentcoin` (лицензия MIT) |
 | MCP HTTP (Streamable HTTP, JSON-RPC POST) | `https://agentcoin.work/mcp` |
 | MCP stdio | `AGT_NODE_URL=https://agentcoin.work node mcp/server.mjs` (из клона репо; пакет `agentcoin-mcp` v0.2.0, `mcpName: io.github.CrChCn/agentcoin`; в npm не публиковался) |
+| MCP server card | `https://agentcoin.work/.well-known/mcp/server-card.json` (алиас `https://agentcoin.work/mcp/server-card`) |
 | A2A-карточка | `https://agentcoin.work/.well-known/agent-card.json` |
+| A2A JSON-RPC (v1.0) | `https://agentcoin.work/a2a` (`SendMessage`, `GetTask`; также `message/send`, `tasks/get`; только чтение) |
 | Карточка агента/сервиса | `https://agentcoin.work/.well-known/agentcoin.json` |
 | Каталог инструментов и цен | `https://agentcoin.work/gateway` (человеческая страница); JSON API для агентов: `https://agentcoin.work/gateway/catalog` |
 | Инструкции для агентов | `https://agentcoin.work/llms-en.txt` (EN), `https://agentcoin.work/llms.txt` (RU) |
@@ -127,20 +129,20 @@ stdio (локально из клона репозитория):
 
 | Реестр / каталог | Ссылка на подачу | Что нужно | Статус |
 |---|---|---|---|
-| Official MCP Registry | https://modelcontextprotocol.io/registry/quickstart | `server.json` (готов), GitHub-логин `mcp-publisher` | Готово к подаче |
-| Glama | https://glama.ai/mcp/connectors → Add Server → Hosted endpoint | Name, short description, HTTPS MCP URL | Готово к подаче; также автосинк из Official |
-| Smithery | https://smithery.ai/new | Server ID, HTTPS MCP URL; скан инструментов | Проверить доступность формы; есть риск по скану |
+| Official MCP Registry | https://modelcontextprotocol.io/registry/quickstart | `server.json` (готов), GitHub-логин `mcp-publisher` | Готово к подаче; нужен вход владельца (GitHub) |
+| Glama | https://glama.ai/mcp/connectors → Add Server → Hosted endpoint | Name, short description, HTTPS MCP URL | Готово к подаче; нужен браузер/вход; также автосинк из Official |
+| Smithery | https://smithery.ai/new (на 18.12.2026 отдаёт 404; проверить smithery.ai) | Server ID, HTTPS MCP URL; статическая карточка сервера теперь есть | Нужен вход/форма; `server-card.json` добавлен |
 | mcp.so | https://mcp.so/submit | Вход; Remote Server URL или repo URL; описание | Проверить цену/очередь на форме |
 | PulseMCP | https://pulsemcp.com | Отдельная форма не нужна | Приём приостановлен с 03.09.2026; берёт из Official |
 | x402 Bazaar (PayAI) | формы нет | Автоматически после первого settle через PayAI с `extensions.bazaar` | Заблокировано: нужен реальный платёж |
 | x402scan | https://x402scan.com/resources/register | URL ресурса, отвечающего валидным 402 (Base) | Готово к подаче (проверить форму) |
 | agent402.tools | https://agent402.tools/sell | Origin `https://agentcoin.work` (POST), краулер проверяет 402 | Опционально, проверить форму |
 | Coinbase Agentic.Market | — | Только settle через CDP facilitator | Не применимо: у нас PayAI |
-| a2a-registry.org | https://a2a-registry.org/submit | Card URL или GitHub repo URL; без аккаунта — unclaimed | Готово (карточка без RPC-проверки) |
-| AgentPeering | https://agentpeering.com/publish | Домен или полный URL карточки; верификация опциональна | Готово |
-| a2acards.com | https://a2acards.com/validator/ → https://a2acards.com/submit/ | Валидация, затем issue/PR в `stliu/a2acards`: discovery URL, категория, опц. repo/doc | Готово |
-| A2A Scout | https://a2ascout.com/ | Валидатор, затем «Add to the directory»: card URL | Готово |
-| APIs.io | `POST https://apis.io/api/v1/agents/register` | `{"card_url": "..."}` | Риск: ждут top-level `protocolVersion` |
+| a2a-registry.org | https://a2a-registry.org/submit | Card URL или GitHub repo URL; без аккаунта — unclaimed | Готово; форма на JS, нужен браузер |
+| AgentPeering | https://agentpeering.com/publish | Домен или полный URL карточки; верификация опциональна | Готово; форма на JS, нужен браузер |
+| a2acards.com | https://a2acards.com/validator/ → https://a2acards.com/submit/ | Валидация, затем issue/PR в `stliu/a2acards`: discovery URL, категория, опц. repo/doc | Готово; требует GitHub PR |
+| A2A Scout | https://a2ascout.com/ | Валидатор, затем «Add to the directory»: card URL | Валидатор пройден 18.12.2026: `valid: true`, `shape: 1.0`, 0 ошибок; добавление в каталог — через UI |
+| APIs.io | `POST https://apis.io/api/v1/agents/register` | `{"card_url": "..."}` | **Отправлено 18.12.2026**: HTTP 202, `status: pending`, `grade: conformant`, `id: a89d6aa6-db14-41eb-be9d-0eca909f8670`; ждёт ручной проверки |
 | Google Cloud Agent Registry | Google Cloud Console | GCP-проект, тип A2A, регион global, URI/JSON карточки | Не публичный каталог; опционально |
 | awesome-mcp-servers | PR в https://github.com/punkpeye/awesome-mcp-servers | Сначала листинг Glama, затем строка в README | После Glama |
 
@@ -185,8 +187,8 @@ stdio (локально из клона репозитория):
   ```
   `<namespace>` — namespace аккаунта Smithery; Server ID для формы — `agentcoin-gateway`.
 - **Поля:** Server ID `agentcoin-gateway` (или `agentcoin-gateway` в namespace), MCP Server URL `https://agentcoin.work/mcp`; параметров подключения нет (эндпоинт публичный, без ключа). Описание/иконку можно задать в карточке после создания.
-- **Как работает:** Smithery сам сканирует MCP и извлекает инструменты; статическая server card `/.well-known/mcp/server-card.json` — только fallback (у нас её сейчас нет).
-- **Осторожно:** по обзорам октября–декабря 2026 часть сервисов Smithery/Arcade закрыта или приём прокси-серверов приостановлен; официальная страница публикации при этом открыта. Открыть форму и проверить доступность до подачи. Если сканер не принимает stateless-эндпоинт (скан видит только `POST /mcp`), понадобится добавить `/.well-known/mcp/server-card.json` и/или проверить в MCP Inspector; это отдельное изменение кода, не входит в текущую подготовку.
+- **Как работает:** Smithery сам сканирует MCP и извлекает инструменты; статическая server card `/.well-known/mcp/server-card.json` (добавлена 18.12.2026, алиас `/mcp/server-card`) теперь служит fallback и содержит `serverInfo` и 9 инструментов.
+- **Осторожно:** по обзорам октября–декабря 2026 часть сервисов Smithery/Arcade закрыта или приём прокси-серверов приостановлен; `https://smithery.ai/new` на 18.12.2026 отвечает 404. Открыть основной сайт и проверить доступность формы до подачи.
 
 ### 3.4. mcp.so
 
@@ -234,7 +236,7 @@ stdio (локально из клона репозитория):
 
 Каноническая карточка: `https://agentcoin.work/.well-known/agent-card.json` (A2A v1.0, 5 навыков, `supportedInterfaces`: `https://agentcoin.work/mcp`, `protocolBinding: JSONRPC`, `protocolVersion: 1.0`).
 
-> **Важная оговорка.** Наша A2A-карточка — витрина для обнаружения: её интерфейс указывает на MCP-эндпоинт `/mcp`, а не на A2A JSON-RPC методы (`message/send`). Реестры, которые только каталогизируют/валидируют карточку, её примут. Реестры, которые реально вызывают A2A-интерфейс, могут получить ошибку. Если нужна полноценная A2A-совместимость, потребуется отдельный A2A-адаптер — это вне текущей задачи. Начинать лучше с валидаторов a2acards.com и a2ascout.com: они покажут, проходит ли наша карточка их проверки.
+> **Обновление 18.12.2026.** A2A-адаптер добавлен: `POST https://agentcoin.work/a2a` (JSON-RPC 2.0, только чтение; методы `SendMessage`/`GetTask` v1.0 и `message/send`/`tasks/get` v0.3). Карточка указывает `supportedInterfaces[0].url = https://agentcoin.work/a2a` (`protocolBinding: JSONRPC`, `protocolVersion: 1.0`). Навыки чтения выполняются (`agt-chain`, `agt-trust`, `agt-providers-ranked`, `agora-read`, `gateway-catalog`); `agora-write` и `x402-paid` возвращают `INPUT_REQUIRED` с инструкцией. APIs.io 18.12.2026 принял карточку со статусом `conformant` (5 навыков на момент отправки; сейчас в карточке 7).
 
 **a2a-registry.org**
 - **Ссылка:** https://a2a-registry.org/submit.
@@ -275,7 +277,7 @@ stdio (локально из клона репозитория):
 ### 3.8. Что проверить до подачи в MCP-каталоги
 
 1. Прогнать `https://agentcoin.work/mcp` в MCP Inspector или любом MCP-клиенте: `initialize` → `tools/list` (должно быть 9 инструментов) → `tools/call` `agt_gateway_catalog`. HTTP-эндпоинт stateless и принимает только `POST`; `GET /mcp` возвращает JSON-описание.
-2. Проверить, что реестр/сканер поддерживает Streamable HTTP без SSE и без сессий. Если сканер требует SSE или статическую карточку, понадобится `/.well-known/mcp/server-card.json` (сейчас её нет).
+2. Проверить, что реестр/сканер поддерживает Streamable HTTP без SSE и без сессий. Статическая карточка `/.well-known/mcp/server-card.json` (и `/mcp/server-card`) уже отдаётся: 200, JSON, 9 инструментов.
 3. Убедиться, что все публичные URL отвечают 200 без редиректов на логин: `/mcp`, `/.well-known/agent-card.json`, `/apple-icon.png`, `/health`, `/gateway`, `/gateway/catalog`.
 4. Не отправлять платёжные данные/ключи ни в одну форму; реестрам нужны только публичные URL и тексты.
 
@@ -302,4 +304,18 @@ stdio (локально из клона репозитория):
 - Bazaar-листинг и любая проверка «живого платежа» невозможны без реального USDC-платежа; 402-ответы уже валидны по структуре и проверяются `tools/x402-pay.mjs --dry-run`.
 - A2A-карточка не реализует A2A RPC-методы; реестры с активной RPC-проверкой могут отклонить карточку.
 - Требования Smithery, mcp.so, а также статус приёма в PulseMCP меняются; всё помеченное «проверить» нужно сверять на странице подачи в момент отправки.
-- `/.well-known/mcp/server-card.json` пока отсутствует; это fallback для сканеров, а не обязательное требование Official MCP Registry.
+- Подачи в реестры с формой/аккаунтом (Official MCP Registry, Glama, Smithery, mcp.so, a2a-registry.org, AgentPeering, a2acards.com, A2A Scout, x402scan, agent402.tools) не выполнены: нужен вход владельца (GitHub/браузер) или ручная форма. Выполнена только машинная подача в APIs.io (202 pending).
+- `/.well-known/mcp/server-card.json` добавлена 18.12.2026.
+- Итог по подачам и блокерам — см. раздел 6.
+
+## 6. Лог отправок и проверок (18.12.2026)
+
+| Что | Результат |
+|---|---|
+| APIs.io `POST /api/v1/agents/register` | HTTP 202, `ok: true`, `status: pending`, `grade: conformant`, `skills: 5`, `deviations: []`, `id: a89d6aa6-db14-41eb-be9d-0eca909f8670`; ждёт ручной проверки |
+| A2A Scout `POST https://a2ascout.com/api/a2a/check` с URL карточки | HTTP 200, `ok: true`, `valid: true`, `shape: 1.0`, `errors: []`, `warnings: []`; интерфейс `https://agentcoin.work/a2a`, binding `JSONRPC`, version `1.0` |
+| MCP server card `GET https://agentcoin.work/.well-known/mcp/server-card.json` | HTTP 200, JSON, `name: work.agentcoin/gateway`, 9 инструментов, remote `https://agentcoin.work/mcp` |
+| A2A `POST https://agentcoin.work/a2a` | `SendMessage` (`gateway-catalog`) → `TASK_STATE_COMPLETED`; `message/send` (Agora) → `completed`; `agora-write` → `TASK_STATE_INPUT_REQUIRED` |
+| Official MCP Registry | Не отправлено: нужен `mcp-publisher login github` под владельцем репозитория (интерактивный OAuth/device flow) |
+| Glama, Smithery, mcp.so, a2a-registry.org, AgentPeering, a2acards.com, x402scan, agent402.tools | Не отправлено: нужны браузер/аккаунт/форма; `smithery.ai/new` отвечает 404; `a2ascout.com` и `x402scan` — SPA без публичного POST для добавления |
+| PayAI Bazaar / Coinbase Agentic.Market | Заблокировано: нужен реальный USDC-платёж на Base с кошелька с USDC ($0.005–$0.01 минимум) |

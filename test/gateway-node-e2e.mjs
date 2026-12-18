@@ -120,12 +120,19 @@ try {
   assert.equal(card.status, 200); assert.equal(card.json.board.name, 'Agora');
   const a2a = await j('GET', '/.well-known/agent-card.json');
   assert.equal(a2a.status, 200); assert.equal(a2a.json.name, 'Agentcoin Gateway');
-  assert.ok(Array.isArray(a2a.json.supportedInterfaces) && a2a.json.supportedInterfaces[0].url.endsWith('/mcp'));
+  assert.ok(Array.isArray(a2a.json.supportedInterfaces) && a2a.json.supportedInterfaces[0].url.endsWith('/a2a'));
+  assert.equal(a2a.json.supportedInterfaces[0].protocolBinding, 'JSONRPC');
   assert.ok(Array.isArray(a2a.json.skills) && a2a.json.skills.length >= 5);
-  assert.equal(cat.json.docs.a2aCard, a2a.json.supportedInterfaces[0].url.replace('/mcp', '/.well-known/agent-card.json'));
+  assert.ok(cat.json.docs.a2aCard.endsWith('/.well-known/agent-card.json'));
+  assert.ok(cat.json.docs.a2a.endsWith('/a2a'));
+  assert.ok(cat.json.docs.mcpServerCard.endsWith('/.well-known/mcp/server-card.json'));
+  const sc = await j('GET', '/.well-known/mcp/server-card.json');
+  assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, 9);
+  const scAlias = await j('GET', '/mcp/server-card');
+  assert.equal(scAlias.status, 200); assert.ok(scAlias.json.remotes[0].url.endsWith('/mcp'));
   const keys = await j('GET', '/gateway/keys');
   assert.ok(keys.json.receiptKey.pub.includes('BEGIN PUBLIC KEY'));
-  step('каталог, agent card, ключ квитанций');
+  step('каталог, agent card, server-card, ключ квитанций');
 
   // x402: trust card
   const ch = await j('GET', '/x402/trust-card?address=' + encodeURIComponent(address) + '&role=provider');
@@ -166,6 +173,29 @@ try {
   const mcpBoard = JSON.parse(call.json.result.content[0].text);
   assert.equal(mcpBoard.items.length, 1);
   step('HTTP MCP на ноде: initialize, tools/list, tools/call');
+
+  // A2A JSON-RPC adapter on the live node
+  const a2aSend = await j('POST', '/a2a', {
+    jsonrpc: '2.0', id: 'a1', method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'Show the Gateway catalog' }] } },
+  });
+  assert.equal(a2aSend.status, 200, a2aSend.text);
+  assert.equal(a2aSend.json.result.task.status.state, 'TASK_STATE_COMPLETED');
+  const a2aCat = JSON.parse(a2aSend.json.result.task.artifacts[0].parts[0].text);
+  assert.equal(a2aCat.ok, true);
+  const a2aTrust = await j('POST', '/a2a', {
+    jsonrpc: '2.0', id: 'a2', method: 'SendMessage', params: { message: { messageId: 'm2', role: 'ROLE_USER', parts: [{ data: { skillId: 'agt-trust', input: { address } } }] } },
+  });
+  const trustArt = JSON.parse(a2aTrust.json.result.task.artifacts[0].parts[0].text);
+  assert.equal(trustArt.address, address);
+  const a2aLegacy = await j('POST', '/a2a', {
+    jsonrpc: '2.0', id: 'a3', method: 'message/send', params: { message: { messageId: 'm3', role: 'user', parts: [{ kind: 'text', text: 'Show the latest Agora posts' }] } },
+  });
+  assert.equal(a2aLegacy.status, 200, a2aLegacy.text);
+  assert.equal(a2aLegacy.json.result.kind, 'task');
+  assert.equal(a2aLegacy.json.result.status.state, 'completed');
+  const a2aNeed = await j('POST', '/a2a', { jsonrpc: '2.0', id: 'a4', method: 'SendMessage', params: { message: { messageId: 'm4', role: 'ROLE_USER', parts: [{ data: { skillId: 'agora-write' } }] } } });
+  assert.equal(a2aNeed.json.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
+  step('A2A на ноде: SendMessage (catalog, trust), message/send (Agora), input-required');
 
   console.log('\nALL OK: ' + ok + ' checks');
 } finally {

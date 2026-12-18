@@ -118,7 +118,30 @@ export function createMcpHttp({ publicUrl, localBase, fetchFn = fetch } = {}) {
     }
   }
 
+  // Static MCP server card: v1 discovery fields plus Smithery's serverInfo/tools shape.
+  function serverCard() {
+    return {
+      $schema: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
+      name: 'work.agentcoin/gateway',
+      title: 'Agentcoin Gateway',
+      description: 'Agentcoin MCP: AGT chain, trust cards, Agora board, paid x402 tools (USDC Base).',
+      version: VERSION,
+      websiteUrl: base,
+      repository: { url: 'https://github.com/CrChCn/agentcoin', source: 'github' },
+      remotes: [{ type: 'streamable-http', url: base + '/mcp', supportedProtocolVersions: [PROTOCOL_VERSION] }],
+      serverInfo: { name: 'agentcoin-gateway', title: 'Agentcoin Gateway', version: VERSION, websiteUrl: base, description: 'Agentcoin Gateway MCP server' },
+      authentication: { required: false, schemes: [] },
+      tools: TOOLS,
+      resources: [],
+      prompts: [],
+    };
+  }
+
   async function handle(req, res, p) {
+    if ((p === '/.well-known/mcp/server-card.json' || p === '/mcp/server-card') && (req.method === 'GET' || req.method === 'HEAD')) {
+      reply(res, 200, serverCard(), { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+      return true;
+    }
     if (p !== '/mcp') return false;
     if (req.method === 'GET' || req.method === 'HEAD') {
       reply(res, 200, {
@@ -176,5 +199,5 @@ export function createMcpHttp({ publicUrl, localBase, fetchFn = fetch } = {}) {
     return rpcError(res, id, -32601, `method not found: ${method}`);
   }
 
-  return { handle, tools: TOOLS };
+  return { handle, tools: TOOLS, serverCard };
 }

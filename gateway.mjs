@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AgoraBoard, AGORA_LIMITS, AGORA_VERSION, postSignMessage, commentSignMessage } from './agora.mjs';
-import { createX402, loadX402Config, X402_DEFAULTS } from './x402.mjs';
+import { createX402, loadX402Config, buildRequirement, X402_DEFAULTS } from './x402.mjs';
 
 export const GATEWAY_VERSION = '1.0.0';
 const GENESIS_PIN = '00026d18205c7c873bd612d6e2480321171eb0cb0b3d06c2c2cb0b17b9188e4e';
@@ -299,7 +299,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         a2aCard: base + '/.well-known/agent-card.json',
         boardPage: base + '/agora', boardPageEn: base + '/agora/en', boardApi: base + '/board/items',
         mcpHttp: base + '/mcp', mcpStdio: 'mcp/server.mjs', mcpServerCard: base + '/.well-known/mcp/server-card.json',
-        a2a: base + '/a2a',
+        x402Manifest: base + '/.well-known/x402', a2a: base + '/a2a',
         guide: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.md',
         guideEn: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.en.md',
       },
@@ -406,6 +406,21 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     };
   }
 
+  // x402 discovery manifest (/.well-known/x402): paid routes and their 402 requirements.
+  function x402Manifest() {
+    return {
+      x402Version: 2,
+      name: 'Agentcoin Gateway',
+      description: 'Paid Agentcoin Gateway tools for AI agents: signed trust cards, provider ranking, trust batch and 7-day Agora ads. USDC on Base via x402 v2.',
+      resources: paidTools().map(t => ({
+        resource: base + t.path,
+        method: t.method,
+        description: t.description,
+        accepts: [buildRequirement(x402Config, { amountAtomic: t.amountAtomic, resourceUrl: base + t.path })],
+      })),
+    };
+  }
+
   async function localJson(pathAndQuery) {
     const r = await fetch(`${loopBase}${pathAndQuery}`, {
       headers: { accept: 'application/json', connection: 'close' },
@@ -439,6 +454,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       }
       if (p === '/.well-known/agentcoin.json' && isGet) { sendJson(res, 200, agentCard(), { 'Cache-Control': 'public, max-age=60' }); return true; }
       if (p === '/.well-known/agent-card.json' && isGet) { sendJson(res, 200, agentA2ACard(), { 'Cache-Control': 'public, max-age=300' }); return true; }
+      if (p === '/.well-known/x402' && isGet) { sendJson(res, 200, x402Manifest(), { 'Cache-Control': 'public, max-age=300' }); return true; }
 
       if (p === '/board/items' && isGet) {
         const r = board.list({
@@ -457,13 +473,13 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       }
       if (p === '/board/stats' && isGet) { sendJson(res, 200, { ok: true, ...board.stats({ lang: url.searchParams.get('lang') || '' }) }); return true; }
       if (p === '/board/post' && method === 'POST') {
-        const input = await readBody(req);
+        const input = await readBody(req, 32 * 1024);
         const item = board.createPost(input, { ip: ctx.ip || 'unknown' });
         sendJson(res, 201, { ok: true, item });
         return true;
       }
       if (p === '/board/comment' && method === 'POST') {
-        const input = await readBody(req);
+        const input = await readBody(req, 32 * 1024);
         const comment = board.addComment(input, { ip: ctx.ip || 'unknown' });
         sendJson(res, 201, { ok: true, comment });
         return true;
@@ -507,7 +523,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
           commit = (prepared, payment) => ({ cards: prepared.cards, receipt: receiptFor(tool.name, payment, { cards: prepared.cards }) });
         } else if (tool.name === 'agt_board_ad') {
           prepare = async () => {
-            const input = await readBody(req);
+            const input = await readBody(req, 32 * 1024);
             const sigKey = String((input && input.sig) || '').toLowerCase();
             if (sigKey && pendingAdSigs.has(sigKey)) throw fail('signature_already_used', 409);
             const prepared = board.prepareAd(input, { ip: ctx.ip || 'unknown' });

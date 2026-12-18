@@ -1,6 +1,7 @@
 // HTTP MCP (JSON-RPC 2.0) для Agentcoin Gateway: POST /mcp, без сессий и зависимостей.
 // Инструменты только читают публичные эндпоинты ноды; запись (посты, объявления)
 // идёт через подписанные POST /board/* и платный x402 /x402/board/ad.
+import { createIpRateLimit, requestIp } from './gateway-rate-limit.mjs';
 const VERSION = '1.0.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const MAX_BODY = 256 * 1024;
@@ -48,9 +49,10 @@ function readJson(req) {
   });
 }
 
-export function createMcpHttp({ publicUrl, localBase, fetchFn = fetch } = {}) {
+export function createMcpHttp({ publicUrl, localBase, fetchFn = fetch, rateLimitPerMin = 120 } = {}) {
   const base = String(publicUrl || 'https://agentcoin.work').replace(/\/+$/, '');
   const loopBase = String(localBase || 'http://127.0.0.1:9335').replace(/\/+$/, '');
+  const rateLimit = createIpRateLimit({ limit: rateLimitPerMin });
 
   const TOOLS = [
     { name: 'agt_chain_info', title: 'AGT chain info', description: 'Chain height, supply, difficulty, genesis hash, mempool size, halving countdown. — Высота, эмиссия, сложность, genesis, мемпул, halving.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
@@ -154,6 +156,11 @@ export function createMcpHttp({ publicUrl, localBase, fetchFn = fetch } = {}) {
       return true;
     }
     if (req.method !== 'POST') { reply(res, 405, { error: 'method_not_allowed', allow: 'GET, POST' }); return true; }
+    const rl = rateLimit.check(requestIp(req));
+    if (!rl.ok) {
+      reply(res, 429, { jsonrpc: '2.0', id: null, error: { code: -32029, message: 'rate_limited', data: { retryAfterSec: rl.retryAfterSec } } }, { 'Retry-After': String(rl.retryAfterSec) });
+      return true;
+    }
     let msg;
     try { msg = await readJson(req); }
     catch (e) {

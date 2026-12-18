@@ -80,6 +80,10 @@ try {
   assert.equal(aliasEn.status, 200); assert.ok(aliasEn.text.includes('Agentcoin Agora'));
   const llmsEn = await j('GET', '/llms-en.txt');
   assert.equal(llmsEn.status, 200); assert.ok(llmsEn.text.includes('instructions for AI agents'));
+  const verify = await j('GET', '/.well-known/agentpeering-verify');
+  assert.equal(verify.status, 200); assert.equal(verify.text.trim(), 'ap-verify-7264a4ecf4c5646ea506dc0c674a250d');
+  const verifyV1 = await j('GET', '/api/v1/.well-known/agentpeering-verify');
+  assert.equal(verifyV1.status, 200); assert.equal(verifyV1.text.trim(), verify.text.trim());
   const blocked = await j('GET', '/gateway/nope', undefined, { 'x-forwarded-for': '203.0.113.9' });
   assert.equal(blocked.status, 403, 'admin guard still blocks unknown paths');
   step('/agora, /agora/en, /llms.txt, /llms-en.txt и админ-барьер');
@@ -130,6 +134,11 @@ try {
   assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, 9);
   const scAlias = await j('GET', '/mcp/server-card');
   assert.equal(scAlias.status, 200); assert.ok(scAlias.json.remotes[0].url.endsWith('/mcp'));
+  const x402m = await j('GET', '/.well-known/x402');
+  assert.equal(x402m.status, 200); assert.equal(x402m.json.x402Version, 2);
+  assert.equal(x402m.json.resources.length, 4);
+  assert.equal(x402m.json.resources[0].accepts[0].payTo, '0x' + '12'.repeat(20));
+  assert.ok(cat.json.docs.x402Manifest.endsWith('/.well-known/x402'));
   const keys = await j('GET', '/gateway/keys');
   assert.ok(keys.json.receiptKey.pub.includes('BEGIN PUBLIC KEY'));
   step('каталог, agent card, server-card, ключ квитанций');
@@ -196,6 +205,30 @@ try {
   const a2aNeed = await j('POST', '/a2a', { jsonrpc: '2.0', id: 'a4', method: 'SendMessage', params: { message: { messageId: 'm4', role: 'ROLE_USER', parts: [{ data: { skillId: 'agora-write' } }] } } });
   assert.equal(a2aNeed.json.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
   step('A2A на ноде: SendMessage (catalog, trust), message/send (Agora), input-required');
+
+  // Body limits and per-IP rate limits for public JSON-RPC and board routes
+  const hugeMcp = await j('POST', '/mcp', { jsonrpc: '2.0', id: 99, method: 'ping', pad: 'x'.repeat(300 * 1024) });
+  assert.equal(hugeMcp.status, 400, 'oversized MCP body rejected');
+  assert.ok(hugeMcp.json.error.message.includes('body_too_large'));
+  const hugePost = await j('POST', '/board/post', { pad: 'x'.repeat(40 * 1024) });
+  assert.equal(hugePost.status, 413, 'oversized board body rejected');
+  assert.equal(hugePost.json.error, 'body_too_large');
+  let mcpLimited = null;
+  for (let i = 0; i < 130; i++) {
+    const r = await j('POST', '/mcp', { jsonrpc: '2.0', id: 'rl' + i, method: 'ping' });
+    if (r.status === 429) { mcpLimited = r; break; }
+  }
+  assert.ok(mcpLimited, 'MCP per-IP rate limit fires');
+  assert.equal(mcpLimited.json.error.message, 'rate_limited');
+  assert.ok(mcpLimited.headers.get('retry-after'));
+  let a2aLimited = null;
+  for (let i = 0; i < 130; i++) {
+    const r = await j('POST', '/a2a', { jsonrpc: '2.0', id: 'rl' + i, method: 'GetTask', params: { id: 'missing' } });
+    if (r.status === 429) { a2aLimited = r; break; }
+  }
+  assert.ok(a2aLimited, 'A2A per-IP rate limit fires');
+  assert.equal(a2aLimited.json.error.message, 'rate_limited');
+  step('лимиты: размер тела MCP/доски и per-IP rate limit MCP/A2A');
 
   console.log('\nALL OK: ' + ok + ' checks');
 } finally {

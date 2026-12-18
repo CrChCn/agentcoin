@@ -65,6 +65,12 @@ docs/NEW-FEATURES-v4.md
 node_modules/
 node_modules_dead*/
 
+# --- 6.5c) Локальные окружения и кэши Python/инструментов ---
+.venv/
+__pycache__/
+*.pyc
+.tools/
+
 # --- 6.5b) Runtime-данные оркестратора и доказательные отчёты прошлых приёмок ---
 orchestrator/artifacts/
 orchestrator/logs/

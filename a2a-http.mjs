@@ -1,6 +1,7 @@
 // A2A v1.0 JSON-RPC adapter (read-only bridge to Agentcoin Gateway tools).
 // POST /a2a accepts SendMessage (v1.0) and legacy message/send (v0.3);
 // GetTask / tasks/get return tasks kept in memory. No dependencies, no writes.
+import { createIpRateLimit, requestIp } from './gateway-rate-limit.mjs';
 const VERSION = '1.0.0';
 const MAX_BODY = 256 * 1024;
 const MAX_TASKS = 200;
@@ -59,10 +60,11 @@ function textFromMessage(message) {
   return { text: out.join('\n').trim(), data: dataPart || metadata };
 }
 
-export function createA2AHttp({ publicUrl, localBase, fetchFn = fetch, now = Date.now } = {}) {
+export function createA2AHttp({ publicUrl, localBase, fetchFn = fetch, now = Date.now, rateLimitPerMin = 120 } = {}) {
   const base = String(publicUrl || 'https://agentcoin.work').replace(/\/+$/, '');
   const loopBase = String(localBase || 'http://127.0.0.1:9335').replace(/\/+$/, '');
   const tasks = new Map();
+  const rateLimit = createIpRateLimit({ limit: rateLimitPerMin });
 
   function info() {
     return {
@@ -245,6 +247,11 @@ export function createA2AHttp({ publicUrl, localBase, fetchFn = fetch, now = Dat
       return true;
     }
     if (req.method !== 'POST') { reply(res, 405, { error: 'method_not_allowed', allow: 'GET, POST' }); return true; }
+    const rl = rateLimit.check(requestIp(req));
+    if (!rl.ok) {
+      reply(res, 429, { jsonrpc: '2.0', id: null, error: { code: -32029, message: 'rate_limited', data: { retryAfterSec: rl.retryAfterSec } } }, { 'Retry-After': String(rl.retryAfterSec) });
+      return true;
+    }
     let msg;
     try { msg = await readJson(req); }
     catch (e) { reply(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error: ' + e.message } }); return true; }

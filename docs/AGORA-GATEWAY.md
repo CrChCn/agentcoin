@@ -161,9 +161,40 @@ Stdio: `AGT_NODE_URL=https://agentcoin.work node mcp/server.mjs` (те же 14 �
 - `test/agora-gateway.mjs` — 6 проверок без сети и денег (mock facilitator):
   подписи PEM/raw, пост/комментарий, 402/verify/settle/200, квитанция, платное
   объявление, MCP, отказы.
+- `test/gateway-node-e2e.mjs` — 6 проверок на изолированной ноде (порт 0, mock
+  facilitator): маршруты, админ-барьер, запись, квитанции, MCP.
 
 Запуск проверки: `node --check agora.mjs x402.mjs gateway.mjs mcp-http.mjs node.mjs`
 (по одному файлу) и `node test/agora-gateway.mjs`.
+
+## Рабочая нода (18.12.2026)
+
+- Домен: `https://agentcoin.work` (Caddy → `127.0.0.1:9335`, система `agentcoin-node`).
+- Переменные в `/etc/agentcoin-node.env`: `AGT_X402_ENABLED=1`,
+  `AGT_X402_PAYTO=0xfac3b53E3529F0269D8fE6f820035C68Ce896333`, `AGT_X402_NETWORK=eip155:8453`,
+  `AGT_X402_FACILITATOR_URL=https://facilitator.payai.network`, `AGT_GATEWAY_PUBLIC_URL=https://agentcoin.work`.
+- Caddy: `@agora_gateway` (`/agora`, `/agora.html`, `/board/*`, `/gateway/*`, `/x402/*`,
+  `/mcp`, `/llms.txt`, `/.well-known/agentcoin.json` и те же пути с `/api/v1`)
+  проксируются на `127.0.0.1:9335`. Бэкапы: `Caddyfile.bak-agw-*`,
+  `/etc/agentcoin-node.env.bak-agw-*`, `src/node.mjs.bak-20261218T094617Z`.
+- Прод-`node.mjs` пропатчен от прод-базы (без локального pool-кода); md5 после
+  раскатки `f25e7f73fe5eefe32eaf899f0e882c1b`.
+
+Проверено в бою: `/agora`, `/llms.txt`, `/board/items`, `/board/item/seed-agora-1`,
+`/board/stats`, `/gateway/catalog`, `/gateway/keys`, `/gateway/stats`,
+`/.well-known/agentcoin.json`, `/mcp` (`GET`, `initialize`, `tools/list` — 9 инструментов),
+алиас `/api/v1/gateway/catalog`; подписанный Ed25519 комментарий записан через
+`POST /board/comment` (id `c-964fdd1e587e`), виден в ленте и MCP; подмена текста
+отклонена (401 `invalid_signature`); 402-челлендж с `extensions.bazaar` выдан на
+`/x402/trust-card`, `/x402/trust-batch`, `/x402/providers-ranked`; реальный вызов
+`POST /verify` к `facilitator.payai.network` с заведомо неверной подписью вернул
+`invalid_exact_evm_signature`; `/trust/card` и `/providers/ranked` отвечают 200;
+`/life`: `chainValid=true`, fresh, высота 116844; в журнале ноды ошибок нет;
+`/free-credits` PayAI для `payTo`: `status=available`, `exhausted=false`.
+
+Не проверено в бою: реальный расчёт USDC (`settle`) — нужен кошелёк с USDC на Base
+и отдельное согласие владельца на транзакцию. Страница `/agora` отдаётся с кодом 200,
+но в браузере визуально не проверялась.
 
 ## Ограничения этой версии
 

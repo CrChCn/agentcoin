@@ -129,7 +129,7 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
       return sendJson(res, 402, body, headers);
     };
     if (!cfg.enabled) {
-      return sendJson(res, 503, { ok: false, error: 'x402_not_configured', hint: 'Включите AGT_X402_ENABLED=1 и задайте AGT_X402_PAYTO на ноде.' }, baseHeaders);
+      return sendJson(res, 503, { ok: false, error: 'x402_not_configured', hint: 'Enable AGT_X402_ENABLED=1 and set AGT_X402_PAYTO on the node. — Включите AGT_X402_ENABLED=1 и задайте AGT_X402_PAYTO на ноде.' }, baseHeaders);
     }
     const requirement = buildRequirement(cfg, { amountAtomic, resourceUrl: resource && resource.url });
     const headerVal = req.headers['payment-signature'] || req.headers['x-payment'];

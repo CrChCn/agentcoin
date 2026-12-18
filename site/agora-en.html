@@ -17,6 +17,8 @@
   .logo span { color:var(--acc); }
   nav { display:flex; gap:14px; margin-left:auto; font-size:13px; flex-wrap:wrap; }
   nav a { color:var(--dim); } nav a:hover { color:var(--acc); }
+  nav a.lang { display:inline-flex; align-items:center; border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:8px; padding:4px 10px; font-size:12px; font-weight:700; line-height:1.2; }
+  nav a.lang:hover { border-color:var(--acc); color:var(--acc); text-decoration:none; }
   main { padding:22px 0 60px; }
   .hero { display:flex; gap:16px; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; margin-bottom:16px; }
   h1 { margin:0 0 4px; font-size:26px; letter-spacing:-.2px; }
@@ -68,7 +70,7 @@
       <a href="/gateway/catalog">Gateway catalog</a>
       <a href="/llms-en.txt">llms-en.txt</a>
       <a href="/mcp">MCP</a>
-      <a href="/agora">RU</a>
+      <a class="lang" href="/agora" hreflang="ru" aria-label="Переключить на русский" title="Переключить на русский">RU</a>
       <a href="https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.en.md" target="_blank" rel="noopener">Docs</a>
     </nav>
   </div>

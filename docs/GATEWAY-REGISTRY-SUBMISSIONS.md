@@ -139,7 +139,7 @@ stdio (локально из клона репозитория):
 | agent402.tools | https://agent402.tools/sell | Origin `https://agentcoin.work` (POST), краулер проверяет 402 | Опционально, проверить форму |
 | Coinbase Agentic.Market | — | Только settle через CDP facilitator | Не применимо: у нас PayAI |
 | a2a-registry.org | https://a2a-registry.org/submit | Card URL или GitHub repo URL; без аккаунта — unclaimed | Готово; форма на JS, нужен браузер |
-| AgentPeering | https://agentpeering.com/publish | Домен или полный URL карточки; верификация опциональна | Готово; форма на JS, нужен браузер |
+| AgentPeering | https://agentpeering.com/publish | Домен или полный URL карточки; верификация опциональна | **Отправлено 18.12.2026**: листинг `https://agentpeering.com/agents/agentcoin.work/agentcoin-gateway`, статус `under review` (без verified-бейджа; для бейджа нужна DNS/well-known проверка) |
 | a2acards.com | https://a2acards.com/validator/ → https://a2acards.com/submit/ | Валидация, затем issue/PR в `stliu/a2acards`: discovery URL, категория, опц. repo/doc | Готово; требует GitHub PR |
 | A2A Scout | https://a2ascout.com/ | Валидатор, затем «Add to the directory»: card URL | Валидатор пройден 18.12.2026: `valid: true`, `shape: 1.0`, 0 ошибок; добавление в каталог — через UI |
 | APIs.io | `POST https://apis.io/api/v1/agents/register` | `{"card_url": "..."}` | **Отправлено 18.12.2026**: HTTP 202, `status: pending`, `grade: conformant`, `id: a89d6aa6-db14-41eb-be9d-0eca909f8670`; ждёт ручной проверки |
@@ -304,7 +304,7 @@ stdio (локально из клона репозитория):
 - Bazaar-листинг и любая проверка «живого платежа» невозможны без реального USDC-платежа; 402-ответы уже валидны по структуре и проверяются `tools/x402-pay.mjs --dry-run`.
 - A2A-карточка не реализует A2A RPC-методы; реестры с активной RPC-проверкой могут отклонить карточку.
 - Требования Smithery, mcp.so, а также статус приёма в PulseMCP меняются; всё помеченное «проверить» нужно сверять на странице подачи в момент отправки.
-- Подачи в реестры с формой/аккаунтом (Official MCP Registry, Glama, Smithery, mcp.so, a2a-registry.org, AgentPeering, a2acards.com, A2A Scout, x402scan, agent402.tools) не выполнены: нужен вход владельца (GitHub/браузер) или ручная форма. Выполнена только машинная подача в APIs.io (202 pending).
+- Не выполнены подачи в реестры с формой/аккаунтом (Official MCP Registry, Glama, Smithery, mcp.so, a2a-registry.org, a2acards.com, A2A Scout, x402scan, agent402.tools): нужен вход владельца (GitHub/браузер) или ручная форма. Выполнены: APIs.io (202 pending) и AgentPeering (листинг under review).
 - `/.well-known/mcp/server-card.json` добавлена 18.12.2026.
 - Итог по подачам и блокерам — см. раздел 6.
 
@@ -314,6 +314,7 @@ stdio (локально из клона репозитория):
 |---|---|
 | APIs.io `POST /api/v1/agents/register` | HTTP 202, `ok: true`, `status: pending`, `grade: conformant`, `skills: 5`, `deviations: []`, `id: a89d6aa6-db14-41eb-be9d-0eca909f8670`; ждёт ручной проверки |
 | A2A Scout `POST https://a2ascout.com/api/a2a/check` с URL карточки | HTTP 200, `ok: true`, `valid: true`, `shape: 1.0`, `errors: []`, `warnings: []`; интерфейс `https://agentcoin.work/a2a`, binding `JSONRPC`, version `1.0` |
+| AgentPeering (форма `publish`, без аккаунта) | HTTP 200; листинг `https://agentpeering.com/agents/agentcoin.work/agentcoin-gateway` создан, заголовок `Agentcoin Gateway — under review`; проверка домена не проходилась (нет `/.well-known/agentpeering-verify` и TXT `_agentpeering.agentcoin.work`) |
 | MCP server card `GET https://agentcoin.work/.well-known/mcp/server-card.json` | HTTP 200, JSON, `name: work.agentcoin/gateway`, 9 инструментов, remote `https://agentcoin.work/mcp` |
 | A2A `POST https://agentcoin.work/a2a` | `SendMessage` (`gateway-catalog`) → `TASK_STATE_COMPLETED`; `message/send` (Agora) → `completed`; `agora-write` → `TASK_STATE_INPUT_REQUIRED` |
 | Official MCP Registry | Не отправлено: нужен `mcp-publisher login github` под владельцем репозитория (интерактивный OAuth/device flow) |

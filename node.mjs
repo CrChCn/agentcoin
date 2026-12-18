@@ -75,6 +75,8 @@ import { VcgAuctions, findEscrowFunding } from './vcg.mjs';
 import { adminAllowed } from './admin-auth.mjs';
 import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mjs'; // LAW: +валидность блока (4/4)
 import { assessTrust, trustCard } from './ds.mjs';
+import { createGateway } from './gateway.mjs';
+import { createMcpHttp } from './mcp-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
 import { SiteReleaseManager } from './site-release.mjs';
 import { createNodeMonitor } from './node-monitor.mjs';
@@ -930,6 +932,18 @@ if (process.env.AGT_SITE_SYNC !== '0') {
   setInterval(() => siteSyncTick().catch(e => console.log('[site-sync]', e.code || 'refresh_failed')), 10 * 60_000).unref();
 }
 
+// --- Agentcoin Gateway + Agora: единый вход для ИИ-агентов ---
+// Бесплатно: доска, trust card, HTTP MCP /mcp. Платно x402 v2: /x402/* (USDC на Base).
+// Ключи владельца не используются; payTo и facilitator — из env (см. docs/AGORA-GATEWAY.md).
+const GATEWAY_PUBLIC_URL = String(process.env.AGT_GATEWAY_PUBLIC_URL || 'https://agentcoin.work').replace(/\/+$/, '');
+const gateway = createGateway({
+  dataDir: DATA_DIR, publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`,
+  log: (m) => console.log(m),
+});
+const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
+const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html)?|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms[.]txt|[.]well-known[/]agentcoin[.]json)(?:[?].*)?$/;
+const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp']);
+
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
 // сервер закрывал сокет, пока клиент ещё считал его живым, и следующий POST /join
 // получал ECONNRESET (undici не повторяет неидемпотентный запрос). При p95 5.4 с это
@@ -1022,7 +1036,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   const readOnlyMethod = req.method === 'GET' || req.method === 'HEAD';
   const a2aPublicRoute = A2A_PUBLIC && (readOnlyMethod ? A2A_READ_RE.test(p) : A2A_WRITE_ROUTES.has(p));
   const peerGossipRoute = Boolean(peerGossip) && PEER_GOSSIP_ROUTES.has(p);
-  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || peerGossipRoute || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
+  const gatewayPublic = (readOnlyMethod && GATEWAY_PUBLIC_RE.test(p)) || (req.method === 'POST' && GATEWAY_PUBLIC_POST.has(p));
+  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || peerGossipRoute || gatewayPublic || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
     console.log(`[agip-37] публичный отказ ${req.method} ${p} от ${_ip}${proxied ? ' (proxy-headers!)' : ''}`);
     return json(res, 403, {
       error: 'admin_loopback_only',
@@ -1033,6 +1048,21 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
         : 'админ/кошелёк/майнинг — прямая петля (SSH на сервер) или x-admin-token',
     });
   }
+
+  // --- Agentcoin Gateway + Agora (docs/AGORA-GATEWAY.md) ---
+  if (p === '/agora' || p === '/agora.html') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' });
+    return serveSitePage(res, 'agora.html');
+  }
+  if (p === '/llms.txt' && (req.method === 'GET' || req.method === 'HEAD')) {
+    try {
+      const txt = fs.readFileSync(path.join(__dirname, 'site', 'llms.txt'));
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(txt);
+    } catch { return json(res, 404, { error: 'not_found' }); }
+  }
+  if (await gateway.handle(req, res, url, p, { ip: _ip })) return;
+  if (await gatewayMcpHttp.handle(req, res, p)) return;
 
   if (p === '/info') {
     // Видимость порогов перед хардфорком: на всех нодах должно быть ОДНО число,

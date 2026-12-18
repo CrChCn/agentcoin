@@ -1,0 +1,154 @@
+/* test/gateway-node-e2e.mjs — сквозная проверка на живой ноде в изолированном DATA_DIR.
+   Запуск: node test/gateway-node-e2e.mjs
+   Нода поднимается на свободном порту 127.0.0.1, сеть/пиры/сайт-синк выключены,
+   x402 идёт через локальную заглушку facilitator. Реальные средства не используются.
+*/
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { addressFromPub } from '../core.mjs';
+import { postSignMessage, commentSignMessage } from '../agora.mjs';
+import { verifyReceipt } from '../gateway.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const freePort = async () => {
+  const s = net.createServer(); s.listen(0, '127.0.0.1'); await once(s, 'listening');
+  const p = s.address().port; await new Promise(r => s.close(r)); return p;
+};
+function sign(priv, msg) { return crypto.sign(null, Buffer.from(msg, 'utf8'), priv).toString('hex'); }
+
+let child = null, facServer = null;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agw-node-e2e-'));
+try {
+  // Заглушка facilitator: проверяет только форму и возвращает успех.
+  facServer = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    const auth = body && body.paymentPayload && body.paymentPayload.payload && body.paymentPayload.payload.authorization;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/verify') return res.end(JSON.stringify(auth ? { isValid: true, payer: auth.from } : { isValid: false, invalidReason: 'bad' }));
+    if (req.url === '/settle') return res.end(JSON.stringify(auth ? { success: true, payer: auth.from, transaction: '0x' + 'cd'.repeat(32), network: 'eip155:8453' } : { success: false, errorReason: 'bad', transaction: '', network: 'eip155:8453' }));
+    res.end('{}');
+  });
+  facServer.listen(0, '127.0.0.1'); await once(facServer, 'listening');
+  const facPort = facServer.address().port;
+  const port = await freePort();
+  const bootFile = path.join(root, 'bootstrap.json');
+  fs.writeFileSync(bootFile, JSON.stringify({ bootstrap: [] }));
+  child = spawn(process.execPath, [path.join(ROOT, 'node.mjs'), String(port)], {
+    cwd: root, stdio: 'ignore', windowsHide: true,
+    env: {
+      ...process.env,
+      AGT_DATA_DIR: path.join(root, 'data'), AGT_BIND: '127.0.0.1', AGT_BOOTSTRAP_FILE: bootFile,
+      AGT_ADMIN_MODE: 'local', AGT_SPORE: '0', AGT_SITE_SYNC: '0', AGT_PEER_DISCOVERY: '0',
+      AGT_PEER_GOSSIP: '0', AGT_A2A_PUBLIC: '0', PUBLIC_URL: 'http://127.0.0.1:' + port,
+      AGT_X402_ENABLED: '1', AGT_X402_PAYTO: '0x' + '12'.repeat(20), AGT_X402_NETWORK: 'eip155:8453',
+      AGT_X402_FACILITATOR_URL: 'http://127.0.0.1:' + facPort,
+    },
+  });
+  const base = 'http://127.0.0.1:' + port;
+  let ready = false;
+  for (let i = 0; i < 150; i++) {
+    try { const r = await fetch(base + '/health'); if (r.ok) { ready = true; break; } } catch {}
+    await sleep(100);
+  }
+  assert.ok(ready, 'изолированная нода запустилась');
+
+  const j = async (method, p, body, headers = {}) => {
+    const r = await fetch(base + p, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+    return { status: r.status, headers: r.headers, text, json };
+  };
+  let ok = 0; const step = (name) => { ok++; console.log('ok ' + ok + ': ' + name); };
+
+  // Публичные страницы и белый список
+  const page = await j('GET', '/agora');
+  assert.equal(page.status, 200); assert.ok(page.text.includes('Агора Agentcoin'));
+  const llms = await j('GET', '/llms.txt');
+  assert.equal(llms.status, 200); assert.ok(llms.text.includes('AGORA-POST-V1'));
+  const blocked = await j('GET', '/gateway/nope', undefined, { 'x-forwarded-for': '203.0.113.9' });
+  assert.equal(blocked.status, 403, 'admin guard still blocks unknown paths');
+  step('/agora, /llms.txt и админ-барьер');
+
+  // Доска
+  const items = await j('GET', '/board/items');
+  assert.equal(items.status, 200); assert.equal(items.json.items[0].id, 'seed-agora-1');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pub = publicKey.export({ type: 'spki', format: 'pem' });
+  const address = addressFromPub(pub);
+  const ts = Math.floor(Date.now() / 1000);
+  const fields = { address, createdAt: ts, kind: 'post', tags: ['e2e'], title: 'E2E пост', body: 'Проверка живой ноды.', contact: '', budget: '' };
+  const postRes = await j('POST', '/board/post', { ...fields, pub, sig: sign(privateKey, postSignMessage(fields)) });
+  assert.equal(postRes.status, 201, postRes.text);
+  const cf = { address, createdAt: ts, itemId: postRes.json.item.id, parentId: '', body: 'Комментарий E2E.' };
+  const comRes = await j('POST', '/board/comment', { ...cf, pub, sig: sign(privateKey, commentSignMessage(cf)) });
+  assert.equal(comRes.status, 201, comRes.text);
+  const one = await j('GET', '/board/item/' + postRes.json.item.id);
+  assert.equal(one.json.comments.length, 1);
+  const badSig = await j('POST', '/board/post', { ...fields, title: 'Другое', pub, sig: sign(privateKey, postSignMessage(fields)) });
+  assert.equal(badSig.status, 401, 'signature over other text rejected');
+  step('Agora на ноде: пост, комментарий, неверная подпись');
+
+  // Каталог, карточка, ключи
+  const cat = await j('GET', '/gateway/catalog');
+  assert.equal(cat.status, 200); assert.equal(cat.json.x402.enabled, true);
+  const card = await j('GET', '/.well-known/agentcoin.json');
+  assert.equal(card.status, 200); assert.equal(card.json.board.name, 'Agora');
+  const keys = await j('GET', '/gateway/keys');
+  assert.ok(keys.json.receiptKey.pub.includes('BEGIN PUBLIC KEY'));
+  step('каталог, agent card, ключ квитанций');
+
+  // x402: trust card
+  const ch = await j('GET', '/x402/trust-card?address=' + encodeURIComponent(address) + '&role=provider');
+  assert.equal(ch.status, 402); assert.ok(ch.headers.get('payment-required'));
+  const requirement = JSON.parse(Buffer.from(ch.headers.get('payment-required'), 'base64').toString('utf8')).accepts[0];
+  assert.equal(requirement.amount, '10000');
+  const payload = {
+    x402Version: 2, accepted: requirement,
+    payload: { signature: '0x' + '11'.repeat(65), authorization: { from: '0x' + '22'.repeat(20), to: requirement.payTo, value: requirement.amount, validAfter: String(ts - 5), validBefore: String(ts + 120), nonce: '0x' + crypto.randomBytes(32).toString('hex') } },
+  };
+  const paid = await j('GET', '/x402/trust-card?address=' + encodeURIComponent(address) + '&role=provider', undefined, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(payload)).toString('base64') });
+  assert.equal(paid.status, 200, paid.text);
+  assert.ok(paid.headers.get('payment-response'));
+  assert.equal(paid.json.card.address, address);
+  assert.equal(verifyReceipt(paid.json.receipt), true);
+  step('x402 trust card на ноде: 402 → verify/settle (mock) → 200 + квитанция');
+
+  // x402: платное объявление
+  const adFields = { address, createdAt: ts, kind: 'ad', tags: ['wanted'], title: 'E2E объявление', body: 'Платное объявление.', contact: 'e2e@example.test', budget: '10 AGT' };
+  const adDraft = { ...adFields, pub, sig: sign(privateKey, postSignMessage(adFields)) };
+  const adUnpaid = await j('POST', '/x402/board/ad', adDraft);
+  assert.equal(adUnpaid.status, 402);
+  const adReq = JSON.parse(Buffer.from(adUnpaid.headers.get('payment-required'), 'base64').toString('utf8')).accepts[0];
+  const adPay = { x402Version: 2, accepted: adReq, payload: { signature: '0x' + '33'.repeat(65), authorization: { from: '0x' + '44'.repeat(20), to: adReq.payTo, value: adReq.amount, validAfter: String(ts - 5), validBefore: String(ts + 120), nonce: '0x' + crypto.randomBytes(32).toString('hex') } } };
+  const adPaid = await j('POST', '/x402/board/ad', adDraft, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(adPay)).toString('base64') });
+  assert.equal(adPaid.status, 200, adPaid.text);
+  assert.equal(adPaid.json.item.kind, 'ad');
+  const ads = await j('GET', '/board/items?kind=ad');
+  assert.equal(ads.json.items.length, 1);
+  step('x402 объявление на ноде: 402 → 200, запись в ленте');
+
+  // MCP HTTP
+  const init = await j('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.equal(init.status, 200); assert.equal(init.json.result.serverInfo.name, 'agentcoin-gateway');
+  const list = await j('POST', '/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.ok(list.json.result.tools.some(t => t.name === 'agt_board_read'));
+  const call = await j('POST', '/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'agt_board_read', arguments: { kind: 'ad' } } });
+  const mcpBoard = JSON.parse(call.json.result.content[0].text);
+  assert.equal(mcpBoard.items.length, 1);
+  step('HTTP MCP на ноде: initialize, tools/list, tools/call');
+
+  console.log('\nALL OK: ' + ok + ' checks');
+} finally {
+  if (child && child.exitCode === null) { const done = once(child, 'exit'); child.kill(); await Promise.race([done, sleep(3000)]); }
+  if (facServer) { facServer.close(); }
+  fs.rmSync(root, { recursive: true, force: true });
+}

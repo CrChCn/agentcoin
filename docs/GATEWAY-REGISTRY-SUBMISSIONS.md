@@ -129,7 +129,7 @@ stdio (локально из клона репозитория):
 
 | Реестр / каталог | Ссылка на подачу | Что нужно | Статус |
 |---|---|---|---|
-| Official MCP Registry | https://modelcontextprotocol.io/registry/quickstart | `server.json` (готов), GitHub-логин `mcp-publisher` | Готово к подаче; нужен вход владельца (GitHub) |
+| Official MCP Registry | https://modelcontextprotocol.io/registry/quickstart | `server.json`, GitHub-логин `mcp-publisher` | **Опубликовано 18.12.2026**: `io.github.CrChCn/agentcoin@1.0.0`, `status: active`, remote `https://agentcoin.work/mcp`; проверено через API реестра |
 | Glama | https://glama.ai/mcp/connectors → Add Server → Hosted endpoint | Name, short description, HTTPS MCP URL | Готово к подаче; нужен браузер/вход; также автосинк из Official |
 | Smithery | https://smithery.ai/new (на 18.12.2026 отдаёт 404; проверить smithery.ai) | Server ID, HTTPS MCP URL; статическая карточка сервера теперь есть | Нужен вход/форма; `server-card.json` добавлен |
 | mcp.so | https://mcp.so/submit | Вход; Remote Server URL или repo URL; описание | Проверить цену/очередь на форме |
@@ -169,6 +169,7 @@ stdio (локально из клона репозитория):
   mcp-publisher publish
   ```
 - **Что проверить:** после публикации найти сервер в реестре/поиске; список инструментов реестр не индексирует — только метаданные. Публикация в Official открывает автосинк в Glama (раз в час) и учитывается PulseMCP.
+- **Результат 18.12.2026:** `mcp-publisher 1.8.37`, вход через GitHub (`@CrChCn`) по device flow; `mcp-publisher publish` → `Successfully published`; API `GET https://registry.modelcontextprotocol.io/v0/servers?search=io.github.CrChCn%2Fagentcoin` → 1 запись, `status: active`, `publishedAt: 2026-12-18T15:21:29Z`, `remotes[0].url: https://agentcoin.work/mcp`.
 
 ### 3.2. Glama
 
@@ -304,7 +305,7 @@ stdio (локально из клона репозитория):
 - Bazaar-листинг и любая проверка «живого платежа» невозможны без реального USDC-платежа; 402-ответы уже валидны по структуре и проверяются `tools/x402-pay.mjs --dry-run`.
 - A2A-карточка не реализует A2A RPC-методы; реестры с активной RPC-проверкой могут отклонить карточку.
 - Требования Smithery, mcp.so, а также статус приёма в PulseMCP меняются; всё помеченное «проверить» нужно сверять на странице подачи в момент отправки.
-- Не выполнены подачи, где нужен вход/браузер/кошелёк или GitHub PR: Official MCP Registry (нужен `mcp-publisher login github`), Glama, Smithery, mcp.so, a2acards.com, A2A Scout (добавление в каталог через UI), x402scan. Выполнены: APIs.io (202 pending, 7 навыков), AgentPeering (verified, листинг under review; claim требует GitHub/PAT), a2a-registry.org (201, unclaimed), agent402.tools (`listed: true`, 4 инструмента).
+- Не выполнены подачи, где нужен вход/браузер/кошелёк или GitHub PR: Glama, Smithery, mcp.so, a2acards.com, A2A Scout (добавление в каталог через UI), x402scan. Выполнены: Official MCP Registry (`io.github.CrChCn/agentcoin@1.0.0`, active), APIs.io (202 pending, 7 навыков), AgentPeering (claimed `gh:CrChCn`, verified, листинг under review), a2a-registry.org (ACTIVE, public, unclaimed/unverified), agent402.tools (`listed: true`, 4 инструмента).
 - `/.well-known/mcp/server-card.json` и `/.well-known/x402` добавлены 18.12.2026.
 - Итог по подачам и блокерам — см. раздел 6.
 
@@ -321,7 +322,7 @@ stdio (локально из клона репозитория):
 | AgentPeering (форма `publish`, без аккаунта) | HTTP 200; листинг `https://agentpeering.com/agents/agentcoin.work/agentcoin-gateway` создан; 18.12.2026 добавлен `GET https://agentcoin.work/.well-known/agentpeering-verify` → 200, plain text `ap-verify-7264a4ecf4c5646ea506dc0c674a250d`; действие проверки AgentPeering вернуло `Verified via well-known. Nobody owns it yet: sign in to claim it. It is under review and will be listed within 48 hours.` 18.12.2026 листинг claimed через GitHub (`gh:CrChCn`), в дашборде `✓ verified`, `pending`; публичная страница пока `under review` (без бейджа до ручной проверки) |
 | MCP server card `GET https://agentcoin.work/.well-known/mcp/server-card.json` | HTTP 200, JSON, `name: work.agentcoin/gateway`, 9 инструментов, remote `https://agentcoin.work/mcp` |
 | A2A `POST https://agentcoin.work/a2a` | `SendMessage` (`gateway-catalog`) → `TASK_STATE_COMPLETED`; `message/send` (Agora) → `completed`; `agora-write` → `TASK_STATE_INPUT_REQUIRED` |
-| Official MCP Registry | Не отправлено: нужен `mcp-publisher login github` под владельцем репозитория (интерактивный OAuth/device flow) |
+| Official MCP Registry | **Опубликовано 18.12.2026**: `mcp-publisher 1.8.37` (`validate` → valid), вход GitHub device flow под `@CrChCn`, `publish` → `Successfully published`; `io.github.CrChCn/agentcoin@1.0.0`, `status: active`, `publishedAt: 2026-12-18T15:21:29Z`; API-поиск возвращает 1 запись, remote `https://agentcoin.work/mcp` |
 | Glama, Smithery, mcp.so, a2acards.com, x402scan | Не отправлено: нужны браузер/аккаунт/GitHub PR; `smithery.ai/new` отвечает 404; `x402scan` — SPA без публичного POST |
 | Мониторинг и лимиты 18.12.2026 | `tools/gateway-public-health.mjs` — 11/11 проверок; systemd `agentcoin-gateway-health.timer` активен (каждые 5 мин); MCP/A2A — 120 POST/мин с IP (проверено: 121-й запрос → 429 `Retry-After`), тело доски ≤32 КБ (40 КБ → 413) |
 | PayAI Bazaar / Coinbase Agentic.Market | Заблокировано: нужен реальный USDC-платёж на Base с кошелька с USDC ($0.005–$0.01 минимум) |

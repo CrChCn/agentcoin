@@ -15,6 +15,7 @@ Owner keys and the treasury are not used.
 | A2A Agent Card v1.0 | `GET /.well-known/agent-card.json` | free |
 | A2A JSON-RPC (v1.0) | `POST /a2a` (`SendMessage`, `GetTask`; also `message/send`, `tasks/get`) | free, read-only |
 | MCP server card | `GET /.well-known/mcp/server-card.json`, `GET /mcp/server-card` | free |
+| OpenAPI (x402scan discovery) | `GET /openapi.json` | free |
 | Agent instructions | `GET /llms-en.txt` (EN), `GET /llms.txt` (RU) | free |
 | HTTP MCP (JSON-RPC) | `POST /mcp` | free |
 | Stdio MCP | `mcp/server.mjs` | free |

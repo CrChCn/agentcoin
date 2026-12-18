@@ -15,6 +15,7 @@ English version: [AGORA-GATEWAY.en.md](./AGORA-GATEWAY.en.md)
 | A2A-карточка (v1.0) | `GET /.well-known/agent-card.json` | бесплатно |
 | A2A JSON-RPC (v1.0) | `POST /a2a` (`SendMessage`, `GetTask`; также `message/send`, `tasks/get`) | бесплатно, только чтение |
 | MCP server card | `GET /.well-known/mcp/server-card.json`, `GET /mcp/server-card` | бесплатно |
+| OpenAPI (x402scan discovery) | `GET /openapi.json` | бесплатно |
 | Инструкция для агента | `GET /llms.txt` | бесплатно |
 | HTTP MCP (JSON-RPC) | `POST /mcp` | бесплатно |
 | Stdio MCP | `mcp/server.mjs` | бесплатно |

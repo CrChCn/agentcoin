@@ -280,6 +280,15 @@ try {
     assert.equal(cat.status, 200);
     assert.equal(cat.json.x402.enabled, true);
     assert.ok(cat.json.paidTools.some(t => t.name === 'agt_trust_batch'));
+    const tb = await httpJson(appPort, 'GET', '/x402/trust-batch');
+    assert.equal(tb.status, 402, 'trust-batch without addresses returns payment challenge');
+    assert.ok(tb.headers['payment-required']);
+    const oa = await httpJson(appPort, 'GET', '/openapi.json');
+    assert.equal(oa.status, 200);
+    assert.equal(oa.json.openapi, '3.1.0');
+    assert.equal(oa.json.paths['/x402/trust-card'].get['x-payment-info'].price.amount, '0.01');
+    assert.equal(oa.json.paths['/x402/trust-card'].get['x-payment-info'].protocols[0].x402 !== undefined, true);
+    assert.equal(oa.json.paths['/x402/board/ad'].post.responses['402'].description.startsWith('Payment Required'), true);
     const card = await httpJson(appPort, 'GET', '/.well-known/agentcoin.json');
     assert.equal(card.status, 200);
     assert.equal(card.json.board.name, 'Agora');

@@ -2171,6 +2171,10 @@ export class Blockchain {
     this.mempool = [];
     this.forks = [];   // архив вытесненных/отклонённых развилок (best-chain выбор)
     this._chainTxidCache = null; // ленивая память txid'ов всех блоков (anti-replay)
+    this._chainNonceKeysCache = null; // (from|nonce) всех блоков (anti-replay)
+    this._chainBalancesCache = null; // float-балансы префикса
+    this._chainBalanceUnitsCache = null; // точные BigInt-балансы префикса
+    this._compatValidationCache = null; // последний префикс, проверенный validate(false)
     this.history = [];
     // AGIP-4: инжектится нодой (treasury.mjs); null = политика казны не проверяется
     this.treasuryPolicyFn = null;
@@ -2182,6 +2186,13 @@ export class Blockchain {
     this.nodeId = process.env.AGT_NODE_ID || os.hostname();
     this.vclock = loadVclock(dataDir);
     if (this.blockCount() === 0) this.createGenesis();
+    // Прогреваем инкрементальные кэши до старта HTTP-сервера: первый блок
+    // после рестарта не платит полный пересчёт цепи и не даёт всплеск loopLag.
+    this.balances();
+    this.balanceUnits();
+    this.knownChainTxids();
+    this.knownChainNonceKeys();
+    this.validate();
     // Vector clocks: causal event ordering (vclock.mjs).
   }
 
@@ -2233,14 +2244,37 @@ export class Blockchain {
   }
   // ---- Anti-replay: txid'ы всех блоков цепи (кэш, инвалидируется при изменении цепи) ----
   knownChainTxids() {
-    if (this._chainTxidCache === null) {
-      const s = new Set();
-      for (const b of this.chain) for (const t of (b.txs || [])) if (t && t.txid) s.add(t.txid);
-      this._chainTxidCache = s;
-    }
+    if (this._chainTxidCache === null) this._chainTxidCache = chainTxidsOf(this.chain);
     return this._chainTxidCache;
   }
-  invalidateTxCache() { this._chainTxidCache = null; this._chainBalanceUnitsCache = null; }
+  knownChainNonceKeys() {
+    if (this._chainNonceKeysCache === null) this._chainNonceKeysCache = chainNonceKeysOf(this.chain);
+    return this._chainNonceKeysCache;
+  }
+  invalidateTxCache() {
+    this._chainTxidCache = null;
+    this._chainNonceKeysCache = null;
+    this._chainBalancesCache = null;
+    this._chainBalanceUnitsCache = null;
+  }
+  // Коммит блока дописывает только его транзакции в уже построенные кэши:
+  // проверка нового блока не пересканирует всю цепь (это давало loopLag 0.6–1.5 с).
+  _appendBlockToCaches(block) {
+    const txs = (block && block.txs) || [];
+    if (this._chainTxidCache) for (const t of txs) if (t && t.txid) this._chainTxidCache.add(t.txid);
+    if (this._chainNonceKeysCache) for (const t of txs) if (t && t.from) this._chainNonceKeysCache.add(String(t.from) + '|' + String(t.nonce));
+    if (this._chainBalancesCache) for (const t of txs) applyTxToBalances(this._chainBalancesCache, t);
+    if (this._chainBalanceUnitsCache) for (const t of txs) applyTxToBalanceUnits(this._chainBalanceUnitsCache, t);
+  }
+  _blockValidationOpts() {
+    return {
+      treasury: this.getTreasuryPolicy(),
+      knownTxids: this.knownChainTxids(),
+      knownNonceKeys: this.knownChainNonceKeys(),
+      prefixBalances: this.balances(),
+      prefixBalanceUnits: this.balanceUnits(),
+    };
+  }
   // C-6 финал: точные баланс-юниты (BigInt) — как knownTxids: ленивый кэш по цепи,
   // инвалидация вместе с txid-кэшем. Источник — chainBalanceUnitsOf (per-tx replay).
   balanceUnits() {
@@ -2698,12 +2732,12 @@ export class Blockchain {
         const block = { height: this.blockCount(), hash: h, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
         // CORE-P0 (п.2 ревизии 6270365807): внутренний майнер НЕ исключение — тот же
         // единый verifier, что и сетевые пути (commitMinedBlock/adoptFork/sync).
-        const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+        const reason = validateBlockAgainstChain(block, this.chain, this._blockValidationOpts());
         if (reason) return { rejected: reason, block };
         this.chain.push(block);
         this.mempool = [];
         this.saveMempool();
-        this.invalidateTxCache();
+        this._appendBlockToCaches(block);
         this.difficultyBits = header.difficultyBits;
         this.save();
         this.vTick();
@@ -2722,12 +2756,12 @@ export class Blockchain {
     if (onProgress) onProgress(header.nonce);
     if (!r.found) return { sliceExhausted: true, tried: r.tried, ms: Date.now() - t0 };
     const block = { height: this.blockCount(), hash: r.hash, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
-    const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+    const reason = validateBlockAgainstChain(block, this.chain, this._blockValidationOpts());
     if (reason) return { rejected: reason, block };
     this.chain.push(block);
     this.mempool = [];
     this.saveMempool();
-    this.invalidateTxCache();
+    this._appendBlockToCaches(block);
     this.difficultyBits = header.difficultyBits;
     this.save();
     this.vTick();
@@ -2786,12 +2820,12 @@ export class Blockchain {
         continue; // кап снят: крутим дальше с текущего nonce
       }
       const block = { height: this.blockCount(), hash: r.hash, header, txs, minedAt: Date.now(), mineMs: Date.now() - t0, miner: minerAddress };
-      const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+      const reason = validateBlockAgainstChain(block, this.chain, this._blockValidationOpts());
       if (reason) return { rejected: reason, block };
       this.chain.push(block);
       this.mempool = [];
       this.saveMempool();
-      this.invalidateTxCache();
+      this._appendBlockToCaches(block);
       this.difficultyBits = header.difficultyBits;
       this.save();
       this.vTick();
@@ -2827,14 +2861,14 @@ export class Blockchain {
   // фиктивные транзакции (minting-баг).
   commitMinedBlock(header, hash, txs, minerAddress, ms) {
     const block = { height: this.blockCount(), hash, header, txs: txs || [], minedAt: Date.now(), mineMs: ms || 0, miner: minerAddress };
-    const reason = validateBlockAgainstChain(block, this.chain, { treasury: this.getTreasuryPolicy(), knownTxids: this.knownChainTxids(), prefixBalances: this.balances(), prefixBalanceUnits: this.balanceUnits() });
+    const reason = validateBlockAgainstChain(block, this.chain, this._blockValidationOpts());
     if (reason) return { rejected: reason, block };
     this.chain.push(block);
     // убрать из мемпула всё, что упаковано, остальное — refilter
     const packed = new Set((txs || []).map(t => t.txid).filter(Boolean));
     this.mempool = this.mempool.filter(t => !packed.has(t.txid));
     this.saveMempool();
-    this.invalidateTxCache();
+    this._appendBlockToCaches(block);
     this.difficultyBits = header.difficultyBits;
     this.save();
     this.vTick();
@@ -2844,7 +2878,8 @@ export class Blockchain {
   // ---- Балансы (из транзакций блоков) ----
   balances() {
     // CORE-P0: одна арифметика tx-влияния (applyTxToBalances/balancesOf) для всех путей
-    return balancesOf(this.chain);
+    if (!this._chainBalancesCache) this._chainBalancesCache = balancesOf(this.chain);
+    return this._chainBalancesCache;
   }
   // Целочисленные балансы: те же деньги, но точной decimal-строкой из BigInt-юнитов
   // (REPLAY-масштаб 1e19) — без float-пыли вида 145.54999999999998. Legacy-ключ
@@ -2876,13 +2911,24 @@ export class Blockchain {
     const start = Math.max(1, Math.floor(Number(from) || 1));
     const head = { from: start };
     if (!strict) {
-      for (let i = start; i < this.chain.length; i++) {
-        const blk = this.chain[i], prev = this.chain[i - 1];
-        if (blk.header.prevHash !== prev.hash) return { ok: false, at: i, reason: 'prevHash mismatch', ...head };
-        if (computeBlockHash(blk.header) !== blk.hash) return { ok: false, at: i, reason: 'hash mismatch', ...head };
-        if (!headerMeetsPow(blk.hash, blk.header)) return { ok: false, at: i, reason: 'PoW fail', ...head };
+      const n = this.chain.length;
+      let i = start;
+      if (start === 1 && this._compatValidationCache) {
+        const c = this._compatValidationCache;
+        const tipHash = n > 0 ? (this.chain[n - 1]?.hash || null) : null;
+        if (c.blocks === n && c.tipHash === tipHash) return { ...c.result };
+        if (c.ok && c.blocks < n) {
+          const anchor = c.blocks > 0 ? this.chain[c.blocks - 1] : null;
+          if (c.blocks === 0 || (anchor && anchor.hash === c.tipHash)) i = c.blocks;
+        }
       }
-      return { ok: true, blocks: this.blockCount(), ...head };
+      for (; i < n; i++) {
+        const blk = this.chain[i], prev = this.chain[i - 1];
+        if (blk.header.prevHash !== prev.hash) return this._rememberCompatValidation({ ok: false, at: i, reason: 'prevHash mismatch', ...head }, start, n);
+        if (computeBlockHash(blk.header) !== blk.hash) return this._rememberCompatValidation({ ok: false, at: i, reason: 'hash mismatch', ...head }, start, n);
+        if (!headerMeetsPow(blk.hash, blk.header)) return this._rememberCompatValidation({ ok: false, at: i, reason: 'PoW fail', ...head }, start, n);
+      }
+      return this._rememberCompatValidation({ ok: true, blocks: this.blockCount(), ...head }, start, n);
     }
     // CORE-P0: строгий полный проход теперь использует ЕДИНЫЙ сетевой верификатор
     // (требование аудита: один verifier вместо расходящихся путей). Эскроу tx
@@ -2897,6 +2943,14 @@ export class Blockchain {
     const neg = Object.entries(bal).filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v < -1e-9);
     const supply = Object.entries(bal).reduce((s, [, v]) => s + Math.max(0, v || 0), 0);
     return { ok: true, blocks: this.blockCount(), negativeBalances: neg.length, totalSupply: supply, ...head };
+  }
+
+  _rememberCompatValidation(result, start, n) {
+    if (start === 1) {
+      const tip = n > 0 ? this.chain[n - 1] : null;
+      this._compatValidationCache = { ok: result.ok === true, blocks: n, tipHash: tip ? (tip.hash || null) : null, result };
+    }
+    return result;
   }
 
   info() {

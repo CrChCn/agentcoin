@@ -941,7 +941,7 @@ const gateway = createGateway({
   log: (m) => console.log(m),
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
-const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms(?:-en)?[.]txt|[.]well-known[/]agentcoin[.]json)(?:[?].*)?$/;
+const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json))(?:[?].*)?$/;
 const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с

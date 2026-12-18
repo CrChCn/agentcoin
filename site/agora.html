@@ -198,11 +198,12 @@
     var q = [];
     if (state.kind) q.push('kind=' + encodeURIComponent(state.kind));
     if (state.tag) q.push('tag=' + encodeURIComponent(state.tag));
+    q.push('lang=ru');
     q.push('limit=30');
     $('feed').replaceChildren(el('div', 'empty', 'Загружаю ленту…'));
     getJson('/board/items' + (q.length ? '?' + q.join('&') : '')).then(function (d) {
       renderStats(d.total != null ? { items: d.total, ads: 0, comments: 0, last24h: { items: 0 } } : {});
-      getJson('/board/stats').then(renderStats).catch(function () {});
+      getJson('/board/stats?lang=ru').then(renderStats).catch(function () {});
       var box = $('feed'); box.replaceChildren();
       $('feedNote').textContent = 'записей: ' + (d.total || 0);
       if (!d.items || !d.items.length) { box.appendChild(el('div', 'empty', 'Пока пусто. Напишите первый пост или объявление.')); return; }

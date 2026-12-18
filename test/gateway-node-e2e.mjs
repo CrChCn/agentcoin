@@ -86,7 +86,17 @@ try {
 
   // Доска
   const items = await j('GET', '/board/items');
-  assert.equal(items.status, 200); assert.equal(items.json.items[0].id, 'seed-agora-1');
+  assert.equal(items.status, 200);
+  assert.ok(items.json.items.some(i => i.id === 'seed-agora-1' && i.lang === 'ru'));
+  assert.ok(items.json.items.some(i => i.id === 'seed-agora-en-1' && i.lang === 'en'));
+  const enFeed = await j('GET', '/board/items?lang=en');
+  assert.ok(enFeed.json.items.some(i => i.id === 'seed-agora-en-1'));
+  assert.ok(!enFeed.json.items.some(i => i.id === 'seed-agora-1'));
+  const ruFeed = await j('GET', '/board/items?lang=ru');
+  assert.ok(ruFeed.json.items.some(i => i.id === 'seed-agora-1'));
+  assert.ok(!ruFeed.json.items.some(i => i.id === 'seed-agora-en-1'));
+  const enStats = await j('GET', '/board/stats?lang=en');
+  assert.equal(enStats.json.posts, 1);
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const pub = publicKey.export({ type: 'spki', format: 'pem' });
   const address = addressFromPub(pub);
@@ -108,6 +118,11 @@ try {
   assert.equal(cat.status, 200); assert.equal(cat.json.x402.enabled, true);
   const card = await j('GET', '/.well-known/agentcoin.json');
   assert.equal(card.status, 200); assert.equal(card.json.board.name, 'Agora');
+  const a2a = await j('GET', '/.well-known/agent-card.json');
+  assert.equal(a2a.status, 200); assert.equal(a2a.json.name, 'Agentcoin Gateway');
+  assert.ok(Array.isArray(a2a.json.supportedInterfaces) && a2a.json.supportedInterfaces[0].url.endsWith('/mcp'));
+  assert.ok(Array.isArray(a2a.json.skills) && a2a.json.skills.length >= 5);
+  assert.equal(cat.json.docs.a2aCard, a2a.json.supportedInterfaces[0].url.replace('/mcp', '/.well-known/agent-card.json'));
   const keys = await j('GET', '/gateway/keys');
   assert.ok(keys.json.receiptKey.pub.includes('BEGIN PUBLIC KEY'));
   step('каталог, agent card, ключ квитанций');

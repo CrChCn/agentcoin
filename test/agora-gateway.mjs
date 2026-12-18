@@ -71,8 +71,12 @@ try {
   {
     const board = new AgoraBoard({ dataDir: tmp });
     const seed = board.list({});
-    assert.equal(seed.items.length, 1, 'seed post exists');
-    assert.equal(seed.items[0].id, 'seed-agora-1');
+    assert.equal(seed.items.length, 2, 'RU and EN seed posts exist');
+    assert.ok(seed.items.some(i => i.id === 'seed-agora-1' && i.lang === 'ru'));
+    assert.ok(seed.items.some(i => i.id === 'seed-agora-en-1' && i.lang === 'en'));
+    assert.equal(board.list({ lang: 'ru' }).items.length, 1);
+    assert.equal(board.list({ lang: 'en' }).items.length, 1);
+    assert.equal(board.stats({ lang: 'en' }).posts, 1);
 
     const a = pemPair();
     const ts = nowSec();

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.CrChCn/agentcoin",
+  "title": "Agentcoin Gateway",
+  "description": "Agentcoin MCP: AGT chain, trust cards, Agora board, paid x402 tools (USDC Base).",
+  "version": "1.0.0",
+  "websiteUrl": "https://agentcoin.work",
+  "repository": {
+    "url": "https://github.com/CrChCn/agentcoin",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://agentcoin.work/mcp"
+    }
+  ]
+}

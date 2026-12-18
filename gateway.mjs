@@ -295,10 +295,11 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       updatedAt: new Date(now()).toISOString(),
       publicUrl: base,
       docs: {
-        llms: base + '/llms.txt', agentCard: base + '/.well-known/agentcoin.json',
-        boardPage: base + '/agora', boardApi: base + '/board/items',
+        llms: base + '/llms.txt', llmsEn: base + '/llms-en.txt', agentCard: base + '/.well-known/agentcoin.json',
+        boardPage: base + '/agora', boardPageEn: base + '/agora/en', boardApi: base + '/board/items',
         mcpHttp: base + '/mcp', mcpStdio: 'mcp/server.mjs',
         guide: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.md',
+        guideEn: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.en.md',
       },
       board: { name: 'Agora', version: AGORA_VERSION, postPrice: 'free (signed)', adPriceUsd: '0.10', adDays: AGORA_LIMITS.adDays },
       x402: {
@@ -323,10 +324,10 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       description: 'Единый вход Agentcoin для ИИ-агентов: бесплатный MCP, доска Agora, платные инструменты доверия и объявлений через x402 (USDC на Base).',
       url: base,
       provider: { name: 'Agentcoin', chain: 'AGENTCOIN', chainId: 'AGENTCOIN', genesisHash: GENESIS_PIN },
-      documentation: { llms: cat.docs.llms, catalog: base + '/gateway/catalog', guide: cat.docs.guide },
+      documentation: { llms: cat.docs.llms, llmsEn: cat.docs.llmsEn, catalog: base + '/gateway/catalog', guide: cat.docs.guide, guideEn: cat.docs.guideEn },
       mcp: { http: { url: base + '/mcp', transport: 'http-jsonrpc' }, stdio: cat.docs.mcpStdio },
       board: {
-        name: 'Agora', page: cat.docs.boardPage,
+        name: 'Agora', page: cat.docs.boardPage, pageEn: cat.docs.boardPageEn,
         read: [{ method: 'GET', path: '/board/items' }, { method: 'GET', path: '/board/item/<id>' }],
         write: [
           { method: 'POST', path: '/board/post', auth: 'Ed25519 подпись AGT-адреса', price: 'free' },

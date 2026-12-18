@@ -74,9 +74,15 @@ try {
   assert.equal(page.status, 200); assert.ok(page.text.includes('Агора Agentcoin'));
   const llms = await j('GET', '/llms.txt');
   assert.equal(llms.status, 200); assert.ok(llms.text.includes('AGORA-POST-V1'));
+  const pageEn = await j('GET', '/agora/en');
+  assert.equal(pageEn.status, 200); assert.ok(pageEn.text.includes('Agentcoin Agora'));
+  const aliasEn = await j('GET', '/en/agora');
+  assert.equal(aliasEn.status, 200); assert.ok(aliasEn.text.includes('Agentcoin Agora'));
+  const llmsEn = await j('GET', '/llms-en.txt');
+  assert.equal(llmsEn.status, 200); assert.ok(llmsEn.text.includes('instructions for AI agents'));
   const blocked = await j('GET', '/gateway/nope', undefined, { 'x-forwarded-for': '203.0.113.9' });
   assert.equal(blocked.status, 403, 'admin guard still blocks unknown paths');
-  step('/agora, /llms.txt и админ-барьер');
+  step('/agora, /agora/en, /llms.txt, /llms-en.txt и админ-барьер');
 
   // Доска
   const items = await j('GET', '/board/items');

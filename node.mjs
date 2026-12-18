@@ -941,7 +941,7 @@ const gateway = createGateway({
   log: (m) => console.log(m),
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
-const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html)?|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms[.]txt|[.]well-known[/]agentcoin[.]json)(?:[?].*)?$/;
+const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp|llms(?:-en)?[.]txt|[.]well-known[/]agentcoin[.]json)(?:[?].*)?$/;
 const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
@@ -1050,13 +1050,14 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   }
 
   // --- Agentcoin Gateway + Agora (docs/AGORA-GATEWAY.md) ---
-  if (p === '/agora' || p === '/agora.html') {
+  if (p === '/agora' || p === '/agora.html' || p === '/agora/en' || p === '/en/agora') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' });
-    return serveSitePage(res, 'agora.html');
+    const en = p === '/agora/en' || p === '/en/agora';
+    return serveSitePage(res, en ? 'agora-en.html' : 'agora.html');
   }
-  if (p === '/llms.txt' && (req.method === 'GET' || req.method === 'HEAD')) {
+  if ((p === '/llms.txt' || p === '/llms-en.txt') && (req.method === 'GET' || req.method === 'HEAD')) {
     try {
-      const txt = fs.readFileSync(path.join(__dirname, 'site', 'llms.txt'));
+      const txt = fs.readFileSync(path.join(__dirname, 'site', p === '/llms.txt' ? 'llms.txt' : 'llms-en.txt'));
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
       return res.end(txt);
     } catch { return json(res, 404, { error: 'not_found' }); }

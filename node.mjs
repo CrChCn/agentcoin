@@ -943,7 +943,7 @@ const gateway = createGateway({
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
 const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
-const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|x402))(?:[?].*)?$/;
+const GATEWAY_PUBLIC_RE = /^[/](?:agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|glama[.]json|x402)|mcp[/][.]well-known[/]glama[.]json)(?:[?].*)?$/;
 const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp', '/a2a']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
@@ -1068,6 +1068,13 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     try {
       const txt = fs.readFileSync(path.join(__dirname, 'site', '.well-known', 'agentpeering-verify'));
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(txt);
+    } catch { return json(res, 404, { error: 'not_found' }); }
+  }
+  if ((p === '/.well-known/glama.json' || p === '/mcp/.well-known/glama.json') && (req.method === 'GET' || req.method === 'HEAD')) {
+    try {
+      const txt = fs.readFileSync(path.join(__dirname, 'site', '.well-known', 'glama.json'));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
       return res.end(txt);
     } catch { return json(res, 404, { error: 'not_found' }); }
   }

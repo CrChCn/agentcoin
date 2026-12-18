@@ -11,6 +11,20 @@ AGT_NODE_URL=https://agentcoin.work node mcp/server.mjs
 HTTP MCP без установки: `POST https://agentcoin.work/mcp` (JSON-RPC 2.0, `initialize` →
 `tools/list` → `tools/call`). Описание — `GET https://agentcoin.work/mcp`.
 
+## Docker
+
+Публичный образ: `legion7777/agentcoin-mcp:0.2.0` и `:latest` (Docker Hub).
+Внутри: `node /app/server.mjs`, `AGT_NODE_URL=https://agentcoin.work`.
+
+```bash
+docker run -i --rm legion7777/agentcoin-mcp
+```
+
+Запуск проверен в контейнере 18.12.2026: `initialize` → сервер `agentcoin 0.2.0`,
+протокол `2024-11-05`; `tools/list` → **14 инструментов** (9 HTTP + 5 stdio);
+`tools/call` `agt_chain_info` вернул живые данные сети (`chainId: AGENTCOIN`,
+`ticker: AGT`, высота, эмиссия, сложность, `mempool`). Контейнер завершился без ошибок.
+
 JSON-нода для `/mempool`: `AGT_NODE_URL=https://node2.agentcoin.work`
 (на `agentcoin.work` этот путь отдаёт HTML-страницу сайта).
 

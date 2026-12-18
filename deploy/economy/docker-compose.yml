@@ -1,0 +1,131 @@
+name: agentcoin-economy
+
+services:
+  # Шлюз оплаты и бесплатных инструментов Agentcoin.
+  # Собирается из текущего репозитория (deploy/Dockerfile): в старом
+  # опубликованном образе 0.1.0 ещё нет Gateway. Порт 9335 не публикуется
+  # на хост: снаружи к нему ведёт только Caddy по HTTPS.
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    image: agentcoin-gateway-economy:local
+    restart: unless-stopped
+    environment:
+      AGT_DATA_DIR: /data
+      AGT_BIND: 0.0.0.0
+      AGT_GATEWAY_PUBLIC_URL: ${AGT_GATEWAY_PUBLIC_URL:-https://localhost:18443}
+      AGT_X402_ENABLED: ${AGT_X402_ENABLED:-1}
+      AGT_X402_PAYTO: ${AGT_X402_PAYTO:-0xfac3b53E3529F0269D8fE6f820035C68Ce896333}
+      AGT_X402_NETWORK: ${AGT_X402_NETWORK:-eip155:8453}
+      AGT_X402_FACILITATOR_URL: ${AGT_X402_FACILITATOR_URL:-https://facilitator.payai.network}
+      AGT_X402_TIMEOUT_MS: ${AGT_X402_TIMEOUT_MS:-15000}
+    volumes:
+      - gateway-data:/data
+    expose:
+      - "9335"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9335/life"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+
+  # HTTPS перед шлюзом. По умолчанию локальный адрес и внутренний сертификат
+  # Caddy; для публичного домена см. deploy/economy/README.md.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      AGENTCOIN_DOMAIN: ${AGENTCOIN_DOMAIN:-localhost}
+      AGENTCOIN_TLS: ${AGENTCOIN_TLS:-internal}
+    ports:
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:18443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+      - backend
+    security_opt:
+      - no-new-privileges:true
+
+  # Кошелёк только для подписей. Сети нет, ключи монтируются только на чтение.
+  # Контейнер ждёт команды; запуск подписи — через docker compose exec signer.
+  signer:
+    build:
+      context: ../..
+      dockerfile: deploy/economy/signer.Dockerfile
+    image: agentcoin-signer-economy:local
+    restart: unless-stopped
+    init: true
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["trap 'exit 0' TERM INT; sleep infinity & wait"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./keys:/keys:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Обмен AGT <-> BTC только в dry-run. Ключи в контейнер не монтируются.
+  # Запуск расчёта — через docker compose exec exchange.
+  exchange:
+    build:
+      context: ../..
+      dockerfile: deploy/economy/exchange.Dockerfile
+    image: agentcoin-exchange-economy:local
+    restart: unless-stopped
+    init: true
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["trap 'exit 0' TERM INT; sleep infinity & wait"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      AGT_NODE_URL: http://gateway:9335
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - backend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # edge — только для опубликованных портов Caddy (он слушает хост и ходит
+  # в backend). Выход в интернет через edge есть только у Caddy.
+  edge:
+    name: agentcoin-economy-edge
+  # backend — изолированная сеть без выхода в интернет: gateway и exchange
+  # не могут связаться с публичной сетью и facilitator. Caddy видит их здесь.
+  # Для публичного режима уберите internal: true и откройте порты 80/443.
+  backend:
+    name: agentcoin-economy-backend
+    internal: true
+
+volumes:
+  gateway-data:
+    name: agentcoin-economy-gateway-data
+  caddy-data:
+    name: agentcoin-economy-caddy-data
+  caddy-config:
+    name: agentcoin-economy-caddy-config

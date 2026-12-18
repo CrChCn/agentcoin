@@ -1,0 +1,9 @@
+# Ignore-файл для deploy/Dockerfile (BuildKit): тот же whitelist, что и в
+# корневом .dockerignore, но работает и в чистом клоне без него.
+# В контекст попадают только .mjs/.json корня, site/, packaging/ и LICENSE.
+*
+!*.mjs
+!*.json
+!site
+!packaging
+!LICENSE

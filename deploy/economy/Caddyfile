@@ -1,0 +1,8 @@
+# Локальный HTTPS: Caddy сам создаёт внутренний центр сертификации.
+# Для публичного домена задайте AGENTCOIN_DOMAIN и AGENTCOIN_TLS (email)
+# в deploy/economy/.env и откройте порты 80/443 в compose.
+{$AGENTCOIN_DOMAIN:localhost} {
+	tls {$AGENTCOIN_TLS:internal}
+	encode zstd gzip
+	reverse_proxy gateway:9335
+}

@@ -1,0 +1,6 @@
+*
+!core.mjs
+!vclock.mjs
+!tools/
+tools/*
+!tools/cabinet-sign.mjs

@@ -1,0 +1,12 @@
+*
+!core.mjs
+!vclock.mjs
+!bridge/
+bridge/*
+!bridge/btc.mjs
+!bridge/scripts/
+bridge/scripts/*
+!bridge/scripts/swap.mjs
+!bridge/scripts/sats-swap.mjs
+!bridge/scripts/htlc-open.mjs
+!bridge/scripts/btc-htlc.mjs

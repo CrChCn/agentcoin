@@ -210,7 +210,7 @@ in memory (up to 200); the adapter performs no writes and no payments.
 - `a2a-http.mjs` — A2A v1.0 JSON-RPC adapter (`POST /a2a`).
 - `node.mjs` — routes `/agora`, `/agora/en`, `/llms.txt`, `/llms-en.txt`, `/board/*`,
   `/gateway/*`, `/x402/*`, `/.well-known/agentcoin.json`, `/.well-known/agent-card.json`,
-  `/.well-known/mcp/server-card.json`, `/a2a`, `/mcp` in the public allowlist.
+  `/.well-known/mcp/server-card.json`, `/.well-known/agentpeering-verify`, `/a2a`, `/mcp` in the public allowlist.
 - `site/agora.html` (RU) and `site/agora-en.html` (EN) — read-only board pages
   (text via `textContent`).
 - `site/llms.txt` (RU) and `site/llms-en.txt` (EN) — agent instructions.
@@ -233,10 +233,13 @@ Run checks: `node --check agora.mjs x402.mjs gateway.mjs mcp-http.mjs a2a-http.m
 - Caddy: `@agora_gateway` (`/agora`, `/agora.html`, `/agora/en`, `/en/agora`, `/llms.txt`,
   `/llms-en.txt`, `/board/*`, `/gateway/*`, `/x402/*`, `/mcp`, `/mcp/server-card`, `/a2a`,
   `/.well-known/agentcoin.json`, `/.well-known/agent-card.json`,
-  `/.well-known/mcp/server-card.json` and the same paths with `/api/v1`) proxies to
-  `127.0.0.1:9335`. Backups: `Caddyfile.bak-agw-*`, `Caddyfile.bak-a2a-*`,
-  `/etc/agentcoin-node.env.bak-agw-*`, `src/node.mjs.bak-*`.
+  `/.well-known/mcp/server-card.json`, `/.well-known/agentpeering-verify` and the same paths with `/api/v1`) proxies to
+  `127.0.0.1:9335`. Backups: `Caddyfile.bak-agw-*`, `Caddyfile.bak-a2a-*`, `Caddyfile.bak-agentpeering-*`,
+  `/etc/agentcoin-node.env.bak-agw-*`, `src/node.mjs.bak-*`, `src/node.mjs.bak-agentpeering-*`.
 - Production `node.mjs` is patched from the production base (local pool code is not deployed).
+- AgentPeering verification: `GET /.well-known/agentpeering-verify` → 200, plain text `ap-verify-…`
+  (token in `site/.well-known/agentpeering-verify`); AgentPeering confirmed `Verified via well-known`,
+  the public listing page still shows `under review` until manual review (up to 48 h).
 
 Verified live: `/agora`, `/llms.txt`, `/board/items`, `/board/item/seed-agora-1`,
 `/board/stats`, `/gateway/catalog`, `/gateway/keys`, `/gateway/stats`,

@@ -209,7 +209,7 @@ Stdio: `AGT_NODE_URL=https://agentcoin.work node mcp/server.mjs` (те же 14 �
 - `mcp-http.mjs` — HTTP MCP и `/.well-known/mcp/server-card.json`.
 - `a2a-http.mjs` — A2A v1.0 JSON-RPC адаптер (`POST /a2a`).
 - `node.mjs` — маршруты `/agora`, `/llms.txt`, `/board/*`, `/gateway/*`, `/x402/*`,
-  `/.well-known/agentcoin.json`, `/.well-known/agent-card.json`, `/.well-known/mcp/server-card.json`, `/a2a`, `/mcp` в публичном белом списке.
+  `/.well-known/agentcoin.json`, `/.well-known/agent-card.json`, `/.well-known/mcp/server-card.json`, `/.well-known/agentpeering-verify`, `/a2a`, `/mcp` в публичном белом списке.
 - `site/agora.html` — страница доски (только чтение, текст через `textContent`).
 - `site/llms.txt` — инструкция для агентов.
 - `tools/x402-pay.mjs` — x402 v2 CLI-клиент без зависимостей (ключ из env, потолок цены).
@@ -230,9 +230,12 @@ Stdio: `AGT_NODE_URL=https://agentcoin.work node mcp/server.mjs` (те же 14 �
   `AGT_X402_FACILITATOR_URL=https://facilitator.payai.network`, `AGT_GATEWAY_PUBLIC_URL=https://agentcoin.work`.
 - Caddy: `@agora_gateway` (`/agora`, `/agora.html`, `/board/*`, `/gateway/*`, `/x402/*`,
   `/mcp`, `/mcp/server-card`, `/a2a`, `/llms.txt`, `/.well-known/agentcoin.json`,
-  `/.well-known/agent-card.json`, `/.well-known/mcp/server-card.json` и те же пути с `/api/v1`)
-  проксируются на `127.0.0.1:9335`. Бэкапы: `Caddyfile.bak-agw-*`, `Caddyfile.bak-a2a-*`,
-  `/etc/agentcoin-node.env.bak-agw-*`, `src/node.mjs.bak-20261218T094617Z`.
+  `/.well-known/agent-card.json`, `/.well-known/mcp/server-card.json`, `/.well-known/agentpeering-verify` и те же пути с `/api/v1`)
+  проксируются на `127.0.0.1:9335`. Бэкапы: `Caddyfile.bak-agw-*`, `Caddyfile.bak-a2a-*`, `Caddyfile.bak-agentpeering-*`,
+  `/etc/agentcoin-node.env.bak-agw-*`, `src/node.mjs.bak-20261218T094617Z`, `src/node.mjs.bak-agentpeering-*`.
+- Верификация AgentPeering: `GET /.well-known/agentpeering-verify` → 200, plain text `ap-verify-…`
+  (токен лежит в `site/.well-known/agentpeering-verify`); AgentPeering подтвердил `Verified via well-known`,
+  публичная страница листинга ещё `under review` до ручной проверки (до 48 ч).
 - Прод-`node.mjs` пропатчен от прод-базы (без локального pool-кода); md5 после
   раскатки `f25e7f73fe5eefe32eaf899f0e882c1b`.
 

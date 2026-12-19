@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/wagt/index.html site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js)
+FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/wagt/index.html site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js site/vpn.html)
 # каталоги копируются целиком (словари английской версии страниц)
 DIRS=(site/assets/i18n)
 

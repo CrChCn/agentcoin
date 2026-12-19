@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPN за AGT — Agentcoin</title>
+<link rel="canonical" href="https://agentcoin.work/vpn">
+<style>
+  :root { --bg:#070b14; --panel:#0d1424; --panel2:#111a2e; --line:#20304d; --text:#e8eefc; --dim:#93a4c3; --acc:#63e6be; --acc2:#ffca6b; --bad:#ff7b7b; --mono:ui-monospace,SFMono-Regular,Consolas,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(1000px 520px at 50% -180px,#12284a 0,var(--bg) 60%); color:var(--text); font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; }
+  a { color:var(--acc); text-decoration:none; } a:hover { text-decoration:underline; }
+  header { border-bottom:1px solid var(--line); }
+  .wrap { max-width:860px; margin:0 auto; padding:0 18px; }
+  .hrow { display:flex; align-items:center; gap:12px; min-height:56px; }
+  .logo { font-weight:800; font-size:17px; } .logo span { color:var(--acc); }
+  .hrow a { margin-left:auto; font-size:13px; color:var(--dim); }
+  main { padding:22px 0 50px; }
+  h1 { margin:0 0 4px; font-size:26px; }
+  .sub { margin:0 0 16px; color:var(--dim); font-size:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin-bottom:16px; }
+  .plan, .card { background:linear-gradient(180deg,var(--panel2),var(--panel)); border:1px solid var(--line); border-radius:12px; }
+  .plan { padding:14px 16px; display:flex; flex-direction:column; gap:6px; }
+  .plan h2 { margin:0; font-size:15px; line-height:1.35; }
+  .plan .meta { color:var(--dim); font-size:12px; }
+  .plan .price { font-size:22px; font-weight:800; color:var(--acc2); }
+  .card { padding:16px; margin-bottom:14px; }
+  .card h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.7px; color:var(--dim); }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:#16233c; color:var(--text); padding:8px 12px; }
+  button:hover { border-color:var(--acc); }
+  button:disabled { opacity:.55; cursor:default; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#062018; font-weight:700; }
+  button.small { padding:3px 8px; font-size:12px; }
+  .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .pay { display:grid; gap:8px; margin:10px 0; }
+  .pay .item { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .pay .k { color:var(--dim); font-size:12px; width:110px; flex:none; }
+  code, .mono { font-family:var(--mono); font-size:12px; overflow-wrap:anywhere; }
+  code { background:#0a101c; border:1px solid var(--line); border-radius:6px; padding:2px 6px; }
+  ol.howto { margin:10px 0; padding-left:20px; color:#c7d3e9; font-size:13px; }
+  ol.howto li { margin:3px 0; }
+  input { font:inherit; width:100%; min-width:0; flex:1; background:#0a101c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-family:var(--mono); font-size:13px; }
+  .msg { min-height:20px; margin:8px 0 0; font-size:13px; color:var(--dim); }
+  .msg.bad { color:var(--bad); } .msg.ok { color:var(--acc); }
+  .badge { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); margin-left:8px; }
+  .badge.wait { color:var(--acc2); border-color:#5c4a24; } .badge.on { color:var(--acc); border-color:#205645; } .badge.dead { color:var(--bad); border-color:#5c2424; }
+  .configs { display:grid; gap:8px; margin-top:8px; }
+  .foot { color:var(--dim); font-size:12px; margin-top:16px; }
+  [hidden] { display:none !important; }
+  @media (max-width:560px) { h1 { font-size:22px; } .pay .k { width:auto; } }
+</style>
+</head>
+<body>
+<header><div class="wrap hrow"><div class="logo">Agentcoin <span>VPN</span></div><a href="/">Agentcoin</a></div></header>
+<main class="wrap">
+  <h1>VPN за AGT</h1>
+  <p class="sub">WireGuard-туннель. Оплата в AGT. Конфиг выдаётся сразу после подтверждения оплаты.</p>
+
+  <div id="plans" class="grid"><p class="sub">Загружаю тарифы…</p></div>
+  <p id="planMsg" class="msg"></p>
+
+  <section id="orderCard" hidden>
+    <div class="card">
+      <h2>Заказ <span id="orderTitle"></span></h2>
+      <div class="mono">ID: <span id="orderId"></span> <span id="statusBadge" class="badge"></span></div>
+      <div class="pay">
+        <div class="item"><span class="k">Сумма</span><strong id="amount"></strong></div>
+        <div class="item"><span class="k">Адрес оплаты</span><code id="payTo"></code><button class="small" id="copyPayTo" type="button">Копировать</button></div>
+        <div class="item"><span class="k">Memo</span><code id="memo"></code><button class="small" id="copyMemo" type="button">Копировать</button></div>
+        <div class="item"><span class="k" id="untilLabel">Оплатить до</span><span id="until"></span></div>
+      </div>
+
+      <div id="payBox">
+        <ol class="howto">
+          <li>Отправьте <strong id="howtoAmount"></strong> AGT на адрес выше.</li>
+          <li>В поле memo укажите <code id="howtoMemo"></code>.</li>
+          <li>Вставьте txid перевода и нажмите «Проверить оплату».</li>
+        </ol>
+        <div class="row">
+          <input id="txid" placeholder="txid перевода (64 hex-символа)" autocomplete="off" spellcheck="false">
+          <button class="primary" id="confirmBtn" type="button">Проверить оплату</button>
+        </div>
+      </div>
+
+      <div id="activeBox" hidden>
+        <p class="msg ok">Оплата получена. Скачайте конфиг и импортируйте его в приложение WireGuard.</p>
+        <div id="configs" class="configs"></div>
+      </div>
+      <p id="orderMsg" class="msg"></p>
+    </div>
+  </section>
+
+  <p class="foot">Нужен кошелёк AGT? <a href="/create-wallet">Создать кошелёк</a> · <a href="/docs">Документация</a></p>
+</main>
+<script>
+const API = '/api/vpn/v1';
+const $ = (id) => document.getElementById(id);
+const KEY = 'agt_vpn_order';
+let plans = [];
+let current = null;
+let token = null;
+let busy = false;
+
+function setMsg(el, text, kind) {
+  el.textContent = text || '';
+  el.className = 'msg' + (kind ? ' ' + kind : '');
+}
+
+function fmtDate(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function errorText(e) {
+  const reason = {
+    payment_not_found: 'Платёж не найден в блоках. Подождите подтверждения или проверьте txid.',
+    recipient_mismatch: 'Неверный адрес получателя.',
+    memo_mismatch: 'Неверный memo.',
+    amount_mismatch: 'Сумма меньше нужной.',
+    sender_mismatch: 'Неверный отправитель.',
+    confirmations_low: 'Платёж ещё не подтверждён. Повторите через минуту.',
+    wrong_chain: 'Неверная сеть.',
+    verifier_unavailable: 'Нода не отвечает. Повторите позже.',
+  }[e.reason];
+  if (e.error === 'rate_limited') return 'Слишком много запросов. Повторите через ' + (e.retryAfterSec || 60) + ' с.';
+  if (e.error === 'payment_not_confirmed') return reason || 'Платёж не подтверждён.';
+  const map = {
+    order_expired: 'Срок оплаты истёк. Создайте новый заказ.',
+    order_not_payable: 'Заказ нельзя оплатить.',
+    order_already_paid: 'Заказ уже оплачен другим txid.',
+    payment_reused: 'Этот txid уже использован в другом заказе.',
+    invalid_txid: 'txid — 64 шестнадцатеричных символа.',
+    invalid_order_token: 'Нет доступа к заказу. Создайте новый заказ.',
+    order_not_found: 'Заказ не найден. Создайте новый заказ.',
+    provision_failed: 'Не удалось создать конфиг. Нажмите «Проверить оплату» ещё раз.',
+    verifier_unavailable: 'Нода не отвечает. Повторите позже.',
+    unknown_plan: 'Тариф не найден. Обновите страницу.',
+    invalid_devices: 'Неверное число устройств.',
+  };
+  return map[e.error] || 'Ошибка: ' + (e.error || 'неизвестная');
+}
+
+async function api(path, opts) {
+  const res = await fetch(API + path, opts);
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok || data.ok === false) throw data;
+  return data;
+}
+
+function copyText(text, btn) {
+  const done = () => { const old = btn.textContent; btn.textContent = 'Готово'; setTimeout(() => { btn.textContent = old; }, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => {});
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch {}
+    ta.remove();
+  }
+}
+
+function renderPlans() {
+  const box = $('plans');
+  box.textContent = '';
+  for (const plan of plans) {
+    const card = document.createElement('div');
+    card.className = 'plan';
+    const title = document.createElement('h2'); title.textContent = plan.title;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    meta.textContent = plan.maxDevices > 1 ? 'до ' + plan.maxDevices + ' устройств' : '1 устройство';
+    const price = document.createElement('div'); price.className = 'price'; price.textContent = plan.priceAgt + ' AGT';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'primary'; btn.textContent = 'Создать заказ';
+    btn.addEventListener('click', () => createOrder(plan, btn));
+    card.append(title, meta, price, btn);
+    box.appendChild(card);
+  }
+}
+
+function badge(status) {
+  const text = { awaiting_payment: 'Ждёт оплаты', active: 'Активен', expired: 'Срок истёк', revoked: 'Отозван' }[status] || status;
+  return { text, cls: status === 'awaiting_payment' ? 'wait' : status === 'active' ? 'on' : 'dead' };
+}
+
+function renderOrder(data) {
+  current = data;
+  $('orderCard').hidden = false;
+  $('orderTitle').textContent = data.planTitle || data.planId || '';
+  $('orderId').textContent = data.orderId;
+  const b = badge(data.status);
+  $('statusBadge').textContent = b.text;
+  $('statusBadge').className = 'badge ' + b.cls;
+  $('amount').textContent = data.amountAgt + ' AGT';
+  $('payTo').textContent = data.payTo;
+  $('memo').textContent = data.memo;
+  $('howtoAmount').textContent = data.amountAgt;
+  $('howtoMemo').textContent = data.memo;
+  $('untilLabel').textContent = data.status === 'active' ? 'Действует до' : 'Оплатить до';
+  $('until').textContent = fmtDate(data.status === 'active' ? data.accessExpiresAt : data.paymentExpiresAt);
+  const active = data.status === 'active';
+  $('payBox').hidden = active || data.status !== 'awaiting_payment';
+  $('activeBox').hidden = !active;
+  if (active) renderConfigs(data.configs || []);
+}
+
+function renderConfigs(configs) {
+  const box = $('configs');
+  box.textContent = '';
+  configs.forEach((c, i) => {
+    const row = document.createElement('div'); row.className = 'row';
+    const label = document.createElement('span'); label.className = 'mono';
+    label.textContent = 'Устройство ' + (i + 1) + (c.allowedIp ? ' · ' + c.allowedIp : '');
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'primary';
+    btn.textContent = 'Скачать .conf';
+    btn.addEventListener('click', () => downloadConfig(c.config, 'agentcoin-vpn-' + (i + 1) + '.conf'));
+    row.append(label, btn);
+    box.appendChild(row);
+  });
+}
+
+function downloadConfig(text, name) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+async function createOrder(plan, btn) {
+  if (busy) return;
+  busy = true; btn.disabled = true;
+  setMsg($('planMsg'), 'Создаю заказ…');
+  try {
+    const data = await api('/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ planId: plan.id, devices: plan.maxDevices }),
+    });
+    token = data.accessToken;
+    localStorage.setItem(KEY, JSON.stringify({ orderId: data.orderId, accessToken: token }));
+    setMsg($('planMsg'), '');
+    setMsg($('orderMsg'), '');
+    $('txid').value = '';
+    renderOrder(data);
+    $('orderCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    setMsg($('planMsg'), errorText(e), 'bad');
+  } finally {
+    busy = false; btn.disabled = false;
+  }
+}
+
+async function confirmOrder() {
+  if (busy || !current || !token) return;
+  const txid = $('txid').value.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(txid)) {
+    setMsg($('orderMsg'), 'txid — 64 шестнадцатеричных символа.', 'bad');
+    return;
+  }
+  busy = true; $('confirmBtn').disabled = true;
+  setMsg($('orderMsg'), 'Проверяю оплату в блоках…');
+  try {
+    const data = await api('/orders/' + encodeURIComponent(current.orderId) + '/confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'X-VPN-Order-Token': token },
+      body: JSON.stringify({ txid }),
+    });
+    setMsg($('orderMsg'), '');
+    renderOrder(data);
+    if (data.status === 'active') setMsg($('orderMsg'), 'Оплата подтверждена, конфиги готовы.', 'ok');
+  } catch (e) {
+    setMsg($('orderMsg'), errorText(e), 'bad');
+  } finally {
+    busy = false; $('confirmBtn').disabled = false;
+  }
+}
+
+async function loadSavedOrder() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch {}
+  if (!saved || !saved.orderId || !saved.accessToken) return;
+  try {
+    const data = await api('/orders/' + encodeURIComponent(saved.orderId), {
+      headers: { 'X-VPN-Order-Token': saved.accessToken },
+    });
+    token = saved.accessToken;
+    renderOrder(data);
+  } catch (e) {
+    if (e && (e.error === 'order_not_found' || e.error === 'invalid_order_token')) localStorage.removeItem(KEY);
+  }
+}
+
+async function init() {
+  $('copyPayTo').addEventListener('click', () => current && copyText(current.payTo, $('copyPayTo')));
+  $('copyMemo').addEventListener('click', () => current && copyText(current.memo, $('copyMemo')));
+  $('confirmBtn').addEventListener('click', confirmOrder);
+  $('txid').addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmOrder(); });
+  try {
+    const data = await api('/plans');
+    plans = data.plans || [];
+    renderPlans();
+  } catch (e) {
+    $('plans').textContent = '';
+    setMsg($('planMsg'), 'Не удалось загрузить тарифы. Обновите страницу.', 'bad');
+  }
+  loadSavedOrder();
+}
+init();
+</script>
+</body>
+</html>

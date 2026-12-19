@@ -145,7 +145,11 @@ if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
   log "устанавливаю недостающие пакеты: ${MISSING_PKGS[*]}"
   command -v apt-get >/dev/null 2>&1 || die "нужен apt-get или установите пакеты вручную: ${MISSING_PKGS[*]}"
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${MISSING_PKGS[@]}" || die "не удалось установить пакеты: ${MISSING_PKGS[*]}"
+  # --force-confold сохраняет существующий /etc/caddy/Caddyfile (иначе apt спрашивает conffile).
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    -o Dpkg::Options::="--force-confdef" \
+    -o Dpkg::Options::="--force-confold" \
+    "${MISSING_PKGS[@]}" || die "не удалось установить пакеты: ${MISSING_PKGS[*]}"
 fi
 command -v wg >/dev/null 2>&1 || die "wg не установлен"
 command -v nft >/dev/null 2>&1 || die "nft не установлен"

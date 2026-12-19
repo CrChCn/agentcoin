@@ -170,6 +170,46 @@ docker compose down -v    # остановить и удалить данные 
 docker compose exec gateway sh -c 'ls -la /data/gateway'
 ```
 
+## Бэкап и восстановление Gateway
+
+`backup-gateway.sh` копирует только `gateway/` (ключ квитанций
+`receipt-key.pem`, журнал оплат `payments.jsonl`) и `agora/` (`board.json`).
+Остальные данные ноды в томе не копируются. Архив создаётся в `backups/` с
+правами `600`; папка исключена из git. Архив содержит приватный ключ подписи
+квитанций — не публикуйте его.
+
+```bash
+cd deploy/economy
+bash backup-gateway.sh
+# или свой путь:
+bash backup-gateway.sh --output /path/to/gateway-backup.tar.gz
+```
+
+Проверка восстановления на копии (безопасно, исходный том не меняется):
+
+```bash
+bash restore-gateway.sh \
+  --archive backups/gateway-backup-YYYYMMDD-HHMMSS.tar.gz \
+  --volume agentcoin-economy-gateway-data-restore-test
+docker volume rm agentcoin-economy-gateway-data-restore-test
+```
+
+Реальное восстановление: сначала остановите `gateway`, затем восстановите с
+`--replace` в рабочий том и запустите `gateway` снова:
+
+```bash
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml stop gateway
+bash restore-gateway.sh \
+  --archive backups/gateway-backup-YYYYMMDD-HHMMSS.tar.gz \
+  --volume agentcoin-economy-gateway-data --replace
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml start gateway
+```
+
+`--replace` заменяет только `gateway/` и `agora/`; остальные данные `/data`
+остаются. Для локального режима уберите `--env-file env.live -f docker-compose.live.yml`
+из команд compose. Скрипты работают в Git Bash, WSL или Linux; в Windows
+PowerShell запускайте их через Git Bash или WSL с включённой интеграцией Docker.
+
 ## Доверять локальному сертификату Caddy
 
 ```bash

@@ -1,3 +1,4 @@
 .env
 env.live
 caddy-root.crt
+backups/

@@ -1,5 +1,8 @@
 // WireGuard key helpers, config renderer and pluggable peer backends.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const PKCS8_X25519_PREFIX = Buffer.from('302e020100300506032b656e04220420', 'hex');
@@ -112,11 +115,16 @@ export class ExecWireGuardBackend {
     if (!/^(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(allowedIp)) {
       throw new Error('invalid_peer_allowed_ip');
     }
-    // PSK передаётся через stdin, чтобы не светить его в списке процессов.
-    this._run(
-      ['set', this.interfaceName, 'peer', publicKey, 'preshared-key', '/dev/stdin', 'allowed-ips', `${allowedIp}/32`],
-      { input: `${presharedKey}\n` },
-    );
+    // PSK передаётся через временный файл 0600, чтобы не светить его в списке процессов
+    // и не зависеть от поддержки /dev/stdin в wg.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-wg-'));
+    try {
+      const pskFile = path.join(dir, 'psk');
+      fs.writeFileSync(pskFile, `${presharedKey}\n`, { mode: 0o600 });
+      this._run(['set', this.interfaceName, 'peer', publicKey, 'preshared-key', pskFile, 'allowed-ips', `${allowedIp}/32`]);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
   }
   async removePeer({ publicKey }) {
     validateWireGuardKey(publicKey, 'peer_public_key');

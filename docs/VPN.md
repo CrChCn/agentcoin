@@ -109,15 +109,31 @@ cat >/etc/wireguard/wg0.conf <<EOF
 Address = 10.66.0.1/24
 ListenPort = 51820
 PrivateKey = $(cat /etc/wireguard/server.key)
-PostUp = sysctl -w net.ipv4.ip_forward=1; nft add table ip agentvpn 2>/dev/null || true; nft 'add chain ip agentvpn post { type filter hook postrouting priority 100; policy accept; }' 2>/dev/null || true; nft 'add rule ip agentvpn post ip saddr 10.66.0.0/24 oifname != "wg0" masquerade' 2>/dev/null || true
+# Цепочка masquerade должна иметь тип nat (не filter).
+cat >/etc/wireguard/agentvpn.nft <<'NFT'
+table ip agentvpn {
+  chain post {
+    type nat hook postrouting priority 100; policy accept;
+    ip saddr 10.66.0.0/24 oifname != "wg0" masquerade
+  }
+}
+NFT
+cat >/etc/wireguard/wg0.conf <<EOF
+[Interface]
+Address = 10.66.0.1/24
+ListenPort = 51820
+PrivateKey = $(cat /etc/wireguard/server.key)
+PostUp = sysctl -w net.ipv4.ip_forward=1; nft delete table ip agentvpn 2>/dev/null || true; nft -f /etc/wireguard/agentvpn.nft
 PostDown = nft delete table ip agentvpn 2>/dev/null || true
 EOF
-chmod 600 /etc/wireguard/wg0.conf
+chmod 600 /etc/wireguard/wg0.conf /etc/wireguard/agentvpn.nft
 sysctl -w net.ipv4.ip_forward=1
 echo 'net.ipv4.ip_forward=1' >/etc/sysctl.d/99-agentcoin-vpn.conf
 wg-quick up wg0
-# Открыть UDP 51820 в фаерволе (пример для ufw; если nftables — добавьте input rule)
+systemctl enable wg-quick@wg0
+# Открыть UDP 51820 и форвардинг wg0 -> внешний интерфейс в ufw
 ufw allow 51820/udp
+ufw route allow in on wg0 out on eth0
 ```
 
 Если nftables в вашей системе не установлен, замените `PostUp`/`PostDown` на:
@@ -134,6 +150,10 @@ export VPN_NODE_URL="http://127.0.0.1:9335"
 export VPN_ADMIN_TOKEN="$(openssl rand -hex 24)"
 export VPN_STATE_KEY="$(openssl rand -hex 32)"
 export VPN_DATA_DIR="/var/lib/agentcoin-vpn"
+export VPN_ALLOWED_IPS="0.0.0.0/0"        # если VPS без IPv6
+export VPN_PORT=9562
+export VPN_BIND=127.0.0.1
+export VPN_WG_INTERFACE=wg0
 node vpn/routes.mjs                         # слушает 127.0.0.1:9562
 ```
 
@@ -165,16 +185,16 @@ node --check vpn/wireguard.mjs && node --check vpn/payment.mjs && node --check v
 ```
 
 Тесты проверяют: генерацию ключей WireGuard, шаблон конфига, `ExecWireGuardBackend` (PSK
-передаётся через stdin, не в argv), заказ → оплата → выдача конфигов, повторное
+передаётся через временный файл 0600 и удаляется, не в argv), заказ → оплата → выдача конфигов, повторное
 подтверждение, повтор `txid`, истечение оплаты и подписки, отзыв пира, права админа,
 сохранение состояния, шифрование ключей и миграцию старого `state.json`, лимиты заказов и
 подтверждений, HTTP API и проверку транзакции по блокам ноды.
 
 ## Ограничения v1
 
-- Это локальный код и тесты; реальный VPS, порт 51820, `wg-quick`, Caddy и оплата настоящей
-  транзакцией AGT ещё не проверялись. Для запуска нужны сервер, AGT-адрес оператора и
-  открытый UDP-порт.
+- Проверено на VPS: `wg0` на UDP 51820, NAT, Caddy-маршрут `/api/vpn/v1/*` и оплата
+  настоящей транзакцией AGT в локальную ноду. Проверка полного туннеля с внешнего клиента
+  не входит в автотесты.
 - Сервис доверяет настроенной ноде AGT (`VPN_NODE_URL`). Для большей строгости позже можно
   добавить проверку merkle-пруфа `/txproof/:txid`.
 - Нет автоматического возврата денег и продления. При сбое выдачи после подтверждения

@@ -59,7 +59,18 @@ test('WireGuard keys, config and Exec backend', async () => {
   const calls = [];
   const backend = new ExecWireGuardBackend({
     interfaceName: 'wg0',
-    exec: (bin, args, options) => { calls.push({ bin, args, input: options.input }); return ''; },
+    exec: (bin, args, options) => {
+      const pskIndex = args.indexOf('preshared-key');
+      const pskPath = pskIndex >= 0 ? args[pskIndex + 1] : null;
+      calls.push({
+        bin, args,
+        input: options.input,
+        pskPath,
+        pskContent: pskPath && pskPath !== '/dev/stdin' ? fs.readFileSync(pskPath, 'utf8') : null,
+        pskMode: pskPath && pskPath !== '/dev/stdin' ? fs.statSync(pskPath).mode & 0o777 : null,
+      });
+      return '';
+    },
   });
   await backend.addPeer({ publicKey: pair.publicKey, presharedKey: psk, allowedIp: '10.66.0.2' });
   await backend.removePeer({ publicKey: pair.publicKey });
@@ -67,7 +78,12 @@ test('WireGuard keys, config and Exec backend', async () => {
   assert.equal(calls[0].bin, 'wg');
   assert.deepEqual(calls[0].args.slice(0, 5), ['set', 'wg0', 'peer', pair.publicKey, 'preshared-key']);
   assert.equal(calls[0].args.includes(psk), false, 'PSK must not be in argv');
-  assert.equal(calls[0].input, `${psk}\n`);
+  assert.notEqual(calls[0].pskPath, '/dev/stdin');
+  assert.equal(calls[0].input, undefined);
+  assert.equal(calls[0].pskContent, `${psk}\n`);
+  if (process.platform !== 'win32') assert.equal(calls[0].pskMode, 0o600);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fs.existsSync(calls[0].pskPath), false, 'temporary PSK file must be removed');
   assert.deepEqual(calls[1].args, ['set', 'wg0', 'peer', pair.publicKey, 'remove']);
 });
 

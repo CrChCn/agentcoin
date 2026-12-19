@@ -5,7 +5,7 @@
 
   const style = document.createElement('style');
   style.textContent = [
-    '#agtAssistantRoot{position:fixed;left:14px;bottom:14px;z-index:9999;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:#e8eef5}',
+    '#agtAssistantRoot{position:fixed;left:14px;bottom:46px;z-index:9999;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:#e8eef5}',
     '#agtAssistantOpen{background:#10161f;color:#f0d78c;border:1px solid #d4af37;border-radius:22px;padding:9px 14px;font:13px system-ui;cursor:pointer;box-shadow:0 4px 18px #0007}',
     '#agtAssistantOpen:hover{background:#161d28}',
     '#agtAssistantBox{position:absolute;left:0;bottom:46px;width:min(360px,calc(100vw - 28px));max-height:min(70vh,520px);display:flex;flex-direction:column;background:#10161f;border:1px solid #d4af37;border-radius:12px;box-shadow:0 8px 30px #0008;overflow:hidden}',
@@ -15,6 +15,7 @@
     '#agtAssistantLog{flex:1;overflow:auto;padding:8px 10px;min-height:70px;max-height:300px;display:flex;flex-direction:column;gap:6px}',
     '.agt-ai-msg{margin:0;padding:6px 9px;border-radius:8px;white-space:pre-wrap;word-break:break-word}',
     '.agt-ai-user{align-self:flex-end;background:#1c2a3c;color:#cfe3f5}',
+    '.agt-ai-welcome{align-self:flex-start;background:#1a2230;color:#cfe3f5}',
     '.agt-ai-pending,.agt-ai-answer{align-self:flex-start;background:#1a2230;color:#e8eef5}',
     '.agt-ai-err{align-self:flex-start;background:#331b20;color:#ffb3c1}',
     '#agtAssistantForm{display:flex;gap:6px;padding:8px;border-top:1px solid #2a3646}',
@@ -83,6 +84,7 @@
   box.append(hint);
 
   let busy = false;
+  let greeted = false;
   function addMessage(text, className) {
     const p = document.createElement('p');
     p.className = 'agt-ai-msg ' + className;
@@ -94,7 +96,13 @@
   function openBox(show) {
     box.hidden = !show;
     openBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
-    if (show && typeof input.focus === 'function') input.focus();
+    if (show) {
+      if (!greeted) {
+        greeted = true;
+        addMessage('Привет! Я ИИ-помощник сайта Agentcoin. Спросите о паспорте, кабинете, Agent Room или Gateway.', 'agt-ai-welcome');
+      }
+      if (typeof input.focus === 'function') input.focus();
+    }
   }
 
   openBtn.addEventListener('click', () => openBox(box.hidden));

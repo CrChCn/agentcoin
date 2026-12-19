@@ -66,8 +66,12 @@ test('assistant widget mounts one floating chat button and opens the panel', () 
   open.listeners.click();
   assert.equal(box.hidden, false);
   assert.equal(open.attrs['aria-expanded'], 'true');
-  f.elements.get('agtAssistantBox').children[0].children[1].listeners.click();
+  const log = f.elements.get('agtAssistantLog');
+  assert.equal(log.children.length, 1);
+  assert.match(log.children[0].textContent, /ИИ-помощник сайта Agentcoin/);
+  open.listeners.click();
   assert.equal(box.hidden, true);
+  assert.equal(log.children.length, 1, 'welcome message is shown only once');
 });
 
 test('assistant widget sends only the prompt and renders the answer as plain text', async () => {

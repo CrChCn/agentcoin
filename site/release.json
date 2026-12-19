@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "release": "site-v2-953c115359e19e27",
+  "release": "site-v2-ec51871bd50264c5",
   "apiVersion": 2,
   "files": {
     "index.html": "9e3c10ab895bb74d9e2832e918f3225c27079da8fd608b6104ee5cbe7f1b5c7e",
@@ -12,7 +12,7 @@
     "mbc20.html": "49ba9343ba765ee7376928d148571ed22b5d2b10af7f21eec4aceaeded5a84c6",
     "cabinet.html": "4b4c67418159bd4fe5bf2b1e564095b6b996207ec3a3a37eb7db3b426319dac0",
     "jobs.html": "a1eab458274850ed38371a2930e2400e18da5f0b2bc7541129ac4b6f42379a6c",
-    "panel.js": "30a644e4c513e7632803a22dfe0024ab269a9fc471ebecb9c41e3c1c8b47773c",
+    "panel.js": "40c1ba80213bcf72eba802a57a11e02f96ea9c1e800416bb53d3af335ff8f126",
     "agent-room.html": "f799c330e763b452c9ab212b540785c3243c9fb45c276dcd1776ed975bcc88dd",
     "agent-room.js": "67ade310444cb506437d65a6618341a8abd1c9307a509ef220aa28641060ccfd",
     "agent-room-enroll.js": "f00ac2f5add3b6d0ca75af7e813ad8a41a7befa7ab017102f747c6d7f39db5af",

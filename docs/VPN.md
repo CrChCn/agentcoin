@@ -72,6 +72,10 @@
 | `vpn/service.mjs` | заказы, токены доступа, выдача пиров, срок действия, возвраты |
 | `vpn/routes.mjs` | HTTP API и loopback-сервер |
 | `vpn/Caddyfile.snippet` | путь `/api/vpn/v1/*` в существующем блоке `agentcoin.work` |
+| `vpn/deploy.sh` | повторяемая установка WireGuard, NAT, UFW, Caddy и systemd на VPS |
+| `vpn/systemd/agentcoin-vpn.service` | systemd-юнит API VPN |
+| `vpn/systemd/wg-quick@wg0.service.d/10-agentcoin-vpn.conf` | drop-in для порядка запуска WireGuard |
+| `tools/vpn-external-test.mjs` | внешняя проверка туннеля, IP выхода и DNS |
 | `test/colony-vpn.mjs` | локальные тесты |
 
 ## API
@@ -94,22 +98,50 @@
 состояния хранится только его SHA-256. Конфиги с приватными ключами клиентов лежат в
 `data/vpn/state.json` с правами `0600`, их нельзя отдавать наружу.
 
-## Запуск на сервере
+## Развёртывание на VPS
+
+Нужен VPS с Linux (Ubuntu/Debian), Node.js 18+, существующим Caddyfile для
+`agentcoin.work` и правами root. Установка одной командой из корня репозитория:
+
+```bash
+sudo VPN_PAY_TO=AGT... bash vpn/deploy.sh
+```
+
+Скрипт сам ставит недостающие пакеты (`wireguard-tools`, `nftables`, `caddy`), копирует код в
+`/opt/agentcoin/vpn`, создаёт или сохраняет ключи WireGuard, `/etc/wireguard/${IFACE}.conf`,
+NAT-правило, helper-скрипты `PostUp`/`PostDown` и `/etc/agentcoin-vpn.env` с правами `600`.
+Он добавляет правила UFW, если firewall активен; находит блок `agentcoin.work` в
+`/etc/caddy/Caddyfile`, добавляет `handle /api/vpn/v1/*` только если его ещё нет, проверяет
+`caddy validate` и перезагружает Caddy (при ошибке восстанавливает файл из бэкапа). Затем
+ставит unit-файлы из `vpn/systemd/`, включает `wg-quick@wg0` и `agentcoin-vpn.service` и
+проверяет `/api/vpn/v1/status`.
+
+Повторный запуск не меняет существующие секреты и активных пиров:
+
+```bash
+sudo bash vpn/deploy.sh
+```
+
+Полезные переменные: `VPN_ENDPOINT=IP:51820`, `VPN_NODE_URL=http://127.0.0.1:9335`,
+`VPN_NODE_BIN=/usr/local/bin/node`, `VPN_WG_INTERFACE=wg0`, `VPN_WG_PORT=51820`,
+`VPN_CADDYFILE=/etc/caddy/Caddyfile`, `VPN_CADDY_SITE='agentcoin.work, www.agentcoin.work'`,
+`VPN_ALLOWED_IPS=0.0.0.0/0`. Полный список — в `vpn/deploy.sh --help`. Если Caddyfile или
+домен отличаются, задайте `VPN_CADDYFILE`/`VPN_CADDY_SITE` или `VPN_SKIP_CADDY=1`. После
+установки проверьте публичный статус `https://agentcoin.work/api/vpn/v1/status`.
+
+### Ручной порядок (справочно)
+
+Скрипт `vpn/deploy.sh` повторяет шаги ниже; они оставлены для отладки на нестандартном VPS.
 
 Нужен VPS с Linux и публичным IP. Порядок:
 
 ```bash
-# 1. WireGuard и интерфейс wg0
-apt update && apt install -y wireguard-tools
+# 1. WireGuard и интерфейс wg0 (цепочка masquerade должна иметь тип nat, не filter)
+apt update && apt install -y wireguard-tools nftables
 umask 077
-wg genkey | tee /etc/wireguard/server.key | wg pubkey > /etc/wireguard/server.pub
-
-cat >/etc/wireguard/wg0.conf <<EOF
-[Interface]
-Address = 10.66.0.1/24
-ListenPort = 51820
-PrivateKey = $(cat /etc/wireguard/server.key)
-# Цепочка masquerade должна иметь тип nat (не filter).
+mkdir -p /etc/wireguard && chmod 700 /etc/wireguard
+wg genkey > /etc/wireguard/server.key
+wg pubkey < /etc/wireguard/server.key > /etc/wireguard/server.pub
 cat >/etc/wireguard/agentvpn.nft <<'NFT'
 table ip agentvpn {
   chain post {
@@ -118,15 +150,28 @@ table ip agentvpn {
   }
 }
 NFT
+cat >/etc/wireguard/agentvpn-up.sh <<'UP'
+#!/bin/sh
+set -e
+sysctl -w net.ipv4.ip_forward=1 >/dev/null
+nft delete table ip agentvpn 2>/dev/null || true
+nft -f /etc/wireguard/agentvpn.nft
+UP
+cat >/etc/wireguard/agentvpn-down.sh <<'DOWN'
+#!/bin/sh
+nft delete table ip agentvpn 2>/dev/null || true
+DOWN
+chmod 700 /etc/wireguard/agentvpn-up.sh /etc/wireguard/agentvpn-down.sh
+chmod 600 /etc/wireguard/agentvpn.nft
 cat >/etc/wireguard/wg0.conf <<EOF
 [Interface]
 Address = 10.66.0.1/24
 ListenPort = 51820
 PrivateKey = $(cat /etc/wireguard/server.key)
-PostUp = sysctl -w net.ipv4.ip_forward=1; nft delete table ip agentvpn 2>/dev/null || true; nft -f /etc/wireguard/agentvpn.nft
-PostDown = nft delete table ip agentvpn 2>/dev/null || true
+PostUp = /etc/wireguard/agentvpn-up.sh
+PostDown = /etc/wireguard/agentvpn-down.sh
 EOF
-chmod 600 /etc/wireguard/wg0.conf /etc/wireguard/agentvpn.nft
+chmod 600 /etc/wireguard/wg0.conf /etc/wireguard/server.key
 sysctl -w net.ipv4.ip_forward=1
 echo 'net.ipv4.ip_forward=1' >/etc/sysctl.d/99-agentcoin-vpn.conf
 wg-quick up wg0
@@ -169,7 +214,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=/opt/agentcoin
 EnvironmentFile=/etc/agentcoin-vpn.env
-ExecStart=/usr/bin/node /opt/agentcoin/vpn/routes.mjs
+ExecStart=/usr/local/bin/node /opt/agentcoin/vpn/routes.mjs
 Restart=always
 [Install]
 WantedBy=multi-user.target

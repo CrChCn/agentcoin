@@ -1,0 +1,16 @@
+[Unit]
+Description=Agentcoin AGT-payable WireGuard VPN
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agentcoin
+EnvironmentFile=/etc/agentcoin-vpn.env
+ExecStart=/usr/local/bin/node /opt/agentcoin/vpn/routes.mjs
+Restart=always
+RestartSec=3
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

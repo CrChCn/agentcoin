@@ -86,6 +86,13 @@ test('VPN orders, payment confirmation, provisioning, reuse and expiry', async (
       VPN_SERVER_PUBLIC_KEY: generateWireGuardKeypair().publicKey,
       VPN_ADMIN_TOKEN: 'vpn-admin-secret',
       VPN_PAYMENT_TTL_SEC: '1800',
+      VPN_ORDER_PER_MINUTE: '100',
+      VPN_ORDER_PER_HOUR: '1000',
+      VPN_ORDER_GLOBAL_PER_MINUTE: '1000',
+      VPN_CONFIRM_PER_MINUTE: '100',
+      VPN_CONFIRM_PER_HOUR: '1000',
+      VPN_CONFIRM_ORDER_LIMIT: '100',
+      VPN_CONFIRM_GLOBAL_PER_MINUTE: '1000',
     },
     backend,
     paymentVerifier: verifier,
@@ -195,6 +202,140 @@ test('VPN state persists and restores active peers', async (t) => {
   assert.equal(backend2.peers.size, 1);
   const stateText = fs.readFileSync(path.join(dir, 'vpn', 'state.json'), 'utf8');
   assert.equal(stateText.includes(order.accessToken), false, 'access token is stored only as hash');
+  assert.equal(stateText.includes('PrivateKey ='), false, 'client private key is not stored in plaintext');
+  assert.equal(stateText.includes('PresharedKey ='), false, 'client PSK is not stored in plaintext');
+  const stateJson = JSON.parse(stateText);
+  const storedPeer = Object.values(stateJson.orders)[0].peers[0];
+  assert.equal('wireguardConfig' in storedPeer, false);
+  assert.equal('presharedKey' in storedPeer, false);
+  assert.equal(storedPeer.wireguardConfigEnc?.alg, 'aes-256-gcm');
+  assert.equal(storedPeer.presharedKeyEnc?.alg, 'aes-256-gcm');
+  assert.equal(fs.existsSync(path.join(dir, 'vpn', 'state.key')), true);
+  const keyRaw = fs.readFileSync(path.join(dir, 'vpn', 'state.key'), 'utf8').trim();
+  assert.equal(Buffer.from(keyRaw, 'base64').length, 32);
+});
+
+test('VPN migrates old plaintext peer secrets on startup', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-vpn-migrate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const now = 1_800_000_000_000;
+  const env = {
+    VPN_PAY_TO: PAY_TO,
+    VPN_ENDPOINT: '203.0.113.10:51820',
+    VPN_SERVER_PUBLIC_KEY: generateWireGuardKeypair().publicKey,
+    VPN_ADMIN_TOKEN: 'adm',
+  };
+  const verifier = makeVerifier();
+  const backend = new MemoryWireGuardBackend();
+  const service = new VpnService({ dataDir: dir, now: () => now, env, backend, paymentVerifier: verifier });
+  const order = await service.createOrder({ planId: 'vpn_month', devices: 1 });
+  verifier.set({ ok: true, tx: { txid: TX1 } });
+  const active = await service.confirmOrder({ orderId: order.orderId, token: order.accessToken, txid: TX1 });
+  const stateFile = path.join(dir, 'vpn', 'state.json');
+  const legacy = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const peer = legacy.orders[order.orderId].peers[0];
+  peer.wireguardConfig = active.configs[0].config;
+  peer.presharedKey = generatePresharedKey();
+  delete peer.wireguardConfigEnc;
+  delete peer.presharedKeyEnc;
+  fs.writeFileSync(stateFile, JSON.stringify(legacy), { mode: 0o600 });
+
+  const service2 = new VpnService({ dataDir: dir, now: () => now, env, backend: new MemoryWireGuardBackend(), paymentVerifier: verifier });
+  const migratedText = fs.readFileSync(stateFile, 'utf8');
+  const migrated = JSON.parse(migratedText);
+  const migratedPeer = migrated.orders[order.orderId].peers[0];
+  assert.equal('wireguardConfig' in migratedPeer, false);
+  assert.equal('presharedKey' in migratedPeer, false);
+  assert.equal(migratedPeer.wireguardConfigEnc?.alg, 'aes-256-gcm');
+  assert.equal(migratedPeer.presharedKeyEnc?.alg, 'aes-256-gcm');
+  assert.equal(migratedText.includes('PrivateKey ='), false);
+  assert.equal((await service2.getOrder({ orderId: order.orderId, token: order.accessToken })).configs[0].config, active.configs[0].config);
+});
+
+test('VPN rate limits order creation and confirmation attempts', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-vpn-rate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let now = 1_800_000_000_000;
+  const verifier = makeVerifier();
+  const env = {
+    VPN_PAY_TO: PAY_TO,
+    VPN_ENDPOINT: '203.0.113.10:51820',
+    VPN_SERVER_PUBLIC_KEY: generateWireGuardKeypair().publicKey,
+    VPN_ADMIN_TOKEN: 'adm',
+    VPN_ORDER_PER_MINUTE: '2',
+    VPN_ORDER_PER_HOUR: '10',
+    VPN_ORDER_GLOBAL_PER_MINUTE: '100',
+    VPN_CONFIRM_PER_MINUTE: '2',
+    VPN_CONFIRM_PER_HOUR: '10',
+    VPN_CONFIRM_ORDER_LIMIT: '2',
+    VPN_CONFIRM_ORDER_WINDOW_SEC: '600',
+    VPN_CONFIRM_GLOBAL_PER_MINUTE: '100',
+  };
+  const service = new VpnService({
+    dataDir: dir, now: () => now, env,
+    backend: new MemoryWireGuardBackend(), paymentVerifier: verifier,
+  });
+
+  const a = await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.1' });
+  const b = await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.1' });
+  assert.ok(a.orderId && b.orderId);
+  await assert.rejects(
+    service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.1' }),
+    (e) => e.code === 'rate_limited' && e.status === 429 && e.retryAfterSec > 0,
+  );
+  const otherIp = await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.2' });
+  assert.ok(otherIp.orderId);
+  now += 61_000;
+  const afterMinute = await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.1' });
+  assert.ok(afterMinute.orderId);
+
+  await assert.rejects(
+    service.confirmOrder({ orderId: a.orderId, token: a.accessToken, txid: '1'.repeat(64), clientIp: '198.51.100.1' }),
+    (e) => e.code === 'payment_not_confirmed',
+  );
+  await assert.rejects(
+    service.confirmOrder({ orderId: a.orderId, token: a.accessToken, txid: '1'.repeat(64), clientIp: '198.51.100.1' }),
+    (e) => e.code === 'payment_not_confirmed',
+  );
+  await assert.rejects(
+    service.confirmOrder({ orderId: a.orderId, token: a.accessToken, txid: '1'.repeat(64), clientIp: '198.51.100.1' }),
+    (e) => e.code === 'rate_limited' && e.status === 429 && e.scope === undefined,
+  );
+  now += 61_000;
+  await assert.rejects(
+    service.confirmOrder({ orderId: a.orderId, token: a.accessToken, txid: '1'.repeat(64), clientIp: '198.51.100.1' }),
+    (e) => e.code === 'rate_limited',
+    'per-order window still blocks after one minute',
+  );
+  now += 601_000;
+  verifier.set({ ok: true, tx: { txid: TX1 } });
+  const active = await service.confirmOrder({ orderId: a.orderId, token: a.accessToken, txid: TX1, clientIp: '198.51.100.1' });
+  assert.equal(active.status, 'active');
+  assert.equal(active.configs.length, 1);
+});
+
+test('VPN global order limit protects the service from many IPs', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-vpn-global-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const now = 1_800_000_000_000;
+  const env = {
+    VPN_PAY_TO: PAY_TO,
+    VPN_ENDPOINT: '203.0.113.10:51820',
+    VPN_SERVER_PUBLIC_KEY: generateWireGuardKeypair().publicKey,
+    VPN_ORDER_PER_MINUTE: '100',
+    VPN_ORDER_PER_HOUR: '100',
+    VPN_ORDER_GLOBAL_PER_MINUTE: '2',
+  };
+  const service = new VpnService({
+    dataDir: dir, now: () => now, env,
+    backend: new MemoryWireGuardBackend(), paymentVerifier: makeVerifier(),
+  });
+  await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.10' });
+  await service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.11' });
+  await assert.rejects(
+    service.createOrder({ planId: 'vpn_month', clientIp: '198.51.100.12' }),
+    (e) => e.code === 'rate_limited' && e.status === 429,
+  );
 });
 
 test('VPN HTTP API validates tokens and exposes admin routes', async (t) => {
@@ -204,6 +345,7 @@ test('VPN HTTP API validates tokens and exposes admin routes', async (t) => {
     VPN_ENDPOINT: '203.0.113.10:51820',
     VPN_SERVER_PUBLIC_KEY: generateWireGuardKeypair().publicKey,
     VPN_ADMIN_TOKEN: 'http-admin-token',
+    VPN_ORDER_PER_MINUTE: '1',
   };
   const backend = new MemoryWireGuardBackend();
   const verifier = makeVerifier();
@@ -225,6 +367,16 @@ test('VPN HTTP API validates tokens and exposes admin routes', async (t) => {
   const created = await createdRes.json();
   assert.equal(created.network, 'AGENTCOIN');
   assert.equal(created.memo, `vpn:${created.orderId}`);
+
+  const limitedRes = await fetch(`${base}/api/vpn/v1/orders`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ planId: 'vpn_month', devices: 1 }),
+  });
+  assert.equal(limitedRes.status, 429);
+  assert.ok(Number(limitedRes.headers.get('retry-after')) > 0);
+  const limitedJson = await limitedRes.json();
+  assert.equal(limitedJson.error, 'rate_limited');
+  assert.ok(limitedJson.retryAfterSec > 0);
 
   const noToken = await fetch(`${base}/api/vpn/v1/orders/${created.orderId}`);
   assert.equal(noToken.status, 401);

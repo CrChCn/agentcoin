@@ -52,6 +52,36 @@ function validateIpBase(base) {
   return value;
 }
 
+function decodeStateKey(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  let key;
+  if (/^[0-9a-fA-F]{64}$/.test(value)) key = Buffer.from(value, 'hex');
+  else key = Buffer.from(value, 'base64');
+  if (key.length !== 32) throw new VpnError('vpn_state_key_invalid', 500);
+  return key;
+}
+
+function loadStateKey(dir, env) {
+  const fromEnv = decodeStateKey(env.VPN_STATE_KEY);
+  if (fromEnv) return fromEnv;
+  const keyFile = path.join(dir, 'state.key');
+  if (fs.existsSync(keyFile)) {
+    const key = decodeStateKey(fs.readFileSync(keyFile, 'utf8'));
+    if (!key) throw new VpnError('vpn_state_key_invalid', 500);
+    return key;
+  }
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(keyFile, `${key.toString('base64')}\n`, { mode: 0o600 });
+  return key;
+}
+
+function envInt(env, name, fallback, min = 1, max = 1_000_000) {
+  const value = Number(env?.[name]);
+  if (!Number.isFinite(value) || value < min) return fallback;
+  return Math.min(max, Math.floor(value));
+}
+
 export function planList() {
   return Object.values(VPN_PLANS).map((plan) => ({ ...plan, priceAgt: plan.priceAgt }));
 }
@@ -95,7 +125,97 @@ export class VpnService {
     this.dir = path.join(dataDir, 'vpn');
     this.file = path.join(this.dir, 'state.json');
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    this.stateKey = loadStateKey(this.dir, env);
+    this.rateLimits = {
+      orderPerMinute: envInt(env, 'VPN_ORDER_PER_MINUTE', 5),
+      orderPerHour: envInt(env, 'VPN_ORDER_PER_HOUR', 20),
+      orderGlobalPerMinute: envInt(env, 'VPN_ORDER_GLOBAL_PER_MINUTE', 30),
+      confirmPerMinute: envInt(env, 'VPN_CONFIRM_PER_MINUTE', 10),
+      confirmPerHour: envInt(env, 'VPN_CONFIRM_PER_HOUR', 60),
+      confirmPerOrder: envInt(env, 'VPN_CONFIRM_ORDER_LIMIT', 5),
+      confirmOrderWindowSec: envInt(env, 'VPN_CONFIRM_ORDER_WINDOW_SEC', 600),
+      confirmGlobalPerMinute: envInt(env, 'VPN_CONFIRM_GLOBAL_PER_MINUTE', 60),
+    };
+    this.rateBuckets = new Map();
     this.state = this._load();
+    this._migrateLegacySecrets();
+  }
+
+  _peerAad(peerId) {
+    return `agentcoin-vpn-peer-v1:${peerId}`;
+  }
+
+  _encryptSecret(plaintext, aad) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.stateKey, iv);
+    cipher.setAAD(Buffer.from(aad));
+    const ct = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
+    return {
+      v: 1,
+      alg: 'aes-256-gcm',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      ct: ct.toString('base64'),
+    };
+  }
+
+  _decryptSecret(enc, aad) {
+    if (!enc || enc.v !== 1 || enc.alg !== 'aes-256-gcm') throw new VpnError('vpn_state_decrypt_failed', 500);
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', this.stateKey, Buffer.from(enc.iv, 'base64'));
+      decipher.setAAD(Buffer.from(aad));
+      decipher.setAuthTag(Buffer.from(enc.tag, 'base64'));
+      return Buffer.concat([decipher.update(Buffer.from(enc.ct, 'base64')), decipher.final()]).toString('utf8');
+    } catch {
+      throw new VpnError('vpn_state_decrypt_failed', 500);
+    }
+  }
+
+  _migrateLegacySecrets() {
+    let changed = false;
+    for (const order of Object.values(this.state.orders)) {
+      for (const peer of order.peers || []) {
+        const aad = this._peerAad(peer.peerId);
+        if (typeof peer.presharedKey === 'string' && peer.presharedKey) {
+          peer.presharedKeyEnc = this._encryptSecret(peer.presharedKey, aad);
+          delete peer.presharedKey;
+          changed = true;
+        }
+        if (typeof peer.wireguardConfig === 'string' && peer.wireguardConfig) {
+          peer.wireguardConfigEnc = this._encryptSecret(peer.wireguardConfig, aad);
+          delete peer.wireguardConfig;
+          changed = true;
+        }
+      }
+    }
+    if (changed) this._save();
+  }
+
+  _checkRates(checks, nowMs) {
+    const prepared = [];
+    for (const { key, limit, windowMs } of checks) {
+      const bucket = (this.rateBuckets.get(key) || []).filter((ts) => ts > nowMs - windowMs);
+      if (bucket.length >= limit) {
+        this.rateBuckets.set(key, bucket);
+        const retryAfterSec = Math.max(1, Math.ceil((bucket[0] + windowMs - nowMs) / 1000));
+        throw new VpnError('rate_limited', 429, { retryAfterSec });
+      }
+      prepared.push({ key, bucket });
+    }
+    for (const { key, bucket } of prepared) {
+      bucket.push(nowMs);
+      this.rateBuckets.set(key, bucket);
+    }
+    if (this.rateBuckets.size > 5000) {
+      for (const [key, bucket] of this.rateBuckets) {
+        const last = bucket[bucket.length - 1];
+        if (!last || nowMs - last > 3_600_000) this.rateBuckets.delete(key);
+      }
+    }
+  }
+
+  _resetRate(key) {
+    this.rateBuckets.delete(key);
   }
 
   _emptyState() {
@@ -164,7 +284,7 @@ export class VpnService {
       out.configs = (order.peers || []).filter((peer) => !peer.revokedAt).map((peer) => ({
         peerId: peer.peerId,
         allowedIp: peer.allowedIp,
-        config: peer.wireguardConfig,
+        config: this._decryptSecret(peer.wireguardConfigEnc, this._peerAad(peer.peerId)),
       }));
     }
     return out;
@@ -212,7 +332,8 @@ export class VpnService {
       for (const peer of order.peers || []) {
         if (peer.revokedAt) continue;
         try {
-          await this.backend.addPeer({ publicKey: peer.publicKey, presharedKey: peer.presharedKey, allowedIp: peer.allowedIp });
+          const presharedKey = this._decryptSecret(peer.presharedKeyEnc, this._peerAad(peer.peerId));
+          await this.backend.addPeer({ publicKey: peer.publicKey, presharedKey, allowedIp: peer.allowedIp });
           restored += 1;
         } catch {}
       }
@@ -220,15 +341,22 @@ export class VpnService {
     return restored;
   }
 
-  async createOrder({ planId, devices = 1, buyerAddress = null } = {}) {
-    await this.cleanupExpired();
+  async createOrder({ planId, devices = 1, buyerAddress = null, clientIp = 'unknown' } = {}) {
+    const nowMs = this.now();
+    await this.cleanupExpired(nowMs);
+    const ip = String(clientIp || 'unknown').slice(0, 80);
+    this._checkRates([
+      { key: `order:ip:${ip}:min`, limit: this.rateLimits.orderPerMinute, windowMs: 60_000 },
+      { key: `order:ip:${ip}:hour`, limit: this.rateLimits.orderPerHour, windowMs: 3_600_000 },
+      { key: 'order:global:min', limit: this.rateLimits.orderGlobalPerMinute, windowMs: 60_000 },
+    ], nowMs);
     const plan = VPN_PLANS[planId];
     if (!plan) throw new VpnError('unknown_plan', 400);
     if (!Number.isSafeInteger(devices) || devices < 1 || devices > plan.maxDevices) throw new VpnError('invalid_devices', 400);
     if (buyerAddress !== null && buyerAddress !== undefined && buyerAddress !== '' && !isAgtAddress(buyerAddress)) {
       throw new VpnError('invalid_buyer_address', 400);
     }
-    const createdAt = this.now();
+    const createdAt = nowMs;
     const orderId = randomId('vpnord', 12);
     const accessToken = crypto.randomBytes(24).toString('hex');
     const order = {
@@ -271,18 +399,29 @@ export class VpnService {
     return ips;
   }
 
-  async confirmOrder({ orderId, token, txid } = {}) {
-    await this.cleanupExpired();
+  async confirmOrder({ orderId, token, txid, clientIp = 'unknown' } = {}) {
+    const nowMs = this.now();
+    await this.cleanupExpired(nowMs);
+    const ip = String(clientIp || 'unknown').slice(0, 80);
+    this._checkRates([
+      { key: `confirm:ip:${ip}:min`, limit: this.rateLimits.confirmPerMinute, windowMs: 60_000 },
+      { key: `confirm:ip:${ip}:hour`, limit: this.rateLimits.confirmPerHour, windowMs: 3_600_000 },
+      { key: 'confirm:global:min', limit: this.rateLimits.confirmGlobalPerMinute, windowMs: 60_000 },
+    ], nowMs);
     const order = this._requireOrder(orderId);
     this._requireToken(order, token);
+    this._checkRates([
+      { key: `confirm:order:${orderId}`, limit: this.rateLimits.confirmPerOrder, windowMs: this.rateLimits.confirmOrderWindowSec * 1000 },
+    ], nowMs);
     if (typeof txid !== 'string' || !/^[0-9a-f]{64}$/i.test(txid)) throw new VpnError('invalid_txid', 400);
     const normalizedTxid = txid.toLowerCase();
     if (order.status === 'active') {
       if (order.txid && order.txid !== normalizedTxid) throw new VpnError('order_already_paid', 409);
+      this._resetRate(`confirm:order:${orderId}`);
       return this._view(order, { includeConfigs: true });
     }
     if (order.status !== 'awaiting_payment') throw new VpnError('order_not_payable', 409);
-    if (this.now() > order.paymentExpiresAt) {
+    if (nowMs > order.paymentExpiresAt) {
       order.status = 'expired';
       order.lastError = 'payment_window_expired';
       this._save();
@@ -321,13 +460,14 @@ export class VpnService {
           allowedIps: this.allowedIps,
         });
         await this.backend.addPeer({ publicKey: pair.publicKey, presharedKey, allowedIp });
+        const aad = this._peerAad(peerId);
         const peer = {
           peerId,
           orderId: order.orderId,
           publicKey: pair.publicKey,
-          presharedKey,
           allowedIp,
-          wireguardConfig,
+          presharedKeyEnc: this._encryptSecret(presharedKey, aad),
+          wireguardConfigEnc: this._encryptSecret(wireguardConfig, aad),
           createdAt: this.now(),
           revokedAt: null,
         };
@@ -339,7 +479,7 @@ export class VpnService {
       this._save();
       throw new VpnError('provision_failed', 503);
     }
-    const activatedAt = this.now();
+    const activatedAt = nowMs;
     order.status = 'active';
     order.txid = normalizedTxid;
     order.paidAt = activatedAt;
@@ -348,6 +488,7 @@ export class VpnService {
     order.peers = created;
     order.lastError = null;
     this.state.usedTxids[normalizedTxid] = order.orderId;
+    this._resetRate(`confirm:order:${orderId}`);
     for (const peer of created) {
       this.state.peers[peer.peerId] = {
         peerId: peer.peerId, orderId: order.orderId, publicKey: peer.publicKey, allowedIp: peer.allowedIp,
@@ -417,6 +558,7 @@ export class VpnService {
       activePeers: peers.filter((peer) => !peer.revokedAt).length,
       totalPeers: peers.length,
       paymentTtlSec: Math.floor(this.paymentTtlMs / 1000),
+      rateLimits: { ...this.rateLimits },
     };
   }
 }

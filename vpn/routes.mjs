@@ -6,15 +6,30 @@ import { VpnService, VpnError, planList, VPN_PLANS } from './service.mjs';
 import { ExecWireGuardBackend } from './wireguard.mjs';
 import { createNodePaymentVerifier } from './payment.mjs';
 
-function json(res, status, body) {
+function json(res, status, body, extraHeaders = {}) {
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(text),
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    ...extraHeaders,
   });
   res.end(text);
+}
+
+function clientIp(req) {
+  const remote = String(req.socket?.remoteAddress || '');
+  const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (loopback) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const candidate = forwarded[forwarded.length - 1];
+    if (candidate && /^[0-9a-fA-F:.]+$/.test(candidate)) return candidate.slice(0, 64);
+  }
+  return remote || 'unknown';
 }
 
 async function readJson(req, maxBytes = 8192) {
@@ -50,7 +65,7 @@ export function createVpnHandler({ service }) {
         if (Object.keys(body).some((key) => !['planId', 'devices', 'buyerAddress'].includes(key))) {
           throw new VpnError('invalid_order_body', 400);
         }
-        const order = await service.createOrder(body);
+        const order = await service.createOrder({ ...body, clientIp: clientIp(req) });
         return json(res, 201, { ok: true, ...order, network: 'AGENTCOIN' });
       }
       const confirmMatch = p.match(/^\/api\/vpn\/v1\/orders\/([a-z0-9_]+)\/confirm$/);
@@ -58,7 +73,7 @@ export function createVpnHandler({ service }) {
         const body = await readJson(req);
         if (Object.keys(body).some((key) => key !== 'txid')) throw new VpnError('invalid_confirm_body', 400);
         const token = req.headers['x-vpn-order-token'];
-        const order = await service.confirmOrder({ orderId: confirmMatch[1], token, txid: body.txid });
+        const order = await service.confirmOrder({ orderId: confirmMatch[1], token, txid: body.txid, clientIp: clientIp(req) });
         return json(res, 200, { ok: true, ...order });
       }
       const orderMatch = p.match(/^\/api\/vpn\/v1\/orders\/([a-z0-9_]+)$/);
@@ -86,11 +101,13 @@ export function createVpnHandler({ service }) {
       return json(res, 404, { ok: false, error: 'not_found' });
     } catch (error) {
       if (error instanceof VpnError) {
+        const headers = error.retryAfterSec ? { 'retry-after': String(error.retryAfterSec) } : {};
         return json(res, error.status || 400, {
           ok: false,
           error: error.code,
           ...(error.reason ? { reason: error.reason } : {}),
-        });
+          ...(error.retryAfterSec ? { retryAfterSec: error.retryAfterSec } : {}),
+        }, headers);
       }
       return json(res, 500, { ok: false, error: 'internal_error' });
     }

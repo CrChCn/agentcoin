@@ -12,7 +12,7 @@
 | `gateway` | Нода + Agentcoin Gateway + Agora. Собирается из текущего кода (`deploy/Dockerfile`). Бесплатные инструменты и счета x402 в USDC на Base. | Только внутри сети Docker, порт `9335` |
 | `caddy` | HTTPS и проксирование к `gateway` | `127.0.0.1:18080` и `127.0.0.1:18443` |
 | `signer` | Локальная подпись challenge из кабинета (`tools/cabinet-sign.mjs`) | Нет сети и портов; ключи только read-only в `/keys` |
-| `exchange` | Расчёт обмена AGT ↔ BTC (`bridge/scripts/swap.mjs`) | Сеть есть, ключи не подключены; только dry-run |
+| `exchange` | Обмен AGT ↔ BTC (`agentcoin-swap`) и котировки USDC ↔ WETH / wAGT (`agentcoin-trader`) | Ключи не подключены; только dry-run, `--execute` запрещён |
 | `facilitator` | Тестовый проверяющий платёж x402. Проверяет подпись EIP-712/EIP-3009 и условия счёта, возвращает фиктивный хеш транзакции. Без блокчейна и USDC. | Только `127.0.0.1:4010` внутри сетевого пространства `gateway` |
 | `pay-client` | Клиент оплаты x402 для песочницы (`agentcoin-pay`). Создаёт одноразовый учебный ключ без средств на каждый запуск. | Только внутри сети `backend`; портов нет |
 
@@ -24,8 +24,8 @@
 `backend` изолирована (`internal: true`). `gateway`, `exchange` и `pay-client`
 сидят только в `backend`, поэтому у них нет выхода в интернет: локальный шлюз
 не синхронизируется с публичной сетью и не может обратиться к внешнему
-facilitator. Проверка платежей идёт через локальный `facilitator`. Для
-публичного режима это меняется осознанно (см. ниже).
+facilitator. Проверка платежей в локальном режиме идёт через локальный
+`facilitator`. Для внешних сервисов есть отдельный live-режим (см. ниже).
 
 ## Запуск
 
@@ -79,6 +79,46 @@ docker compose logs facilitator
 фиктивная запись: реальные USDC не двигались. `--max-usd` ограничивает цену
 счёта, как в настоящем клиенте. Не задавайте здесь настоящий ключ кошелька.
 
+## Внешние сервисы (live-режим)
+
+По умолчанию контур изолирован и использует локальный проверяющий платёж.
+Чтобы включить реальные внешние сервисы, запустите compose с отдельным файлом:
+
+```bash
+cp env.live.example env.live
+# при необходимости впишите UNISWAP_API_KEY или ZEROEX_API_KEY
+# (приватные ключи кошельков сюда не класть)
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml up -d --build
+```
+
+`env.live` исключён из git. Live-режим снимает изоляцию сети `backend` и
+подключает четыре внешних сервиса:
+
+| Сервис | Переменная | Где используется |
+| --- | --- | --- |
+| PayAI facilitator | `AGT_X402_FACILITATOR_URL=https://facilitator.payai.network` | Проверка и расчёт x402 USDC на Base в `gateway` |
+| Base RPC | `BASE_RPC_URL=https://mainnet.base.org` | Балансы и транзакции Base в `exchange`; можно указать свой RPC |
+| Blockstream API | `BTC_API_URL=https://blockstream.info/api` | Проверка Bitcoin-платежей в `agentcoin-swap` |
+| Uniswap Trading API или 0x API | `UNISWAP_API_KEY`, `AGENT_TRADER_BACKEND`, `ZEROEX_API_KEY`, `AGENT_0X_PAY` | Котировки и обмен USDC ↔ WETH / wAGT в `agentcoin-trader` |
+
+Live-режим сам по себе денег не тратит. Приватные ключи в контейнеры не
+монтируются, `agentcoin-trader` блокирует `--execute`, а `agentcoin-swap`
+работает без ключей. Для реального платежа или обмена нужны отдельное решение
+и явная настройка кошелька.
+
+Проверка live-режима без денег:
+
+```bash
+curl -sk https://localhost:18443/gateway/keys
+# в ответе facilitator = https://facilitator.payai.network
+
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml \
+  exec exchange sh -c 'wget -qO- https://blockstream.info/api/blocks/tip/height'
+
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml \
+  exec exchange agentcoin-trader selftest
+```
+
 ## Кошелёк для подписей
 
 Положите `challenge.json` (и при необходимости бэкап `wallets.json`) в
@@ -95,13 +135,27 @@ docker compose exec signer node tools/cabinet-sign.mjs ../keys/challenge.json ..
 ## Обмен в dry-run
 
 ```bash
-docker compose exec exchange node bridge/scripts/swap.mjs quote --agt 100
-docker compose exec exchange node bridge/scripts/swap.mjs quote --sats 50000
+docker compose exec exchange agentcoin-swap quote --agt 100
+docker compose exec exchange agentcoin-swap quote --sats 50000
+docker compose exec exchange agentcoin-trader selftest
 ```
 
-`quote` — только арифметика, без сети. Скрипт `swap.mjs` и без `--execute`
-ничего не отправляет, а в контейнер не смонтированы ключи. Для реального обмена
-понадобятся ключи, `--execute` и отдельное осознанное решение владельца.
+`agentcoin-swap quote` — только арифметика, без сети. `agentcoin-swap` берёт
+Blockstream API из `BTC_API_URL`. `agentcoin-trader selftest` проверяет логику
+политики и keystore без сети.
+
+Котировка USDC ↔ WETH через Uniswap в live-режиме (нужен бесплатный
+`UNISWAP_API_KEY` в `env.live`):
+
+```bash
+docker compose --env-file env.live -f docker-compose.yml -f docker-compose.live.yml \
+  exec exchange agentcoin-trader quote --in usdc --out weth --amount 10
+```
+
+Для котировки создаётся одноразовый учебный кошелёк в `/tmp` без средств.
+Это dry-run: ничего не подписывается и не отправляется. `--execute` в
+`agentcoin-trader` запрещён. Для реального обмена понадобятся ключи, отдельное
+решение владельца и явная настройка контейнера.
 
 ## Остановка и данные
 
@@ -133,9 +187,10 @@ curl --cacert ./caddy-root.crt https://localhost:18443/life
    `AGT_GATEWAY_PUBLIC_URL=https://ваш-домен` и
    `AGT_X402_FACILITATOR_URL=https://facilitator.payai.network`.
 2. Замените `AGT_X402_PAYTO` на свой публичный адрес приёма USDC.
-3. В `docker-compose.yml` поменяйте порты Caddy на `80:80` и `443:443`,
-   а у сети `backend` уберите `internal: true` (иначе у gateway нет выхода
-   к facilitator и публичной сети).
+3. В `docker-compose.yml` поменяйте порты Caddy на `80:80` и `443:443`.
+   Для выхода gateway к внешнему facilitator и публичной сети используйте
+   live-режим (`docker-compose.live.yml`) или уберите `internal: true` у сети
+   `backend`.
 4. Направьте DNS-запись домена на сервер и откройте порты 80/443.
 
 Приватные ключи не храните в `.env`, `docker-compose.yml` или `keys/` в git.

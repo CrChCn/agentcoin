@@ -100,6 +100,13 @@ services:
         condition: service_healthy
     environment:
       AGT_NODE_URL: http://gateway:9335
+      BASE_RPC_URL: ${BASE_RPC_URL:-https://mainnet.base.org}
+      BTC_API_URL: ${BTC_API_URL:-https://blockstream.info/api}
+      UNISWAP_API_KEY: ${UNISWAP_API_KEY:-}
+      ZEROEX_API_KEY: ${ZEROEX_API_KEY:-}
+      AGENT_TRADER_BACKEND: ${AGENT_TRADER_BACKEND:-uniswap}
+      AGENT_0X_PAY: ${AGENT_0X_PAY:-x402-evm}
+      AGENT_TRADER_DIR: /tmp/agent-trader
     read_only: true
     tmpfs:
       - /tmp

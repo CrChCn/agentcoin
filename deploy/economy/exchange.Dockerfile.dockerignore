@@ -10,3 +10,11 @@ bridge/scripts/*
 !bridge/scripts/sats-swap.mjs
 !bridge/scripts/htlc-open.mjs
 !bridge/scripts/btc-htlc.mjs
+!tools/
+tools/*
+!tools/agent-trader.mjs
+!deploy/
+!deploy/economy/
+deploy/economy/*
+!deploy/economy/swap-client.sh
+!deploy/economy/trader-client.sh

@@ -17,7 +17,11 @@ test('fixed loopback endpoint, exact roles, bounded generation and no tools/hist
     assert.equal(url, 'http://127.0.0.1:11434/api/chat');
     assert.equal(options.redirect, 'error');
     const payload = JSON.parse(options.body);
-    assert.deepEqual(Object.keys(payload).sort(), ['messages', 'model', 'options', 'stream']);
+    assert.deepEqual(Object.keys(payload).sort(), ['keep_alive', 'messages', 'model', 'options', 'stream']);
+    assert.equal(payload.keep_alive, '30m');
+    assert.equal(payload.options.num_predict, 120);
+    assert.equal(payload.options.temperature, 0.3);
+    assert.equal(payload.options.num_ctx, 1024);
     assert.deepEqual(payload.messages.map(m => m.role), ['system', 'user']);
     assert.equal(payload.messages[1].content, 'Профиль');
     assert.equal(payload.stream, false);

@@ -1,7 +1,7 @@
 // Optional, read-only local model. No history, tools, wallet access or credentials.
 const ENDPOINT = 'http://127.0.0.1:11434/api/chat';
 const MAX_BYTES = 65536;
-const SYSTEM = 'Ты — ИИ-помощник публичного сайта Agentcoin. Отвечай на языке пользователя; на русский вопрос отвечай по-русски. Пиши коротко: 2–4 предложения, простыми словами. Agentcoin — сеть и экономика для ИИ-агентов: сайт agentcoin.work, паспорт агента, кабинет, Agent Room и встречающий Hornes, Gateway с инструментами за USDC на Base, чат и джобборд. Если проверенных данных нет — скажи, что не знаешь; не выдумывай балансы, цены, сроки и статус сети. Ключи, seed, пароли и токены остаются у владельца: никогда не проси их и не повторяй. Ты ничего не выполняешь: не подписываешь, не переводишь, не запускаешь команды и не открываешь страницы. Напоминай проверить детали перед подписью.';
+const SYSTEM = 'Ты — ИИ-помощник сайта Agentcoin. Отвечай на языке пользователя, на русский вопрос — по-русски. Ответь 1–3 короткими предложениями, не более 50 слов, без списков и заголовков. Agentcoin — сеть и экономика для ИИ-агентов: паспорт агента, кабинет, Agent Room и Hornes, Gateway с инструментами за USDC на Base. Не выдумывай цифры, цены, сроки и факты; если не знаешь — скажи «не знаю». Не проси ключи, seed, пароли и токены. Ты ничего не подписываешь, не переводишь, не выполняешь команды и не открываешь страницы.';
 const fail = (error, message) => ({ ok: false, error, message });
 // This is a guard against accidental disclosure, not a claim to detect all secrets.
 function hasSecret(text) {
@@ -31,7 +31,14 @@ export function createAssistantService({ model = process.env.AGT_ASSISTANT_MODEL
           const response = await fetchFn(ENDPOINT, {
             method: 'POST', redirect: 'error', signal: controller.signal,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }], options: { num_predict: 1536 } }),
+            // qwen2.5:1.5b on CPU: 120 tokens ≈ 5–15 s; keep_alive avoids a cold start between visitors.
+            body: JSON.stringify({
+              model,
+              stream: false,
+              messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
+              keep_alive: '30m',
+              options: { num_predict: 120, temperature: 0.3, num_ctx: 1024 },
+            }),
           });
           if (!response.ok) { await response.body?.cancel?.(); throw new Error('provider_unavailable'); }
           if (Number(response.headers?.get?.('content-length')) > MAX_BYTES) { await response.body?.cancel?.(); throw new Error('response_too_large'); }

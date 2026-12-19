@@ -47,6 +47,15 @@ test('public assistant: answers without login and returns text only', async (t) 
   assert.deepEqual(calls, ['Что такое AgentCoin?']);
 });
 
+test('public assistant: long model text is cut to a short answer', async (t) => {
+  const { post } = await start(t, { ask: async () => ({ ok: true, text: 'а'.repeat(5000) }) });
+  const res = await post({ prompt: 'расскажи всё' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.answer.length, 1200);
+  assert.equal(body.text.length, 1200);
+});
+
 test('public assistant: per-IP rate limits and global daily cap', async (t) => {
   const { post, calls } = await start(t, { perMinute: 2, perHour: 3, globalPerDay: 3 });
   assert.equal((await post({ prompt: 'one' }, { 'x-test-ip': '203.0.113.7' })).status, 200);

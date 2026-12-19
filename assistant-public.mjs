@@ -9,7 +9,7 @@ import { clientIp, ipBucket } from './ip-budget.mjs';
 export const PUBLIC_ASSISTANT_PATH = '/api/v1/assistant/message';
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_PROMPT_CHARS = 2000;
-const MAX_ANSWER_CHARS = 8000;
+const MAX_ANSWER_CHARS = 1200;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 

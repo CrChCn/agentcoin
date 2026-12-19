@@ -8,7 +8,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "COLONY_DB"
 database_name = "agentcoin-colony"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "ac8185e3-1078-49a6-b5cf-51883916b309"
 migrations_dir = "migrations"
 
 [[durable_objects.bindings]]

@@ -1,0 +1,7 @@
+# Copy to cloudflare/colony/.dev.vars for `wrangler dev` (never commit the copy).
+AGT_X402_PAYTO=0x0000000000000000000000000000000000000001
+COLONY_ENROLL_TOKEN=replace-with-random-token
+COLONY_ADMIN_TOKEN=replace-with-another-random-token
+AGT_X402_FACILITATOR_URL=http://127.0.0.1:9999
+COLONY_PUBLIC_BASE=http://127.0.0.1:8787
+NODE1_BASE=http://127.0.0.1:9561

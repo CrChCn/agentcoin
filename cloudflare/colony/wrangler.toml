@@ -1,0 +1,46 @@
+name = "agentcoin-colony"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+# Replace with the real D1 database id: wrangler d1 create agentcoin-colony
+[[d1_databases]]
+binding = "COLONY_DB"
+database_name = "agentcoin-colony"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "NODES"
+class_name = "ColonyNode"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ColonyNode"]
+
+[ai]
+binding = "AI"
+
+[vars]
+COLONY_SPAWN_ENABLED = "1"
+COLONY_NETWORK = "eip155:84532"
+NODE1_BASE = "https://agentcoin.work"
+COLONY_MAX_NODES = "2"
+COLONY_MAX_CHILDREN = "1"
+COLONY_MAX_DEPTH = "1"
+COLONY_SPAWN_PRICE_ATOMIC = "2000000"
+COLONY_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+AGT_X402_ENABLED = "1"
+AGT_X402_NETWORK = "eip155:84532"
+AGT_X402_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+AGT_X402_ASSET_NAME = "USD Coin"
+AGT_X402_ASSET_VERSION = "2"
+
+# Secrets (wrangler secret put, never in git):
+#   AGT_X402_PAYTO
+#   COLONY_ENROLL_TOKEN
+#   COLONY_ADMIN_TOKEN
+# Optional vars:
+#   COLONY_PUBLIC_BASE = "https://agentcoin-colony.<account>.workers.dev"
+#   AGT_X402_FACILITATOR_URL = "https://facilitator.payai.network"

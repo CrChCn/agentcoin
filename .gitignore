@@ -65,6 +65,10 @@ docs/NEW-FEATURES-v4.md
 node_modules/
 node_modules_dead*/
 
+# Cloudflare colony local state
+cloudflare/colony/.wrangler/
+cloudflare/colony/.dev.vars
+
 # --- 6.5c) Локальные окружения и кэши Python/инструментов ---
 .venv/
 __pycache__/

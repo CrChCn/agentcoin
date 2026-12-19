@@ -44,8 +44,20 @@
     '<button id="agtBurger" title="Панель (клавиша M)">☰</button>' +
     '<a id="agtHome" href="/" title="Домой (клавиша H)">⌂ <span>Империя</span></a>' +
     '<span id="agtTitle">' + document.title.split('—')[0].trim() + '</span>' +
+    '<a id="agtMe" href="/cabinet" hidden></a>' +
     '<a id="agtInstall" href="/#install">↓ Установить</a>';
   document.body.appendChild(bar);
+  // Кто вошёл: метка кабинета (сессию пишет assets/cab-session.js при входе).
+  (function cabinetChip() {
+    try {
+      const s = JSON.parse(localStorage.getItem('cab:session') || 'null');
+      const a = document.getElementById('agtMe');
+      if (!s || typeof s.address !== 'string' || !a) return;
+      a.textContent = '⚜ ' + s.address.slice(0, 7) + '…' + s.address.slice(-4);
+      a.title = 'Мой кабинет · ' + s.address;
+      a.hidden = false;
+    } catch (e) {}
+  })();
 
   // ---------- хлебные крошки ----------
   const crumbs = document.createElement('div');
@@ -259,6 +271,7 @@
   #agtHome:hover { background:#d4af3722; }
   #agtTitle { color:#8fa3b8; font-size:12px; letter-spacing:.5px; }
   #agtInstall { margin-left:auto;white-space:nowrap;color:#f0d78c;text-decoration:none;border:1px solid #d4af3766;padding:5px 10px;border-radius:7px;font-size:13px; }
+  #agtMe { white-space:nowrap;color:#0b0f14;background:#d4af37;text-decoration:none;padding:5px 10px;border-radius:7px;font-size:12px;font-weight:600; }
   @media(max-width:540px){#agtTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:26vw}#agtHome span{display:none}}
   #agtCrumbs { position:fixed; top:44px; left:0; right:0; z-index:9998; padding:4px 14px; font-size:12px;
     color:#8fa3b8; background:rgba(11,16,23,.9); border-bottom:1px solid #d4af3730; }

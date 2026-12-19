@@ -1,0 +1,11 @@
+*
+!tools/
+tools/*
+!tools/keccak256.mjs
+!deploy/
+!deploy/economy/
+deploy/economy/*
+!deploy/economy/x402-sandbox/
+deploy/economy/x402-sandbox/*
+!deploy/economy/x402-sandbox/verify.mjs
+!deploy/economy/x402-sandbox/mock-facilitator.mjs

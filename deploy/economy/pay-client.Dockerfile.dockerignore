@@ -1,0 +1,11 @@
+*
+!tools/
+tools/*
+!tools/x402-pay.mjs
+!tools/keccak256.mjs
+!deploy/
+!deploy/economy/
+deploy/economy/*
+!deploy/economy/x402-sandbox/
+deploy/economy/x402-sandbox/*
+!deploy/economy/x402-sandbox/pay-client.sh

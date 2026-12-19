@@ -18,7 +18,7 @@ services:
       AGT_X402_ENABLED: ${AGT_X402_ENABLED:-1}
       AGT_X402_PAYTO: ${AGT_X402_PAYTO:-0xfac3b53E3529F0269D8fE6f820035C68Ce896333}
       AGT_X402_NETWORK: ${AGT_X402_NETWORK:-eip155:8453}
-      AGT_X402_FACILITATOR_URL: ${AGT_X402_FACILITATOR_URL:-https://facilitator.payai.network}
+      AGT_X402_FACILITATOR_URL: ${AGT_X402_FACILITATOR_URL:-http://127.0.0.1:4010}
       AGT_X402_TIMEOUT_MS: ${AGT_X402_TIMEOUT_MS:-15000}
     volumes:
       - gateway-data:/data
@@ -100,6 +100,64 @@ services:
         condition: service_healthy
     environment:
       AGT_NODE_URL: http://gateway:9335
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - backend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Тестовый проверяющий платёж x402. Работает в сетевом пространстве gateway
+  # на loopback 127.0.0.1:4010: проверяет подпись EIP-3009 и условия счёта,
+  # возвращает фиктивный хеш транзакции. Блокчейна и USDC нет.
+  facilitator:
+    build:
+      context: ../..
+      dockerfile: deploy/economy/facilitator.Dockerfile
+    image: agentcoin-x402-mock-facilitator:local
+    restart: unless-stopped
+    init: true
+    network_mode: "service:gateway"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4010/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+
+  # Клиент оплаты x402 для песочницы. Одноразовый учебный ключ создаётся
+  # при каждом запуске; ключ не печатается, денег на нём нет.
+  # Запуск — через docker compose exec pay-client agentcoin-pay ...
+  pay-client:
+    build:
+      context: ../..
+      dockerfile: deploy/economy/pay-client.Dockerfile
+    image: agentcoin-pay-client-economy:local
+    restart: unless-stopped
+    init: true
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["trap 'exit 0' TERM INT; sleep infinity & wait"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+      facilitator:
+        condition: service_healthy
+    environment:
+      AGT_GATEWAY_URL: http://gateway:9335
+      X402_NETWORK: eip155:8453
+      X402_ASSET: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+      X402_MAX_USD: "0.01"
+      X402_SANDBOX_TEST: "1"
     read_only: true
     tmpfs:
       - /tmp

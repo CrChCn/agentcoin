@@ -184,6 +184,21 @@ node --test test/colony-vpn.mjs
 node --check vpn/wireguard.mjs && node --check vpn/payment.mjs && node --check vpn/service.mjs && node --check vpn/routes.mjs
 ```
 
+Внешняя проверка с клиента вне VPS (нужны Linux, root, `wg`, `ip`, `ping`, `curl`):
+
+```bash
+sudo VPN_EXIT_IP=203.0.113.10 node tools/vpn-external-test.mjs /path/to/client.conf
+```
+
+Сценарий поднимает временный интерфейс `vpncheck` по выданному конфигу и направляет через него
+только тестовые адреса (DNS-серверы из конфига и `1.1.1.1`), не меняя маршрут по умолчанию.
+Он проверяет handshake, ping, HTTPS и IP выхода через VPN, затем DNS-запросы `A` к каждому
+DNS-серверу из конфига (`1.1.1.1` и `1.0.0.1`) для `example.com` и `cloudflare.com`. После
+проверки интерфейс и временные файлы удаляются. Для имён вместо IP задайте `VPN_EXIT_IP`.
+
+Результат печатается в JSON: `handshakeSeen`, `pingPassed`, `exitIp`, `exitViaVpnServer`,
+`dnsServers`, `dns` (по каждому серверу: домены и полученные IP) и `dnsAllOk`.
+
 Тесты проверяют: генерацию ключей WireGuard, шаблон конфига, `ExecWireGuardBackend` (PSK
 передаётся через временный файл 0600 и удаляется, не в argv), заказ → оплата → выдача конфигов, повторное
 подтверждение, повтор `txid`, истечение оплаты и подписки, отзыв пира, права админа,
@@ -193,8 +208,8 @@ node --check vpn/wireguard.mjs && node --check vpn/payment.mjs && node --check v
 ## Ограничения v1
 
 - Проверено на VPS: `wg0` на UDP 51820, NAT, Caddy-маршрут `/api/vpn/v1/*` и оплата
-  настоящей транзакцией AGT в локальную ноду. Проверка полного туннеля с внешнего клиента
-  не входит в автотесты.
+  настоящей транзакцией AGT в локальную ноду. Полный туннель и DNS с внешнего клиента
+  проверяются отдельным сценарием `tools/vpn-external-test.mjs`, а не unit-тестами.
 - Сервис доверяет настроенной ноде AGT (`VPN_NODE_URL`). Для большей строгости позже можно
   добавить проверку merkle-пруфа `/txproof/:txid`.
 - Нет автоматического возврата денег и продления. При сбое выдачи после подтверждения

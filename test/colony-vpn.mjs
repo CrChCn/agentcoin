@@ -54,6 +54,7 @@ test('WireGuard keys, config and Exec backend', async () => {
   assert.match(config, /\[Interface\]/);
   assert.match(config, /Address = 10\.66\.0\.2\/32/);
   assert.match(config, /Endpoint = 203\.0\.113\.10:51820/);
+  assert.match(config, /^DNS = 1\.1\.1\.1, 1\.0\.0\.1$/m);
   assert.match(config, /PersistentKeepalive = 25/);
 
   const calls = [];

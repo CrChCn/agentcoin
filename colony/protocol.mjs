@@ -30,11 +30,15 @@ export const USDC_BY_NETWORK = Object.freeze({
 
 // Skills of an AI colony node. `priceAgt` is an internal accounting price in whole AGT.
 export const TASKS = Object.freeze({
-  summarize: Object.freeze({ priceAgt: 5, ai: true, title: 'Краткий разбор текста' }),
-  post_draft: Object.freeze({ priceAgt: 20, ai: true, title: 'Черновик поста' }),
-  ad_copy: Object.freeze({ priceAgt: 50, ai: true, title: 'Рекламный текст' }),
-  video_script: Object.freeze({ priceAgt: 100, ai: true, title: 'Сценарий короткого ролика' }),
-  status: Object.freeze({ priceAgt: 0, ai: false, title: 'Статус ноды' }),
+  summarize: Object.freeze({ priceAgt: 5, ai: true, kind: 'text', model: 'fast', title: 'Краткий разбор текста' }),
+  translate: Object.freeze({ priceAgt: 10, ai: true, kind: 'text', model: 'fast', title: 'Перевод текста' }),
+  post_draft: Object.freeze({ priceAgt: 20, ai: true, kind: 'text', model: 'fast', title: 'Черновик поста' }),
+  assistant: Object.freeze({ priceAgt: 40, ai: true, kind: 'text', model: 'fast', title: 'Короткий ответ на вопрос' }),
+  ad_copy: Object.freeze({ priceAgt: 50, ai: true, kind: 'text', model: 'fast', title: 'Рекламный текст' }),
+  code_review: Object.freeze({ priceAgt: 80, ai: true, kind: 'text', model: 'fast', title: 'Разбор кода' }),
+  video_script: Object.freeze({ priceAgt: 100, ai: true, kind: 'text', model: 'fast', title: 'Сценарий короткого ролика' }),
+  image: Object.freeze({ priceAgt: 200, ai: true, kind: 'image', model: 'image', title: 'Генерация изображения' }),
+  status: Object.freeze({ priceAgt: 0, ai: false, kind: 'status', model: 'none', title: 'Статус ноды' }),
 });
 
 export const DEFAULT_LIMITS = Object.freeze({
@@ -53,6 +57,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxInputChars: 4000,
   maxOutputChars: 2000,
   aiMaxTokens: 200,
+  aiImageMaxOutputChars: 2_000_000,
   aiTimeoutMs: 8000,
   receiptsPerBatch: 20,
   maxReceiptsOutbox: 100,

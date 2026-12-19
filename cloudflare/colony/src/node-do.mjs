@@ -2,6 +2,24 @@
 import { publicJwk } from '../../../colony/protocol.mjs';
 import { createNodeState, signNodeRequest, workNode, flushNode, nodePublic } from './node-core.mjs';
 
+function parseList(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
+function aiModels(env) {
+  const fast = String(env.COLONY_AI_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8-fast');
+  return {
+    fast,
+    premium: String(env.COLONY_AI_PREMIUM_MODEL || fast),
+    image: String(env.COLONY_AI_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell'),
+    fallback: parseList(env.COLONY_AI_FALLBACK_MODELS),
+  };
+}
+
 export class ColonyNode {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -50,7 +68,10 @@ export class ColonyNode {
         apiKeyHash: request?.apiKeyHash,
         body: request?.body,
         ai: this.env.AI || null,
-        model: this.env.COLONY_AI_MODEL || '@cf/google/gemma-4-26b-a4b-it',
+        model: this.env.COLONY_AI_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
+        models: aiModels(this.env),
+        gateway: this.env.COLONY_AI_GATEWAY || '',
+        cacheTtl: Number(this.env.COLONY_AI_CACHE_TTL || 0) || 0,
         nowMs: request?.nowMs || Date.now(),
       });
       await this._save();

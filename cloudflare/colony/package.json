@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test ../../test/colony-protocol.mjs ../../test/colony-ledger.mjs ../../test/colony-worker.mjs ../../test/colony-d1-do.mjs",
+    "test": "node --test ../../test/colony-protocol.mjs ../../test/colony-ledger.mjs ../../test/colony-worker.mjs ../../test/colony-d1-do.mjs ../../test/colony-vpn.mjs",
     "smoke": "node ../../tools/colony-smoke.mjs",
     "db:migrate:local": "wrangler d1 migrations apply agentcoin-colony --local",
     "db:migrate:remote": "wrangler d1 migrations apply agentcoin-colony --remote"

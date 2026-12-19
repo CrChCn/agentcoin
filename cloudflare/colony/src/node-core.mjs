@@ -77,6 +77,9 @@ export async function workNode({
   body,
   ai = null,
   model = '',
+  models = null,
+  gateway = '',
+  cacheTtl = 0,
   nowMs = Date.now(),
   limits = null,
 } = {}) {
@@ -126,12 +129,17 @@ export async function workNode({
     try {
       text = await runAiTask({
         ai,
-        model,
+        model: models?.[spec.model || 'fast'] || model,
+        fallbackModels: models?.fallback || [],
         task: input.task,
         text: input.input.text,
         maxTokens: cfg.aiMaxTokens,
         maxOutputChars: cfg.maxOutputChars,
+        maxImageChars: cfg.aiImageMaxOutputChars,
         timeoutMs: cfg.aiTimeoutMs,
+        gateway,
+        cacheTtl,
+        metadata: { nodeId: state.nodeId, task: input.task },
       });
       aiUsed = true;
     } catch (error) {
@@ -161,7 +169,7 @@ export async function workNode({
     ok: true,
     task: input.task,
     result: text,
-    usage: { units: 1, priceAgt: spec.priceAgt },
+    usage: { units: 1, priceAgt: spec.priceAgt, kind: spec.kind || 'text', model: spec.model || 'fast' },
     receiptId: receipt.receiptId,
   };
 }

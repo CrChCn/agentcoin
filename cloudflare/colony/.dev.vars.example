@@ -5,3 +5,10 @@ COLONY_ADMIN_TOKEN=replace-with-another-random-token
 AGT_X402_FACILITATOR_URL=http://127.0.0.1:9999
 COLONY_PUBLIC_BASE=http://127.0.0.1:8787
 NODE1_BASE=http://127.0.0.1:9561
+# Optional AI routing
+# COLONY_AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast
+# COLONY_AI_PREMIUM_MODEL=@cf/deepseek-ai/deepseek-v4.1-flash-1017
+# COLONY_AI_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell
+# COLONY_AI_GATEWAY=default
+# COLONY_AI_FALLBACK_MODELS=
+# COLONY_AI_CACHE_TTL=0

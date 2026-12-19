@@ -39,12 +39,21 @@ class MemoryNode {
 
   async work(request) {
     if (!this.state) return { ok: false, status: 404, code: 'node_not_found' };
+    const fast = this.env.COLONY_AI_MODEL || 'test-model';
     return workNode({
       state: this.state,
       apiKeyHash: request.apiKeyHash,
       body: request.body,
       ai: this.env.AI || null,
-      model: this.env.COLONY_AI_MODEL || 'test-model',
+      model: fast,
+      models: {
+        fast,
+        premium: this.env.COLONY_AI_PREMIUM_MODEL || fast,
+        image: this.env.COLONY_AI_IMAGE_MODEL || 'test-image-model',
+        fallback: String(this.env.COLONY_AI_FALLBACK_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean),
+      },
+      gateway: this.env.COLONY_AI_GATEWAY || '',
+      cacheTtl: Number(this.env.COLONY_AI_CACHE_TTL || 0) || 0,
       nowMs: request.nowMs || Date.now(),
     });
   }
@@ -77,18 +86,24 @@ export function createMemoryNodes(env) {
   };
 }
 
-export function createFakeAi({ failOn = '', reply = 'Краткий ответ ИИ-ноды.' } = {}) {
+export function createFakeAi({ failOn = '', failModel = '', reply = 'Краткий ответ ИИ-ноды.', image = 'ZmFrZS1pbWFnZQ==' } = {}) {
   let calls = 0;
+  const history = [];
   return {
     binding: {
-      async run(_model, options) {
+      async run(model, options, gatewayOptions) {
         calls += 1;
+        history.push({ model, options, gatewayOptions });
+        const failModels = String(failModel || '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (failModels.includes(model)) throw new Error('ai_model_down');
         const user = (options?.messages || []).find((m) => m.role === 'user')?.content || '';
         if (failOn && user.includes(failOn)) throw new Error('ai_down');
+        if (!options?.messages && typeof options?.prompt === 'string') return { image };
         return { response: reply };
       },
     },
     calls: () => calls,
+    history: () => history,
   };
 }
 

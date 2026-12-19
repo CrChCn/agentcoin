@@ -284,6 +284,66 @@ test('child AI work, auth, receipts, verified job reward and no AGT for self-cal
 });
 
 
+test('AI gateway, fallback model, new skills and image generation', async (t) => {
+  const ai = createFakeAi({ failModel: 'primary-fail', reply: 'Готовый ответ ноды.' });
+  const { worker, node1 } = await setup(t, {
+    ai,
+    extraEnv: {
+      COLONY_AI_MODEL: 'primary-fail',
+      COLONY_AI_FALLBACK_MODELS: 'fallback-ok',
+      COLONY_AI_GATEWAY: 'colony-gateway',
+      COLONY_AI_IMAGE_MODEL: 'image-model-test',
+      COLONY_AI_CACHE_TTL: '300',
+    },
+  });
+  const health = await appRequest(worker.app, '/v1/health');
+  assert.equal(health.json.ai.gateway, 'colony-gateway');
+  assert.equal(health.json.ai.model, 'primary-fail');
+  assert.equal(health.json.ai.premiumModel, 'primary-fail');
+  assert.equal(health.json.ai.tasks.includes('translate'), true);
+  assert.equal(health.json.ai.tasks.includes('image'), true);
+  await bootstrap(worker, node1);
+  const { paid } = await spawnPaid(worker, null);
+  const nodeId = paid.json.node.id;
+  const key = paid.json.apiKey;
+  const workPath = `/v1/nodes/${nodeId}/work`;
+  const call = (task, text) => appRequest(worker.app, workPath, {
+    method: 'POST', headers: { 'x-api-key': key }, body: { task, input: { text } },
+  });
+
+  const translated = await call('translate', 'Привет, мир');
+  assert.equal(translated.status, 200, translated.text);
+  assert.equal(translated.json.result, 'Готовый ответ ноды.');
+  assert.equal(translated.json.usage.priceAgt, 10);
+  assert.equal(translated.json.usage.kind, 'text');
+  const firstCall = ai.history()[0];
+  assert.equal(firstCall.model, 'primary-fail');
+  assert.equal(firstCall.gatewayOptions.gateway.id, 'colony-gateway');
+  assert.equal(firstCall.gatewayOptions.gateway.cacheTtl, 300);
+  assert.equal(firstCall.gatewayOptions.gateway.metadata.nodeId, nodeId);
+  assert.equal(firstCall.gatewayOptions.gateway.metadata.task, 'translate');
+  const fallbackCall = ai.history()[1];
+  assert.equal(fallbackCall.model, 'fallback-ok');
+  assert.equal(fallbackCall.gatewayOptions.gateway.id, 'colony-gateway');
+
+  const answer = await call('assistant', 'Что такое колония нод?');
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.usage.priceAgt, 40);
+  const review = await call('code_review', 'function f(a){return a+1}');
+  assert.equal(review.status, 200, review.text);
+  assert.equal(review.json.usage.priceAgt, 80);
+
+  const image = await call('image', 'Золотая монета на тёмном фоне');
+  assert.equal(image.status, 200, image.text);
+  assert.match(image.json.result, /^data:image\/jpeg;base64,/);
+  assert.equal(image.json.usage.priceAgt, 200);
+  assert.equal(image.json.usage.kind, 'image');
+  const imageCall = ai.history().find((item) => item.model === 'image-model-test');
+  assert.ok(imageCall);
+  assert.match(imageCall.options.prompt, /Золотая монета/);
+  assert.equal(imageCall.gatewayOptions.gateway.id, 'colony-gateway');
+});
+
 test('work rate limit and direct node1 register authentication', async (t) => {
   const { worker, node1 } = await setup(t, { extraEnv: { COLONY_WORK_PER_MINUTE: '2' } });
   await bootstrap(worker, node1);

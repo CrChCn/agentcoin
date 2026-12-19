@@ -1,0 +1,5 @@
+# Add inside the existing https://agentcoin.work site block in /etc/caddy/Caddyfile.
+# Keep all existing routes unchanged. DNS is not changed.
+handle /api/vpn/v1/* {
+	reverse_proxy 127.0.0.1:9562
+}

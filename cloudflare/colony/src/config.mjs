@@ -8,6 +8,14 @@ function envInt(env, name, fallback) {
   return Number.isFinite(n) && Number.isSafeInteger(n) && n >= 0 ? n : fallback;
 }
 
+function parseList(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
 export function loadColonyConfig(env = {}) {
   const network = String(env.COLONY_NETWORK || env.AGT_X402_NETWORK || DEFAULT_LIMITS.network);
   const token = USDC_BY_NETWORK[network] || {};
@@ -45,7 +53,12 @@ export function loadColonyConfig(env = {}) {
     enrollToken: String(env.COLONY_ENROLL_TOKEN || ''),
     adminToken: String(env.COLONY_ADMIN_TOKEN || ''),
     spawnEnabled: env.COLONY_SPAWN_ENABLED !== '0',
-    aiModel: String(env.COLONY_AI_MODEL || '@cf/google/gemma-4-26b-a4b-it'),
+    aiModel: String(env.COLONY_AI_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8-fast'),
+    aiPremiumModel: String(env.COLONY_AI_PREMIUM_MODEL || env.COLONY_AI_MODEL || '@cf/deepseek-ai/deepseek-v4.1-flash-1017'),
+    aiImageModel: String(env.COLONY_AI_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell'),
+    aiFallbackModels: parseList(env.COLONY_AI_FALLBACK_MODELS),
+    aiGateway: String(env.COLONY_AI_GATEWAY || '').trim(),
+    aiCacheTtl: Math.max(0, Math.floor(Number(env.COLONY_AI_CACHE_TTL || 0) || 0)),
     bodyBytes: DEFAULT_LIMITS.bodyBytes,
   };
 }

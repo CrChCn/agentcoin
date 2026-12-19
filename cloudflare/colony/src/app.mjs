@@ -350,7 +350,14 @@ export function createColonyApp({
             asset: x402.config.asset,
             payTo: x402.config.payTo || null,
           },
-          ai: { model: cfg.aiModel, tasks: Object.keys(TASKS) },
+          ai: {
+            model: cfg.aiModel,
+            premiumModel: cfg.aiPremiumModel,
+            imageModel: cfg.aiImageModel,
+            fallbackModels: cfg.aiFallbackModels,
+            gateway: cfg.aiGateway || null,
+            tasks: Object.keys(TASKS),
+          },
           node1: cfg.node1Base,
         });
       }
@@ -383,7 +390,14 @@ export function createColonyApp({
             asset: x402.config.asset,
             payTo: x402.config.payTo || null,
           },
-          ai: { model: cfg.aiModel, tasks: Object.keys(TASKS) },
+          ai: {
+            model: cfg.aiModel,
+            premiumModel: cfg.aiPremiumModel,
+            imageModel: cfg.aiImageModel,
+            fallbackModels: cfg.aiFallbackModels,
+            gateway: cfg.aiGateway || null,
+            tasks: Object.keys(TASKS),
+          },
         });
       }
       const workMatch = p.match(/^\/v1\/nodes\/([a-z0-9][a-z0-9-]{2,39})\/work$/);

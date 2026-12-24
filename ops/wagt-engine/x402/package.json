@@ -1,0 +1,22 @@
+{
+  "name": "wagt-x402-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "x402 (USDC on Base, CDP Facilitator) gateway that sells wAGT Engine pool data.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node gateway.mjs"
+  },
+  "dependencies": {
+    "@coinbase/cdp-sdk": "^1.65.0",
+    "@x402/core": "^2.35.0",
+    "@x402/evm": "^2.35.0",
+    "@x402/express": "^2.35.0",
+    "@x402/extensions": "^2.35.0",
+    "@x402/svm": "^2.35.0",
+    "express": "^4.22.3"
+  }
+}

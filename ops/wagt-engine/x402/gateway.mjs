@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+// x402-gateway.mjs — платный маршрут wAGT Engine за USDC на Base (x402 v2, CDP Facilitator).
+// Данные берёт с локального wagt-engine (http://127.0.0.1:8787). Приватных ключей и секретов в коде нет.
+'use strict';
+
+import express from 'express';
+import { createX402Server } from '@coinbase/cdp-sdk/x402';
+import { paymentMiddlewareFromHTTPServer } from '@x402/express';
+import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
+
+const PORT = Number(process.env.PORT || 8788);
+const HOST = process.env.HOST || '127.0.0.1';
+const ENGINE_URL = String(process.env.ENGINE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+const PAY_TO = String(process.env.X402_PAY_TO || '').trim();
+const PRICE_MARKET = process.env.X402_PRICE_MARKET || '$0.01';
+const NETWORKS = ['eip155:8453'];
+
+if (!/^0x[0-9a-fA-F]{40}$/.test(PAY_TO)) {
+  console.error('Set X402_PAY_TO to a Base mainnet address that receives USDC (0x + 40 hex chars).');
+  process.exit(1);
+}
+for (const name of ['CDP_API_KEY_ID', 'CDP_API_KEY_SECRET']) {
+  if (!process.env[name]) {
+    console.error(`Missing environment variable ${name}.`);
+    process.exit(1);
+  }
+}
+
+// Публичный путь. Caddy проксирует /engine/x402/* на этот сервис без обрезки пути,
+// поэтому в ответе 402 поле resource.url будет https://agentcoin.work/engine/x402/market.
+const ROUTE_MARKET = 'GET /engine/x402/market';
+
+const MARKET_DESCRIPTION =
+  'wAGT Engine: live market snapshot of the Uniswap V3 WETH/wAGT pool on Base. ' +
+  'Returns the wAGT price in ETH and USD, the ETH price, pool reserves of WETH and wAGT, ' +
+  'pool TVL in ETH and USD, total and circulating wAGT supply, treasury and pool share of supply, ' +
+  'and the current Base block number.';
+const MARKET_SERVICE_NAME = 'wAGT Engine';
+const MARKET_TAGS = ['crypto', 'market-data', 'base', 'defi', 'uniswap'];
+const MARKET_ICON_URL = 'https://agentcoin.work/assets/wagt-logo-200.png';
+
+const MARKET_EXAMPLE = {
+  data: {
+    chain: 'base',
+    chainId: 8453,
+    block: 74274333,
+    pool: '0xb311c8a7cfec8898acf8e30522338676fb91989f',
+    token: '0x4b47f96fd107434c5d047abf92373d1ae26462e0',
+    tick: 137816,
+    wagtPerEth: 966029.27,
+    priceEth: 0.0000010351653,
+    priceUsd: 0.00155807,
+    ethUsd: 1505.14,
+    reserveWeth: 0.09199628,
+    reserveWagt: 47906.38,
+    tvlEth: 0.1415873,
+    tvlUsd: 213.11,
+    totalSupply: 800000,
+    circulatingWagt: 799706.86,
+    treasuryWagt: 293.14,
+    concentration: { treasurySharePct: 0.0366, poolSharePct: 5.988 },
+    asOf: '2026-12-23T17:00:42.295Z',
+  },
+};
+
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+const health = (_req, res) => {
+  res.json({ ok: true, service: 'wagt-x402-gateway', route: ROUTE_MARKET, price: PRICE_MARKET });
+};
+app.get('/health', health);
+app.get('/engine/x402/health', health);
+
+const x402Server = await createX402Server({
+  environment: 'production',
+  payToConfig: { type: 'address', evm: PAY_TO },
+  routes: {
+    [ROUTE_MARKET]: {
+      // Полный формат RouteConfig: упрощённый CdpRouteConfig отбрасывает
+      // serviceName, tags, iconUrl и mimeType.
+      accepts: {
+        scheme: 'exact',
+        network: NETWORKS[0],
+        price: PRICE_MARKET,
+        payTo: PAY_TO,
+      },
+      description: MARKET_DESCRIPTION,
+      mimeType: 'application/json',
+      serviceName: MARKET_SERVICE_NAME,
+      tags: MARKET_TAGS,
+      iconUrl: MARKET_ICON_URL,
+      extensions: declareDiscoveryExtension({
+        output: { example: MARKET_EXAMPLE },
+      }),
+    },
+  },
+});
+
+// createX402Server подключает CDP Facilitator и регистрирует discovery-расширение Bazaar.
+app.use(paymentMiddlewareFromHTTPServer(x402Server));
+
+app.get('/engine/x402/market', async (_req, res) => {
+  try {
+    const r = await fetch(`${ENGINE_URL}/api/v1/pool`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return res.status(503).json({ error: 'engine_unavailable' });
+    const state = await r.json();
+    return res.json({ data: state });
+  } catch {
+    return res.status(503).json({ error: 'engine_unavailable' });
+  }
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(JSON.stringify({
+    at: new Date().toISOString(),
+    level: 'info',
+    msg: 'listening',
+    host: HOST,
+    port: PORT,
+    route: ROUTE_MARKET,
+    price: PRICE_MARKET,
+    payTo: PAY_TO,
+  }));
+});

@@ -1,4 +1,22 @@
 // Only operator-configured targets are probed. Visitors cannot supply URLs.
+// Auto-added targets (peers announced via tunnels) are removed after they stay unreachable.
+export function updateAutoTargetFails({targets = [], nodes = [], fails = {}, now = Date.now(), maxFails = 3, maxAgeMs = 10 * 60_000}) {
+  const next = {};
+  const removed = [];
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    if (!t || t.auto !== true) continue;
+    const url = String(t.url || '');
+    const n = nodes[i + 1];
+    if (n && n.reachable) continue;
+    const prev = fails[url] && typeof fails[url] === 'object' ? fails[url] : {};
+    const count = (Number(prev.fails) || 0) + 1;
+    const since = Number.isFinite(prev.since) ? prev.since : now;
+    if (count >= maxFails && now - since >= maxAgeMs) { removed.push(url); continue; }
+    next[url] = {fails: count, since};
+  }
+  return {removed, fails: next};
+}
 export function createNodeMonitor({targets = [], selfHealth, fetchFn = fetch, now = Date.now, ttlMs = 10_000}) {
   if (!Array.isArray(targets) || targets.length > 16) throw new Error('invalid_monitor_targets');
   const configured = targets.map(t => {

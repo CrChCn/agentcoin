@@ -105,6 +105,8 @@ function mappedV4(groups) {
 export function isPublicPeerHost(host) {
   const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return false;
+  // Мёртвые временные туннели localhost.run: их адреса гуляют по gossip и засоряют peers.json.
+  if (h.endsWith('.app.lhr.life')) return false;
   // Изолированные стенды (тесты движка sync, локальная отладка) включают петлю
   // явным флагом; без него поведение прежнее — только публичные адреса.
   if (process.env.AGT_PEER_ALLOW_LOOPBACK === '1' && (h === 'localhost' || h === '::1' || /^127\./.test(h))) return true;
@@ -137,6 +139,14 @@ export function isPublicPeerUrl(url) {
   return !!m && isPublicPeerHost(m[1]);
 }
 
+// Мёртвые адреса, которые старые ноды сети до сих пор рассылают в gossip:
+// два туннеля node4 на sslip.io (отвечают 502) и старый порт 8443 (не отвечает).
+const DEAD_PEER_HOSTS = new Set([
+  'node4.2-31-145-160.sslip.io',
+  'node4.91-99-191-236.sslip.io',
+  'node1.agentcoin.work:8443',
+]);
+
 export function normalizePeerUrl(raw) {
   if (typeof raw !== 'string') return null;
   const m = PEER_SHAPE_RE.exec(raw.trim());
@@ -156,6 +166,7 @@ export function normalizePeerUrl(raw) {
   if (!okHost) return null;
   // AGIP-PRIV-01: приватные/локальные/тейлнет-хосты пирами не считаются
   if (!isPublicPeerHost(host)) return null;
+  if (DEAD_PEER_HOSTS.has(port ? `${host}:${port}` : host)) return null;
   return `${scheme}://${host}${port ? ':' + port : ''}`;
 }
 function peerSelfSet() {

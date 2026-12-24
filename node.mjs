@@ -80,7 +80,7 @@ import { createMcpHttp } from './mcp-http.mjs';
 import { createA2AHttp } from './a2a-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
 import { SiteReleaseManager } from './site-release.mjs';
-import { createNodeMonitor } from './node-monitor.mjs';
+import { createNodeMonitor, updateAutoTargetFails } from './node-monitor.mjs';
 import { Cabinet } from './cabinet.mjs';
 import { PinAuth } from './pin-auth.mjs';
 import { AgentIdentityRegistry, bindPubToAddress, rawAgentPubToPem } from './agent-identity.mjs';
@@ -553,9 +553,10 @@ function cheapHealth() {
     overloaded: Date.now() < shedUntil, loopLagMs };
 }
 const MONITOR_TARGETS_FILE = process.env.AGT_MONITOR_TARGETS_FILE || '';
+const MONITOR_FAILS_FILE = MONITOR_TARGETS_FILE ? MONITOR_TARGETS_FILE + '.fails.json' : '';
 // Монитор целей перечитывается на каждом запросе (кэш по содержимому): объявленная
 // нода появляется в /network/nodes без правки кода и без рестарта процесса.
-function loadMonitorTargets() {
+function readMonitorTargetsRaw() {
   if (!MONITOR_TARGETS_FILE) return [];
   let list = [];
   try { list = JSON.parse(fs.readFileSync(MONITOR_TARGETS_FILE, 'utf8')); } catch { return []; }
@@ -566,10 +567,46 @@ function loadMonitorTargets() {
     try {
       const u = new URL(t.url);
       if (!['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash || u.username || u.password) continue;
-      out.push({ name: t.name.slice(0, 64), url: u.origin });
+      const e = { name: t.name.slice(0, 64), url: u.origin };
+      if (t.auto === true) e.auto = true;
+      out.push(e);
     } catch { /* битая запись не ломает мониторинг */ }
   }
   return out;
+}
+function loadMonitorTargets() {
+  return readMonitorTargetsRaw().map(({ name, url }) => ({ name, url }));
+}
+function readMonitorFails() {
+  if (!MONITOR_FAILS_FILE) return {};
+  try {
+    const v = JSON.parse(fs.readFileSync(MONITOR_FAILS_FILE, 'utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+function saveMonitorFails(fails) {
+  if (!MONITOR_FAILS_FILE) return;
+  try {
+    const tmpF = MONITOR_FAILS_FILE + '.tmp';
+    fs.writeFileSync(tmpF, JSON.stringify(fails));
+    fs.renameSync(tmpF, MONITOR_FAILS_FILE);
+  } catch { /* сбой служебного файла не ломает мониторинг */ }
+}
+function removeAutoMonitorTargets(urls) {
+  if (!MONITOR_TARGETS_FILE || !urls.length) return;
+  const drop = new Set(urls);
+  try {
+    let list = JSON.parse(fs.readFileSync(MONITOR_TARGETS_FILE, 'utf8'));
+    if (!Array.isArray(list)) return;
+    const keep = list.filter(t => {
+      if (!t || typeof t.url !== 'string' || t.auto !== true) return true;
+      try { return !drop.has(new URL(t.url).origin); } catch { return true; }
+    });
+    if (keep.length === list.length) return;
+    const tmpF = MONITOR_TARGETS_FILE + '.tmp';
+    fs.writeFileSync(tmpF, JSON.stringify(keep));
+    fs.renameSync(tmpF, MONITOR_TARGETS_FILE);
+  } catch {}
 }
 // Авто-мониторинг: объявленный пир сразу становится целью /network/nodes.
 // Файл читается заново, поэтому /network/nodes подхватывает его без рестарта.
@@ -583,7 +620,7 @@ function ensureMonitorTarget(origin, name = '') {
     if (list.some(t => t && normalizePeerUrl(String(t.url || '')) === origin)) return false;
     const host = new URL(origin).host;
     const label = (String(name || '').trim().slice(0, 48) || ('peer ' + host)).slice(0, 64);
-    list.push({ name: label, url: origin });
+    list.push({ name: label, url: origin, auto: true });
     const tmpF = MONITOR_TARGETS_FILE + '.tmp';
     fs.writeFileSync(tmpF, JSON.stringify(list));
     fs.renameSync(tmpF, MONITOR_TARGETS_FILE);
@@ -592,13 +629,35 @@ function ensureMonitorTarget(origin, name = '') {
   } catch (e) { console.log('[peers] monitor write failed: ' + e.message.slice(0, 80)); return false; }
 }
 let monitorCache = { sig: '', fn: null };
-function networkNodes() {
+// Автоцели без ответа удаляются: не меньше 3 сбоев и не меньше 10 минут подряд.
+function observeMonitorHealth(result) {
+  if (!MONITOR_TARGETS_FILE || !result || !Array.isArray(result.nodes)) return;
+  try {
+    const raw = readMonitorTargetsRaw();
+    const sig = JSON.stringify(raw.map(({ name, url }) => ({ name, url })));
+    if (sig !== monitorCache.sig) return; // файл изменился во время замера
+    const fails = readMonitorFails();
+    const res = updateAutoTargetFails({ targets: raw, nodes: result.nodes, fails });
+    if (res.removed.length) {
+      removeAutoMonitorTargets(res.removed);
+      console.log('[peers] monitor: удалены неотвечающие цели: ' + res.removed.join(', '));
+      monitorCache = { sig: '', fn: null };
+    }
+    if (JSON.stringify(res.fails) !== JSON.stringify(fails)) saveMonitorFails(res.fails);
+  } catch (e) { console.log('[peers] monitor prune failed: ' + String(e && e.message || e).slice(0, 80)); }
+}
+async function networkNodes() {
   const targets = loadMonitorTargets();
   const sig = JSON.stringify(targets);
   if (!monitorCache.fn || monitorCache.sig !== sig) {
     monitorCache = { sig, fn: createNodeMonitor({ targets, selfHealth: cheapHealth }) };
   }
-  return monitorCache.fn();
+  const result = await monitorCache.fn();
+  observeMonitorHealth(result);
+  return result;
+}
+if (MONITOR_TARGETS_FILE) {
+  setInterval(() => { networkNodes().catch(() => {}); }, 120_000).unref?.();
 }
 
 const GATE_FILE = path.join(DATA_DIR, 'gate.json');

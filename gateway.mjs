@@ -406,18 +406,55 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     };
   }
 
+  // Данные wAGT Engine (ops/wagt-engine/x402): отдельный шлюз, тот же USDC на Base и тот же получатель.
+  function wagtEngineResources() {
+    const accepts = [{
+      scheme: 'exact',
+      network: 'eip155:8453',
+      amount: '10000',
+      asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      payTo: '0xfac3b53E3529F0269D8fE6f820035C68Ce896333',
+      maxTimeoutSeconds: 300,
+      extra: { name: 'USD Coin', version: '2' },
+    }];
+    const common = {
+      method: 'GET',
+      mimeType: 'application/json',
+      serviceName: 'wAGT Engine',
+      iconUrl: base + '/assets/wagt-logo-200.png',
+      accepts,
+    };
+    return [
+      {
+        ...common,
+        resource: base + '/engine/x402/market',
+        tags: ['crypto', 'market-data', 'base', 'defi', 'uniswap'],
+        description: 'wAGT Engine: live market snapshot of the Uniswap V3 WETH/wAGT pool on Base. Returns the wAGT price in ETH and USD, the ETH price, pool reserves of WETH and wAGT, pool TVL in ETH and USD, total and circulating wAGT supply, treasury and pool share of supply, and the current Base block number.',
+      },
+      {
+        ...common,
+        resource: base + '/engine/x402/risk',
+        tags: ['crypto', 'risk', 'base', 'defi', 'uniswap'],
+        description: 'wAGT Engine risk snapshot: concentration and supply distribution of wAGT on Base. Returns the share of total supply held by the treasury address, the share held by the Uniswap V3 WETH/wAGT pool, the free float share, pool reserves of WETH and wAGT, pool TVL in USD, the current Base block number, and a note that this is a snapshot, not an official Blockaid or MetaMask risk score.',
+      },
+    ];
+  }
+
   // x402 discovery manifest (/.well-known/x402): paid routes and their 402 requirements.
   function x402Manifest() {
     return {
       x402Version: 2,
       name: 'Agentcoin Gateway',
-      description: 'Paid Agentcoin Gateway tools for AI agents: signed trust cards, provider ranking, trust batch and 7-day Agora ads. USDC on Base via x402 v2.',
-      resources: paidTools().map(t => ({
-        resource: base + t.path,
-        method: t.method,
-        description: t.description,
-        accepts: [buildRequirement(x402Config, { amountAtomic: t.amountAtomic, resourceUrl: base + t.path })],
-      })),
+      description: 'Paid Agentcoin Gateway tools for AI agents: signed trust cards, provider ranking, trust batch, 7-day Agora ads, and wAGT Engine market and risk snapshots. USDC on Base via x402 v2.',
+      resources: [
+        ...paidTools().map(t => ({
+          resource: base + t.path,
+          method: t.method,
+          description: t.description,
+          accepts: [buildRequirement(x402Config, { amountAtomic: t.amountAtomic, resourceUrl: base + t.path })],
+        })),
+        ...wagtEngineResources(),
+      ],
     };
   }
 

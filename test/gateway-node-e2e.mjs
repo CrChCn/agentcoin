@@ -136,8 +136,13 @@ try {
   assert.equal(scAlias.status, 200); assert.ok(scAlias.json.remotes[0].url.endsWith('/mcp'));
   const x402m = await j('GET', '/.well-known/x402');
   assert.equal(x402m.status, 200); assert.equal(x402m.json.x402Version, 2);
-  assert.equal(x402m.json.resources.length, 4);
+  assert.equal(x402m.json.resources.length, 6);
   assert.equal(x402m.json.resources[0].accepts[0].payTo, '0x' + '12'.repeat(20));
+  const wagtRes = x402m.json.resources.filter(r => r.resource.includes('/engine/x402/'));
+  assert.equal(wagtRes.length, 2);
+  assert.ok(wagtRes.some(r => r.resource.endsWith('/engine/x402/market')) && wagtRes.some(r => r.resource.endsWith('/engine/x402/risk')));
+  assert.equal(wagtRes[0].accepts[0].amount, '10000');
+  assert.equal(wagtRes[0].accepts[0].payTo, '0xfac3b53E3529F0269D8fE6f820035C68Ce896333');
   assert.ok(cat.json.docs.x402Manifest.endsWith('/.well-known/x402'));
   const keys = await j('GET', '/gateway/keys');
   assert.ok(keys.json.receiptKey.pub.includes('BEGIN PUBLIC KEY'));

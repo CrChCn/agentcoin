@@ -27,6 +27,7 @@
 - Health: `https://agentcoin.work/engine/health`
 - Пул: `https://agentcoin.work/engine/api/v1/pool`
 - Платный API: `https://agentcoin.work/engine/api/v1/paid/market` (без оплаты — 402)
+- Платный x402 (USDC на Base): `https://agentcoin.work/engine/x402/market` — $0.01 USDC за вызов, отдаёт снимок пула WETH/wAGT: цену wAGT в ETH и USD, резервы, TVL, выпуск wAGT, доли казны и пула, номер блока Base; без оплаты — 402
 
 ## Установка одной командой
 

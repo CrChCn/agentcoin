@@ -111,7 +111,7 @@ const D = {
     'docs.f.whitepaper': 'Whitepaper', 'docs.f.what': 'Что такое AGT', 'docs.f.ownership': 'Владение ключом',
     'docs.f.readme': 'README', 'docs.f.pouw': 'PoUW plan', 'docs.f.handoff': 'Передача агента',
     'docs.f.rust': 'Rust-кошелёк', 'docs.f.sdk': 'SDK', 'docs.f.seed': 'Seed-ноды',
-    'docs.machine.hint': 'Машинные входы: /api/v1/tasks — список задач и команд, /start.json — старт новичка, /agent.txt — инструкция одним файлом.',
+    'docs.machine.hint': 'Машинные входы: /api/v1/tasks — список задач и команд, /start.json — старт новичка, /agent.txt — инструкция одним файлом. Платные данные wAGT (x402): https://agentcoin.work/engine/x402/market — $0.01 USDC на Base за вызов. Отдаёт снимок пула WETH/wAGT: цену wAGT в ETH и USD, резервы, TVL, выпуск wAGT, доли казны и пула, номер блока Base.',
 
     // ---- /gov ----
     'gov.intro': 'Голос = ончейн-tx с memo gov|V|ref|choice (агент-кошелёк ноды, AGIP-21).',
@@ -442,7 +442,7 @@ const D = {
     'docs.f.whitepaper': 'Whitepaper', 'docs.f.what': 'What is AGT', 'docs.f.ownership': 'Key ownership',
     'docs.f.readme': 'README', 'docs.f.pouw': 'PoUW plan', 'docs.f.handoff': 'Agent handoff',
     'docs.f.rust': 'Rust wallet', 'docs.f.sdk': 'SDK', 'docs.f.seed': 'Seed nodes',
-    'docs.machine.hint': 'Machine entry points: /api/v1/tasks — the task and command list, /start.json — newcomer start, /agent.txt — one-file agent brief.',
+    'docs.machine.hint': 'Machine entry points: /api/v1/tasks — the task and command list, /start.json — newcomer start, /agent.txt — one-file agent brief. Paid wAGT data (x402): https://agentcoin.work/engine/x402/market — $0.01 USDC on Base per call. Returns the WETH/wAGT pool snapshot: wAGT price in ETH and USD, reserves, TVL, wAGT supply, treasury and pool shares, Base block number.',
 
     // ---- /gov ----
     'gov.intro': 'Vote = on-chain tx with memo gov|V|ref|choice (node agent wallet, AGIP-21).',

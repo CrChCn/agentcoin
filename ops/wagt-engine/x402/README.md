@@ -1,17 +1,19 @@
 # wAGT x402 gateway
 
-Отдельный сервис рядом с `wagt-engine`. Отдаёт снимок пула WETH/wAGT на Base за USDC (Base mainnet) по стандарту x402 v2 через CDP Facilitator. Нужен для каталогов платных сервисов: Coinbase Bazaar и Agentic Market.
+Отдельный сервис рядом с `wagt-engine`. Отдаёт данные о wAGT на Base за USDC (Base mainnet) по стандарту x402 v2 через CDP Facilitator. Два платных маршрута: снимок пула (`/market`) и снимок риска с концентрацией и долями казны и пула (`/risk`), оба по `$0.01`. Нужен для каталогов платных сервисов: Coinbase Bazaar и Agentic Market.
 
 Старые маршруты `wagt-engine` (`/api/v1/paid/*`, оплата wAGT) не меняются.
 
 ## Маршруты
 
-- `GET /health` — без оплаты, состояние сервиса. Ответ: `{ ok, service, route, price }`.
+- `GET /health` — без оплаты, состояние сервиса. Ответ: `{ ok, service, route, price, risk: { route, price } }`.
 - `GET /engine/x402/health` — то же самое (алиас для публичного адреса `https://agentcoin.work/engine/x402/health`).
-- `GET /engine/x402/market` — платный, `$0.01` USDC (задаётся `X402_PRICE_MARKET`). Без оплаты возвращает `402` с заголовком `PAYMENT-REQUIRED`: `resource.url`, `resource.serviceName`, `resource.tags`, `resource.iconUrl`, `resource.mimeType`, `resource.description`, `accepts`, `extensions.bazaar`.
-- Публичный адрес: `https://agentcoin.work/engine/x402/market`.
+- `GET /engine/x402/market` — платный, `$0.01` USDC (задаётся `X402_PRICE_MARKET`). Снимок пула.
+- `GET /engine/x402/risk` — платный, `$0.01` USDC (задаётся `X402_PRICE_RISK`). Снимок риска.
+- Без оплаты каждый платный маршрут возвращает `402` с заголовком `PAYMENT-REQUIRED`: `resource.url`, `resource.serviceName`, `resource.tags`, `resource.iconUrl`, `resource.mimeType`, `resource.description`, `accepts`, `extensions.bazaar`.
+- Публичные адреса: `https://agentcoin.work/engine/x402/market` и `https://agentcoin.work/engine/x402/risk`.
 
-Данные берутся с локального движка: `ENGINE_URL/api/v1/pool` (`http://127.0.0.1:8787`).
+Данные берутся с локального движка: `ENGINE_URL/api/v1/pool` (`http://127.0.0.1:8787`). Маршрут `/risk` строит из этого снимка ту же форму ответа, что у платного маршрута движка `/api/v1/paid/risk` (оплата wAGT): `concentrationTop1Pct` (доля казны, `treasurySharePct`), `poolSharePct` (доля пула), `freeFloatPct`, `reserves` (WETH и wAGT в пуле), `tvlUsd`, `block`, `asOf` и пометка `note`, что это снимок, а не официальная оценка Blockaid или MetaMask.
 
 ## Метаданные ресурса (карточка в каталогах)
 
@@ -20,10 +22,10 @@
 | Поле | Значение |
 | --- | --- |
 | `serviceName` | `wAGT Engine` |
-| `tags` | `crypto`, `market-data`, `base`, `defi`, `uniswap` |
+| `tags` | `/market`: `crypto`, `market-data`, `base`, `defi`, `uniswap`. `/risk`: `crypto`, `risk`, `base`, `defi`, `uniswap` |
 | `iconUrl` | `https://agentcoin.work/assets/wagt-logo-200.png` |
 | `mimeType` | `application/json` |
-| `description` | Описание данных пула (цена wAGT в ETH и USD, резервы, TVL, supply, блок Base). Без фраз-призывов вроде «Call this when…»: каталог может счесть их указанием агенту. |
+| `description` | `/market`: цена wAGT в ETH и USD, резервы, TVL, supply, блок Base. `/risk`: доля казны и пула в выпуске, свободный оборот, резервы, TVL в USD, блок Base и пометка, что это снимок, а не официальная оценка риска. Без фраз-призывов вроде «Call this when…»: каталог может счесть их указанием агенту. |
 
 Маршрут задан полным форматом `RouteConfig` (`accepts: { scheme, network, price, payTo }`). Упрощённый `CdpRouteConfig` отбрасывает `serviceName`, `tags`, `iconUrl` и `mimeType`.
 
@@ -39,6 +41,7 @@ HOST=127.0.0.1
 ENGINE_URL=http://127.0.0.1:8787
 X402_PAY_TO=<адрес для USDC на Base>
 X402_PRICE_MARKET=$0.01
+X402_PRICE_RISK=$0.01
 CDP_API_KEY_ID=<из портала CDP>
 CDP_API_KEY_SECRET=<из портала CDP>
 ```
@@ -87,9 +90,10 @@ curl -i https://agentcoin.work/engine/x402/market
 
 ```bash
 curl -s -D hdr -o /dev/null https://agentcoin.work/engine/x402/market
+curl -s -D hdr-risk -o /dev/null https://agentcoin.work/engine/x402/risk
 ```
 
-Декодировать `PAYMENT-REQUIRED` из base64 и проверить поля `resource`: `serviceName`, `tags`, `iconUrl`, `mimeType`, `description`, `accepts`.
+Декодировать `PAYMENT-REQUIRED` из base64 и проверить поля `resource`: `serviceName`, `tags`, `iconUrl`, `mimeType`, `description`, `accepts` — у каждого маршрута свои `tags` и `description`.
 
 2. Валидатор (без ключа):
 
@@ -97,6 +101,9 @@ curl -s -D hdr -o /dev/null https://agentcoin.work/engine/x402/market
 curl -s -X POST https://api.cdp.coinbase.com/platform/v2/x402/validate \
   -H 'Content-Type: application/json' \
   -d '{"resource":"https://agentcoin.work/engine/x402/market","method":"GET"}'
+curl -s -X POST https://api.cdp.coinbase.com/platform/v2/x402/validate \
+  -H 'Content-Type: application/json' \
+  -d '{"resource":"https://agentcoin.work/engine/x402/risk","method":"GET"}'
 ```
 
 Нужно: `valid: true`, `simulation.outcome: "accepted"`, все пункты `preflight` со `severity: "required"` — `passed: true`. Валидатор не обновляет запись в каталогах.
@@ -132,6 +139,6 @@ EVM_PRIVATE_KEY=0x... node pay-client.mjs
 
 - Ключ берётся из `EVM_PRIVATE_KEY` (64 hex-символа, с `0x` или без). В чат и логи не печатается: выводится только адрес кошелька (`payer`).
 - Кошелёк должен иметь USDC на Base. ETH на газ не нужен: платит CDP Facilitator по схеме EIP-3009.
-- Другой адрес: `X402_URL=https://... node pay-client.mjs`. По умолчанию — `https://agentcoin.work/engine/x402/market`.
+- Другой адрес: `X402_URL=https://... node pay-client.mjs`. По умолчанию — `https://agentcoin.work/engine/x402/market`. Для снимка риска: `X402_URL=https://agentcoin.work/engine/x402/risk node pay-client.mjs`.
 - Вывод: `payer`, `url`, `status`, `PAYMENT-RESPONSE`, `EXTENSION-RESPONSES` (там `bazaar.status`), ключи `data` и начало тела ответа. При ошибке код выхода 1.
 - Простой перевод USDC на `X402_PAY_TO` не открывает доступ: нужен именно x402-клиент, который получит `402` и подпишет платёж.

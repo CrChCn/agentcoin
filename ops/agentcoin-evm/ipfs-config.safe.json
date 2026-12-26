@@ -1,0 +1,35 @@
+{
+  "Addresses": {
+    "API": "/ip4/127.0.0.1/tcp/5001",
+    "Gateway": "/ip4/127.0.0.1/tcp/8099",
+    "Swarm": [
+      "/ip4/0.0.0.0/tcp/4001",
+      "/ip6/::/tcp/4001",
+      "/ip4/0.0.0.0/udp/4001/quic-v1",
+      "/ip6/::/udp/4001/quic-v1"
+    ]
+  },
+  "Swarm": {
+    "ConnMgr": {
+      "GracePeriod": "30s",
+      "HighWater": 30,
+      "LowWater": 10,
+      "Type": "basic"
+    }
+  },
+  "Discovery": {
+    "MDNS": {
+      "Enabled": false
+    }
+  },
+  "Datastore": {
+    "StorageMax": "1GB",
+    "StorageGCWatermark": 90
+  },
+  "Gateway": {
+    "NoFetch": true
+  },
+  "Routing": {
+    "Type": "autoclient"
+  }
+}

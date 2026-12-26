@@ -1,0 +1,16 @@
+[Unit]
+Description=Agentcoin EVM public JSON-RPC filter
+After=network.target agentcoin-evm.service
+Requires=agentcoin-evm.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/node /opt/agentcoin-evm/rpc-filter.mjs
+Restart=always
+RestartSec=3
+LimitNOFILE=1024
+MemoryHigh=64M
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

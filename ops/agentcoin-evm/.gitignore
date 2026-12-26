@@ -1,0 +1,7 @@
+# Никогда не коммитить секреты и данные нод.
+password
+data/
+keystore/
+*.key
+*.env
+*.gpg

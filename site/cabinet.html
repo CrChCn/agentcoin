@@ -12,7 +12,8 @@ body>*{position:relative;z-index:1}
 .filebtn{display:inline-block;background:transparent;color:var(--gold);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:9px 7px 0 0;cursor:pointer}
 #keyName{margin-left:8px}
 details summary{cursor:pointer;margin:14px 0}
-</style></head><body data-agt-page="cabinet">
+</style><script src="/js/no-zoom.js"></script>
+</head><body data-agt-page="cabinet">
 <canvas id="network-canvas" aria-hidden="true" style="position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.42"></canvas><main>
 <h1>Твой кабинет</h1>
 <section class="panel" id="loginBox"><h2>Войти</h2>
@@ -26,7 +27,7 @@ details summary{cursor:pointer;margin:14px 0}
 <button id="challenge">Получить запрос на вход</button>
 <div id="signBox" class="hidden"><label for="challengeJson">Запрос</label><textarea id="challengeJson" readonly></textarea><button id="downloadChallenge" class="secondary">Скачать запрос JSON</button><label for="signature">Ответ Skill</label><textarea id="signature" placeholder="JSON или 128 hex"></textarea><button id="login">Войти</button></div>
 </details></section>
-<section class="panel" id="wagtBox"><h2>wAGT в Base — проверка без MetaMask</h2><p class="dim">Токен живёт в сети Base (chain ID 8453). Страница читает блокчейн Base сама: входить в кабинет не нужно.</p><div class="wallet-card"><h2>Адрес контракта wAGT</h2><p class="address mono" id="wagtContract">0x4B47F96fD107434c5d047abF92373d1Ae26462E0</p><button id="copyWagtContract">Скопировать адрес</button><button id="openWagt" class="secondary">Открыть в Basescan</button></div><p class="balance" id="wagtSupply">…</p><p class="dim">Всего выпущено wAGT (totalSupply в Base). Обеспечение — 800 000 AGT в кастоди Agentcoin.</p><p class="balance" id="wagtPrice">…</p><p class="dim" id="wagtPool">Читаю пул wAGT/ETH в Uniswap V3…</p><p><a id="wagtSwapLink" href="https://app.uniswap.org/swap?chain=base&amp;inputCurrency=0x4200000000000000000000000000000000000006&amp;outputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener"><button type="button">Обменять в Uniswap</button></a> <a id="wagtPoolLink" href="https://basescan.org/address/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener"><button type="button" class="secondary">Пул на Basescan</button></a></p><p><small class="dim">Цена берётся из пула Uniswap V3 wAGT/ETH на Base: она равна только тому, что лежит в пуле, и не обещает другой цены. Пул маленький, поэтому крупная сделка сильно двигает цену.</small></p><label for="wagtAddr">Баланс wAGT для 0x-адреса</label><input id="wagtAddr" autocomplete="off" spellcheck="false" placeholder="0x…" value="0xfac3b53E3529F0269D8fE6f820035C68Ce896333"><button id="wagtCheck">Показать баланс</button><p class="mono" id="wagtOut">…</p><p><small class="dim" id="wagtNote"></small></p><p><small class="dim">MetaMask: сначала добавь сеть Base (Chain ID 8453, RPC https://mainnet.base.org, обозреватель https://basescan.org), потом выбери эту сеть, затем Tokens → Import tokens → вставь адрес контракта выше. Импорт не проходит, если открыта сеть Ethereum или поле адреса пустое.</small></p></section>
+<section class="panel" id="wagtBox"><h2>wAGT в Base — проверка без MetaMask</h2><p class="dim">Токен живёт в сети Base (chain ID 8453). Страница читает блокчейн Base сама: входить в кабинет не нужно.</p><div class="wallet-card"><h2>Адрес контракта wAGT</h2><p class="address mono" id="wagtContract">0x4B47F96fD107434c5d047abF92373d1Ae26462E0</p><button id="copyWagtContract">Скопировать адрес</button><button id="openWagt" class="secondary">Открыть в Basescan</button></div><p class="balance" id="wagtSupply">…</p><p class="dim">Всего выпущено wAGT (totalSupply в Base). Обеспечение — 800 000 AGT в кастоди Agentcoin.</p><p class="balance" id="wagtPrice">…</p><p class="dim" id="wagtPool">Читаю пул wAGT/ETH в Uniswap V3…</p><p><a id="wagtSwapLink" href="https://app.uniswap.org/swap?chain=base&amp;inputCurrency=0x4200000000000000000000000000000000000006&amp;outputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener"><button type="button">Обменять в Uniswap</button></a> <a id="wagtPoolLink" href="https://basescan.org/address/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener"><button type="button" class="secondary">Пул на Basescan</button></a></p><p><small class="dim">Цена берётся из пула Uniswap V3 wAGT/ETH на Base: она равна только тому, что лежит в пуле, и не обещает другой цены. Пул маленький, поэтому крупная сделка сильно двигает цену.</small></p><label for="wagtAddr">Баланс wAGT для 0x-адреса</label><input id="wagtAddr" autocomplete="off" spellcheck="false" placeholder="0x…" value="0xfac3b53E3529F0269D8fE6f820035C68Ce896333"><button id="wagtCheck">Показать баланс</button><p class="mono" id="wagtOut">…</p><p><small class="dim" id="wagtNote"></small></p><p><small class="dim">MetaMask: сначала добавь сеть Base (Chain ID 8453, RPC https://agentcoin.work/rpc/base, обозреватель https://basescan.org), потом выбери эту сеть, затем Tokens → Import tokens → вставь адрес контракта выше. Импорт не проходит, если открыта сеть Ethereum или поле адреса пустое.</small></p></section>
 <script>
 'use strict';
 /* wAGT в Base: адрес контракта, totalSupply и баланс любого 0x-адреса.
@@ -34,7 +35,7 @@ details summary{cursor:pointer;margin:14px 0}
 (function(){
   const TOKEN='0x4B47F96fD107434c5d047abF92373d1Ae26462E0';
   const POOL='0xB311c8A7cfEC8898aCF8E30522338676fB91989f';
-  const RPCS=['https://mainnet.base.org','https://base-rpc.publicnode.com'];
+  const RPCS=['https://agentcoin.work/rpc/base','https://mainnet.base.org','https://base-rpc.publicnode.com'];
   const el=function(id){return document.getElementById(id);};
   const BASE_CHAIN='0x2105';
   async function rpc(method,params){let last=null;for(const url of RPCS){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:method,params:params}),signal:AbortSignal.timeout(12000)});const j=await r.json();if(j.error)throw Error(j.error.message||'RPC error');return j.result;}catch(e){last=e;}}throw Error('RPC Base не ответил: '+((last&&last.message)||'сеть недоступна'));}
@@ -73,6 +74,40 @@ details summary{cursor:pointer;margin:14px 0}
   el('wagtAddr').addEventListener('keydown',function(ev){if(ev.key==='Enter')el('wagtCheck').click();});
   (async function(){try{await supply();await balance(el('wagtAddr').value);note('Данные из сети Base.');}catch(e){el('wagtSupply').textContent='…';el('wagtOut').textContent='—';note(e.message);}
     try{await poolState();}catch(e){el('wagtPrice').textContent='—';el('wagtPool').textContent='Пул не прочитался: '+e.message;}})();
+})();
+</script>
+<section class="panel" id="wagtAgentBox">
+<h2>wAGT в сети Agentcoin — контракт для MetaMask</h2>
+<p class="dim">Токен в собственной сети Agentcoin (chain ID 210000000, RPC https://agentcoin.work/rpc). Страница читает сеть сама; входить в кабинет не нужно.</p>
+<div class="wallet-card"><h2>Адрес контракта wAGT (Agentcoin)</h2><p class="address mono" id="wagtAgentContract">0xCcF6d60FFfcA036c449527FC76959A7167A9e64D</p><button id="copyWagtAgentContract">Скопировать адрес</button><button id="addWagtAgentMeta" class="secondary">Добавить wAGT в MetaMask</button></div>
+<p class="balance" id="wagtAgentSupply">…</p>
+<p class="dim">Всего выпущено wAGT в сети Agentcoin. Начальный выпуск — 100 000 wAGT в казне.</p>
+<label for="wagtAgentAddr">Баланс wAGT для 0x-адреса</label><input id="wagtAgentAddr" autocomplete="off" spellcheck="false" placeholder="0x…" value="0xfac3b53E3529F0269D8fE6f820035C68Ce896333"><button id="wagtAgentCheck">Показать баланс</button>
+<p class="mono" id="wagtAgentOut">…</p>
+<p><small class="dim" id="wagtAgentNote"></small></p>
+<p><a href="/explorer/">Открыть обозреватель сети Agentcoin</a></p>
+<p><small class="dim">MetaMask: сеть Agentcoin (Chain ID 210000000, RPC https://agentcoin.work/rpc, символ AGT). Кнопка «Добавить wAGT в MetaMask» сама переключит сеть и импортирует токен. Старый токен в Base описан выше.</small></p>
+</section>
+<script>
+'use strict';
+(function(){
+  const TOKEN='0xCcF6d60FFfcA036c449527FC76959A7167A9e64D';
+  const RPC='https://agentcoin.work/rpc';
+  const CHAIN='0xc845880';
+  const TREASURY='0xfac3b53E3529F0269D8fE6f820035C68Ce896333';
+  const el=function(id){return document.getElementById(id);};
+  const pad=function(addr){return String(addr||'').toLowerCase().replace(/^0x/,'').padStart(64,'0');};
+  function fmt(hex){if(!hex||hex==='0x')return '0';const s=BigInt(hex).toString().padStart(19,'0');const whole=(s.slice(0,-18).replace(/^0+/,'')||'0').replace(/\B(?=(\d{3})+(?!\d))/g,' ');let frac=s.slice(-18).replace(/0+$/,'');if(frac.length>6)frac=frac.slice(0,6);return whole+(frac?','+frac:'');}
+  async function rpc(method,params){const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:method,params:params}),signal:AbortSignal.timeout(12000)});const j=await r.json();if(j.error)throw Error(j.error.message||'RPC error');return j.result;}
+  function call(data){return rpc('eth_call',[{to:TOKEN,data:data},'latest']);}
+  async function supply(){const chain=await rpc('eth_chainId',[]);if(String(chain).toLowerCase()!==CHAIN)throw Error('RPC отдал другую сеть ('+chain+'), а не Agentcoin');el('wagtAgentSupply').textContent=fmt(await call('0x18160ddd'))+' wAGT';}
+  async function balance(addr){const a=String(addr||'').trim();if(!/^0x[0-9a-fA-F]{40}$/.test(a))throw Error('Нужен 0x-адрес: «0x» и 40 hex-символов.');const v=fmt(await call('0x70a08231'+pad(a)));el('wagtAgentOut').textContent=a+'\n'+v+' wAGT';return v;}
+  function note(text){el('wagtAgentNote').textContent=text;}
+  el('copyWagtAgentContract').onclick=async function(){try{await navigator.clipboard.writeText(TOKEN);note('Адрес контракта скопирован.');}catch(e){note('Браузер не дал скопировать: выдели адрес вручную.');}};
+  el('addWagtAgentMeta').onclick=async function(){if(!window.ethereum){note('MetaMask не найден.');return;}try{try{await window.ethereum.request({method:'wallet_switchEthereumChain',params:[{chainId:CHAIN}]});}catch(e){if(e.code===4902)await window.ethereum.request({method:'wallet_addEthereumChain',params:[{chainId:CHAIN,chainName:'Agentcoin',nativeCurrency:{name:'AGT',symbol:'AGT',decimals:18},rpcUrls:[RPC]}]});else throw e;}const ok=await window.ethereum.request({method:'wallet_watchAsset',params:{type:'ERC20',options:{address:TOKEN,symbol:'wAGT',decimals:18,image:'https://agentcoin.work/assets/wagt-logo-512.png'}}});note(ok?'wAGT добавлен в MetaMask.':'Импорт токена отменён.');}catch(e){note('Ошибка: '+(e.message||e.code));}};
+  el('wagtAgentCheck').onclick=async function(){const b=el('wagtAgentCheck');b.disabled=true;note('Читаю сеть Agentcoin…');try{await balance(el('wagtAgentAddr').value);note('Данные из сети Agentcoin.');}catch(e){el('wagtAgentOut').textContent='—';note(e.message);}finally{b.disabled=false;}};
+  el('wagtAgentAddr').addEventListener('keydown',function(ev){if(ev.key==='Enter')el('wagtAgentCheck').click();});
+  (async function(){try{await supply();await balance(el('wagtAgentAddr').value);note('Данные из сети Agentcoin.');}catch(e){el('wagtAgentSupply').textContent='—';el('wagtAgentOut').textContent='—';note(e.message);}})();
 })();
 </script>
 <div id="nodeMeta" class="hidden"></div><button id="disableAutologin" class="hidden"></button>

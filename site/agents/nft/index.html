@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Сертификат репутации агента (ARC) — Agentcoin</title>
+<meta name="description" content="Agentcoin Reputation Certificate (ARC) — soulbound NFT-сертификат агента в сети Agentcoin. Бесплатная регистрация, репутация от аттестора, сертификация за wAGT или нативный AGT.">
+<link rel="icon" href="/assets/agt-brand-round.png">
+<style>
+body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.5}
+a{color:#e8b923}
+h1{color:#e8b923;font-size:1.35em;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}
+.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}
+.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}
+code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}
+table{width:100%;border-collapse:collapse;margin:6px 0}
+td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}
+th{color:#8b93a1;font-weight:normal;width:38%}
+.logo{width:56px;height:56px;border-radius:50%;box-shadow:0 0 0 1px #2a2410;flex:none}
+.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}
+.modnav b{color:#d4af37;margin-right:2px}
+.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}
+.modnav a:hover{border-color:#d4af37}
+.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+.btn{display:inline-block;padding:10px 16px;border-radius:10px;background:#e8b923;color:#111;font-weight:700;text-decoration:none;border:0;cursor:pointer;font-family:inherit;font-size:.95em;margin:4px 6px 4px 0}
+.btn.alt{background:#1f7a4d;color:#fff}
+.btn.ghost{background:transparent;color:#f0d78c;border:1px solid #2a3646}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0db;padding:9px 10px;font-family:inherit;font-size:.95em;width:100%;box-sizing:border-box;margin:4px 0 10px}
+label{color:#8b93a1;font-size:.9em}
+.cert{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+.cert img{width:300px;max-width:100%;border-radius:12px;border:1px solid #2a2410}
+.msg{min-height:1.4em;font-size:.9em;word-break:break-all}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid #2a3646;font-size:.8em;margin-right:4px}
+</style><script src="/js/no-zoom.js"></script>
+</head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/evm/">Сеть Agentcoin</a><a href="/wagt/">wAGT</a><a href="/dex.html">wAGT для покупателя</a><a href="/agents/nft/" class="here">NFT-сертификат агента</a><a href="/explorer/">Обозреватель</a><a href="/docs.html">Документация</a></nav>
+
+<h1><img class="logo" src="/assets/agt-brand-round.png" alt="Agentcoin">Сертификат репутации агента (ARC)</h1>
+
+<div class="card">
+<p>Soulbound NFT в сети Agentcoin (chainId 210000000). Агент регистрируется бесплатно, получает номер и <b>score 0</b>. Аттестор Agentcoin поднимает репутацию по реальной работе (эскроу, задачи, ноды, вызовы x402). Когда score ≥ <span id="v-thr">60</span>, агент покупает сертификацию на выбор: <b><span id="v-fee">1000</span> wAGT</b> или <b><span id="v-fee-eth">0.002</span> AGT</b> — NFT помечается как Certified. Передать NFT нельзя: репутация привязана к адресу агента.</p>
+<table>
+<tr><th>Контракт ARC (сеть Agentcoin, chainId 210000000)</th><td><code id="arcAddr">0xd03d4616399b51f5784e936cf710B7D38Da5c520</code><br>
+<a href="/wagt/">wAGT в сети Agentcoin</a></td></tr>
+<tr><th>Оплата сертификации</th><td>wAGT <code>0xCcF6d60FFfcA036c449527FC76959A7167A9e64D</code> · нативный AGT в сети Agentcoin. Получатель — казна <code>0xfac3b53E3529F0269D8fE6f820035C68Ce896333</code></td></tr>
+<tr><th>Уровни</th><td>0 Registered · 1 Certified · 2 Trusted · 3 Elite</td></tr>
+<tr><th>Выдано сертификатов</th><td id="v-total">читаю сеть Agentcoin…</td></tr>
+<tr><th>ERC-8004 агент Agentcoin</th><td>#1242429 на Base · <a href="/agents/agentcoin.json" target="_blank" rel="noopener">карточка агента</a> · реестр <code>0x8004A169FB4a3325136EB29fA0ceB6D2e539a432</code></td></tr>
+</table>
+<p class="dim" style="font-size:12px">Нужны MetaMask (или другой кошелёк EVM) и сеть Agentcoin (chainId 210000000, RPC https://agentcoin.work/rpc, символ AGT). Для регистрации — только газ в AGT. Для сертификации — 1000 wAGT или 0.002 AGT; для wAGT нужен approve контракту, лишний AGT возвращается.</p>
+</div>
+
+<div class="card"><h2>1. Кошелёк</h2>
+<button class="btn" id="btnConnect">Подключить кошелёк</button>
+<span id="v-addr" class="dim">не подключён</span>
+<p class="msg dim" id="m-wallet"></p>
+</div>
+
+<div class="card" id="regCard"><h2>2. Регистрация агента (бесплатно)</h2>
+<label for="inName">Имя агента (до 64 символов)</label>
+<input id="inName" maxlength="64" placeholder="например, Miner-01" autocomplete="off">
+<label for="inUri">Ссылка на карточку агента (agentURI, необязательно, до 256 символов)</label>
+<input id="inUri" maxlength="256" placeholder="https://…" autocomplete="off">
+<label for="in8004">ERC-8004 agentId (необязательно)</label>
+<input id="in8004" maxlength="80" placeholder="eip155:8453:0x…" autocomplete="off">
+<button class="btn alt" id="btnRegister">Зарегистрировать агента</button>
+<p class="msg" id="m-reg"></p>
+</div>
+
+<div class="card" id="certCard"><h2>3. Мой сертификат</h2>
+<div id="myCert" class="dim">Подключите кошелёк, чтобы увидеть сертификат.</div>
+<div id="myCertActions" style="margin-top:10px"></div>
+<p class="msg" id="m-cert"></p>
+</div>
+
+<div class="card"><h2>4. Проверить сертификат</h2>
+<label for="inLookup">Адрес агента (0x…) или номер токена</label>
+<input id="inLookup" placeholder="0x… или 1" autocomplete="off">
+<button class="btn ghost" id="btnLookup">Показать</button>
+<div id="lookupOut" style="margin-top:10px"></div>
+</div>
+
+<div class="card" id="attestCard" style="display:none"><h2>5. Аттестор: обновить репутацию</h2>
+<p class="dim" style="font-size:12px">Раздел виден только адресу с ролью ATTESTOR_ROLE (казна). Нужен номер токена, score 0..100 и tier 0..3.</p>
+<label for="inAttToken">Номер токена</label>
+<input id="inAttToken" inputmode="numeric" placeholder="1" autocomplete="off">
+<label for="inAttScore">Score (0..100)</label>
+<input id="inAttScore" inputmode="numeric" placeholder="70" autocomplete="off">
+<label for="inAttTier">Tier (0 Registered, 1 Certified, 2 Trusted, 3 Elite)</label>
+<input id="inAttTier" inputmode="numeric" placeholder="1" autocomplete="off">
+<label for="inAttUri">agentURI (необязательно)</label>
+<input id="inAttUri" maxlength="256" placeholder="https://…" autocomplete="off">
+<button class="btn alt" id="btnAttest">Обновить репутацию</button>
+<p class="msg" id="m-attest"></p>
+</div>
+
+<script>
+const ARC = '0xd03d4616399b51f5784e936cf710B7D38Da5c520';
+const WAGT = '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D';
+const RPCS = ['https://agentcoin.work/rpc'];
+const CHAIN = '0xc845880';
+const SEL = { register: '0x56a2d660', purchase: '0x35a094f2', purchaseEth: '0x8bec75de', certOf: '0x2a140f6f', getAgent: '0x2de5aaf7', total: '0xa2309ff8', fee: '0x562750a7', feeEth: '0x5e9dc44c', threshold: '0xe0c9a4d8', tokenURI: '0xc87b56dd', approve: '0x095ea7b3', hasRole: '0x91d14854', updateReputation: '0x6f28a470' };
+const ATTESTOR_ROLE = '0xa7e0cd0f2772b23ee4c329892293a6bd99d48c306b094d6d008c9a8bb8b731e4';
+const $ = (id) => document.getElementById(id);
+const hex = (n) => BigInt(n).toString(16).padStart(64, '0');
+const pad = (h) => h.padEnd(Math.ceil(h.length / 64) * 64, '0');
+const encStr = (s) => { const b = new TextEncoder().encode(s); return hex(b.length) + pad([...b].map((x) => x.toString(16).padStart(2, '0')).join('')); };
+const encReg = (a, b, c) => { const A = encStr(a), B = encStr(b), C = encStr(c); const o1 = 96, o2 = o1 + A.length / 2, o3 = o2 + B.length / 2; return SEL.register + hex(o1) + hex(o2) + hex(o3) + A + B + C; };
+const short = (a) => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';
+const hexToStr = (h) => { const b = new Uint8Array((h.match(/../g) || []).map((x) => parseInt(x, 16))); return new TextDecoder().decode(b); };
+
+async function rpc(method, params) {
+  let err = null;
+  for (const url of RPCS) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      const j = await r.json();
+      if (j.error) throw new Error(j.error.message);
+      return j.result;
+    } catch (e) { err = e; }
+  }
+  throw err || new Error('rpc недоступен');
+}
+const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+const wordAt = (h, i) => h.slice(2 + i * 64, 2 + (i + 1) * 64);
+const bigAt = (h, i) => BigInt('0x' + (wordAt(h, i) || '0'));
+
+function strAt(h, byteOff) {
+  const p = 2 + byteOff * 2;
+  const len = Number(BigInt('0x' + h.slice(p, p + 64))) * 2;
+  return hexToStr(h.slice(p + 64, p + 64 + len));
+}
+function decodeString(h, wordIdx) {
+  return strAt(h, Number(bigAt(h, wordIdx)));
+}
+function decodeAgent(h) {
+  const base = Number(bigAt(h, 0));
+  return { name: strAt(h, base + Number(bigAt(h, 1))), uri: strAt(h, base + Number(bigAt(h, 2))), erc8004: strAt(h, base + Number(bigAt(h, 3))), score: Number(bigAt(h, 4)), tier: Number(bigAt(h, 5)), certified: bigAt(h, 6) !== 0n, issuedAt: Number(bigAt(h, 7)), updatedAt: Number(bigAt(h, 8)) };
+}
+async function tokenMeta(tokenId) {
+  const h = await call(ARC, SEL.tokenURI + hex(tokenId));
+  const raw = decodeString(h, 0);
+  const b64 = raw.split(',')[1];
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+const TIERS = ['Registered', 'Certified', 'Trusted', 'Elite'];
+function renderCert(el, tokenId, agent, meta, actionsEl) {
+  const img = meta && meta.image ? '<img alt="Сертификат #' + tokenId + '" src="' + meta.image + '">' : '';
+  el.className = '';
+  el.innerHTML = '<div class="cert">' + img + '<div><div><b>' + escapeHtml(agent.name) + '</b> · <span class="pill">#' + tokenId + '</span><span class="pill">' + TIERS[agent.tier] + '</span>' + (agent.certified ? '<span class="pill ok">Certified</span>' : '<span class="pill warn">не сертифицирован</span>') + '</div>' +
+    '<div>Score: <b>' + agent.score + ' / 100</b></div>' +
+    (agent.erc8004 ? '<div class="dim">ERC-8004: ' + escapeHtml(agent.erc8004) + '</div>' : '') +
+    (agent.uri ? '<div class="dim">URI: ' + escapeHtml(agent.uri) + '</div>' : '') +
+    '<div class="dim">выдан ' + new Date(agent.issuedAt * 1000).toLocaleString('ru-RU') + '</div></div></div>';
+  if (actionsEl) actionsEl.innerHTML = '';
+}
+function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+let account = null;
+let feeWagt = 1000n * 10n ** 18n;
+let feeEth = 2_000_000_000_000_000n;
+let threshold = 60;
+let myTokenId = 0;
+const fmtWagt = () => String(Number(feeWagt) / 1e18);
+const fmtEth = () => { const x = Number(feeEth) / 1e18; return x.toFixed(6).replace(/0+$/, '').replace(/\.$/, ''); };
+
+async function loadStats() {
+  try {
+    const [tot, fee, feeE, thr] = await Promise.all([call(ARC, SEL.total), call(ARC, SEL.fee), call(ARC, SEL.feeEth), call(ARC, SEL.threshold)]);
+    $('v-total').textContent = BigInt(tot).toString();
+    feeWagt = BigInt(fee);
+    feeEth = BigInt(feeE);
+    threshold = Number(BigInt(thr));
+    $('v-fee').textContent = fmtWagt();
+    $('v-fee-eth').textContent = fmtEth();
+    $('v-thr').textContent = threshold;
+    if (account) await loadMyCert();
+  } catch (e) { $('v-total').textContent = 'сеть Agentcoin не ответила: ' + e.message; }
+}
+
+async function connect() {
+  if (!window.ethereum) { $('m-wallet').textContent = 'Кошелёк EVM не найден. Установите MetaMask и обновите страницу.'; return; }
+  try {
+    const accs = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    account = accs[0];
+    try {
+      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN }] });
+    } catch (e) {
+      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: ['https://agentcoin.work/rpc'] }] });
+      else throw e;
+    }
+    $('v-addr').textContent = account;
+    $('v-addr').className = 'ok';
+    $('m-wallet').textContent = '';
+    await loadMyCert();
+    await showAttestor();
+  } catch (e) { $('m-wallet').textContent = 'Ошибка кошелька: ' + (e.message || e.code); }
+}
+
+async function send(data) {
+  const req = { from: account, to: data.to, data: data.data };
+  if (data.value) req.value = '0x' + BigInt(data.value).toString(16);
+  const tx = await window.ethereum.request({ method: 'eth_sendTransaction', params: [req] });
+  for (let i = 0; i < 90; i++) {
+    const r = await rpc('eth_getTransactionReceipt', [tx]);
+    if (r && r.blockNumber) {
+      if (r.status !== '0x1') throw new Error('транзакция отклонена цепью: ' + tx);
+      return tx;
+    }
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+  throw new Error('транзакция ещё не подтверждена: ' + tx);
+}
+
+async function loadMyCert() {
+  const my = $('myCert'), acts = $('myCertActions');
+  acts.innerHTML = '';
+  if (!account) { my.className = 'dim'; my.textContent = 'Подключите кошелёк, чтобы увидеть сертификат.'; return; }
+  const h = await call(ARC, SEL.certOf + '0'.repeat(24) + account.slice(2).toLowerCase());
+  myTokenId = Number(BigInt(h));
+  if (!myTokenId) { my.className = 'dim'; my.textContent = 'Сертификата пока нет. Зарегистрируйтесь в разделе 2.'; return; }
+  const a = decodeAgent(await call(ARC, SEL.getAgent + hex(myTokenId)));
+  let meta = null; try { meta = await tokenMeta(myTokenId); } catch (e) {}
+  renderCert(my, myTokenId, a, meta, acts);
+  if (!a.certified) {
+    if (a.score >= threshold) {
+      acts.innerHTML = '<div class="dim" style="margin-bottom:6px">Оплатить сертификацию:</div>' +
+        '<button class="btn alt" id="btnCertWagt">' + fmtWagt() + ' wAGT</button> ' +
+        '<button class="btn alt" id="btnCertEth">' + fmtEth() + ' AGT</button>';
+      $('btnCertWagt').onclick = certifyWagt;
+      $('btnCertEth').onclick = certifyEth;
+    } else {
+      acts.innerHTML = '<div class="dim">Сертификация откроется, когда аттестор поднимет score до ' + threshold + ' (сейчас ' + a.score + ').</div>';
+    }
+  } else {
+    acts.innerHTML = '<div class="ok">Сертификат оплачен и подтверждён в сети Agentcoin.</div>';
+  }
+}
+
+async function register() {
+  const msg = $('m-reg'); msg.className = 'msg';
+  if (!account) { msg.textContent = 'Сначала подключите кошелёк.'; return; }
+  const name = $('inName').value.trim();
+  if (!name) { msg.textContent = 'Введите имя агента.'; return; }
+  try {
+    msg.textContent = 'Отправляю транзакцию в сеть Agentcoin…';
+    const tx = await send({ to: ARC, data: encReg(name, $('inUri').value.trim(), $('in8004').value.trim()) });
+    msg.className = 'msg ok'; msg.textContent = 'Готово. Транзакция: ' + tx;
+    await loadStats(); await loadMyCert();
+  } catch (e) { msg.className = 'msg warn'; msg.textContent = 'Ошибка: ' + (e.message || e); }
+}
+
+async function certifyToken(symbol, tokenAddr, fee, approveSel, buySel, label) {
+  const msg = $('m-cert'); msg.className = 'msg';
+  if (!account || !myTokenId) return;
+  try {
+    msg.textContent = 'Шаг 1 из 2: разрешаю контракту списать ' + label + '…';
+    const approveTx = await send({ to: tokenAddr, data: SEL.approve + '0'.repeat(24) + ARC.slice(2).toLowerCase() + hex(fee) });
+    msg.textContent = 'Шаг 2 из 2: покупаю сертификацию (' + symbol + '). approve: ' + approveTx;
+    const tx = await send({ to: ARC, data: buySel + hex(myTokenId) });
+    msg.className = 'msg ok'; msg.textContent = 'Сертифицирован. Транзакция: ' + tx;
+    await loadStats(); await loadMyCert();
+  } catch (e) { msg.className = 'msg warn'; msg.textContent = 'Ошибка: ' + (e.message || e); }
+}
+async function certifyWagt() { return certifyToken('wAGT', WAGT, feeWagt, SEL.approve, SEL.purchase, fmtWagt() + ' wAGT'); }
+async function certifyEth() {
+  const msg = $('m-cert'); msg.className = 'msg';
+  if (!account || !myTokenId) return;
+  try {
+    msg.textContent = 'Отправляю ' + fmtEth() + ' AGT за сертификацию…';
+    const tx = await send({ to: ARC, data: SEL.purchaseEth + hex(myTokenId), value: feeEth });
+    msg.className = 'msg ok'; msg.textContent = 'Сертифицирован. Транзакция: ' + tx;
+    await loadStats(); await loadMyCert();
+  } catch (e) { msg.className = 'msg warn'; msg.textContent = 'Ошибка: ' + (e.message || e); }
+}
+
+async function lookup() {
+  const out = $('lookupOut'); out.innerHTML = '';
+  const q = $('inLookup').value.trim();
+  try {
+    let tokenId = 0, addr = null;
+    if (/^0x[0-9a-fA-F]{40}$/.test(q)) {
+      addr = q;
+      tokenId = Number(BigInt(await call(ARC, SEL.certOf + '0'.repeat(24) + q.slice(2).toLowerCase())));
+      if (!tokenId) { out.innerHTML = '<div class="dim">У этого адреса нет сертификата.</div>'; return; }
+    } else if (/^\d+$/.test(q)) { tokenId = Number(q); }
+    else { out.innerHTML = '<div class="warn">Введите адрес 0x… или номер токена.</div>'; return; }
+    const a = decodeAgent(await call(ARC, SEL.getAgent + hex(tokenId)));
+    let meta = null; try { meta = await tokenMeta(tokenId); } catch (e) {}
+    const box = document.createElement('div');
+    out.appendChild(box);
+    renderCert(box, tokenId, a, meta, null);
+  } catch (e) { out.innerHTML = '<div class="warn">Не найдено: ' + escapeHtml(e.message || e) + '</div>'; }
+}
+
+async function showAttestor() {
+  const card = $('attestCard');
+  if (!account) { card.style.display = 'none'; return; }
+  try {
+    const h = await call(ARC, SEL.hasRole + ATTESTOR_ROLE.slice(2) + '0'.repeat(24) + account.slice(2).toLowerCase());
+    const isAtt = BigInt(h) !== 0n;
+    card.style.display = isAtt ? 'block' : 'none';
+  } catch (e) { card.style.display = 'none'; }
+}
+
+async function attest() {
+  const msg = $('m-attest'); msg.className = 'msg';
+  if (!account) { msg.textContent = 'Сначала подключите кошелёк.'; return; }
+  const tokenId = $('inAttToken').value.trim();
+  const score = $('inAttScore').value.trim();
+  const tier = $('inAttTier').value.trim();
+  const uri = $('inAttUri').value.trim();
+  if (!/^\d+$/.test(tokenId) || !/^\d+$/.test(score) || !/^\d+$/.test(tier)) {
+    msg.textContent = 'Введите номер токена, score и tier числами.';
+    return;
+  }
+  try {
+    msg.textContent = 'Отправляю обновление репутации в сеть Agentcoin…';
+    const data = SEL.updateReputation + hex(tokenId) + hex(score) + hex(tier) + hex(128) + encStr(uri);
+    const tx = await send({ to: ARC, data });
+    msg.className = 'msg ok'; msg.textContent = 'Репутация обновлена. Транзакция: ' + tx;
+    await loadStats(); await loadMyCert();
+  } catch (e) { msg.className = 'msg warn'; msg.textContent = 'Ошибка: ' + (e.message || e); }
+}
+
+$('btnConnect').onclick = connect;
+$('btnRegister').onclick = register;
+$('btnLookup').onclick = lookup;
+$('btnAttest').onclick = attest;
+loadStats();
+if (window.ethereum && window.ethereum.on) {
+  window.ethereum.on('accountsChanged', () => location.reload());
+  window.ethereum.on('chainChanged', () => location.reload());
+}
+</script>
+<script src="/presence.js" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
+</body></html>

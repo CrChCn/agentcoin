@@ -1,9 +1,9 @@
 {
-  "name": "Agentcoin Bridge (Base)",
-  "timestamp": "2026-12-12T12:30:00.000Z",
-  "version": { "major": 1, "minor": 0, "patch": 0 },
+  "name": "Agentcoin (Base + Agentcoin EVM)",
+  "timestamp": "2026-12-26T16:00:00.000Z",
+  "version": { "major": 1, "minor": 1, "patch": 0 },
   "logoURI": "https://agentcoin.work/assets/wagt-logo.png",
-  "keywords": ["agentcoin", "agt", "wagt", "bridge", "base"],
+  "keywords": ["agentcoin", "agt", "wagt", "bridge", "base", "evm"],
   "tokens": [
     {
       "chainId": 8453,
@@ -16,6 +16,17 @@
         "bridge": "0xe2D87d2B13F877B11457Fa589a4ba3D563292Ae4",
         "bridgeChainId": "7777",
         "website": "https://agentcoin.work/dex.html"
+      }
+    },
+    {
+      "chainId": 210000000,
+      "address": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+      "name": "Wrapped AGT",
+      "symbol": "wAGT",
+      "decimals": 18,
+      "logoURI": "https://agentcoin.work/assets/wagt-logo.png",
+      "extensions": {
+        "website": "https://agentcoin.work/wagt/"
       }
     }
   ]

@@ -1,0 +1,27 @@
+{
+  "network": "agentcoin",
+  "chainId": 210000000,
+  "contract": "AgentcoinFaucet",
+  "address": "0xa2947068c865f0574AF7599c391EFF1dDb13d340",
+  "deployedAt": "2026-12-26T15:31:00.000Z",
+  "deployer": "0xA8cc909efA2E4A43cd01C43ec8342cb7C9C6904e",
+  "owner": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+  "relayer": "0xA8cc909efA2E4A43cd01C43ec8342cb7C9C6904e",
+  "claimAmount": "10000000000000000",
+  "fundedWith": "10000000000000000000000",
+  "deployTx": "0x846ba708cc3ad36b998ec8a3811d41d8ce8bbabc62209bb1bfc9351f668567e8",
+  "fundTx": "0x611a8a5650e27eeedef52efc117229c85a231fb6cf026ca831c73a3992aa606d",
+  "note": "Один адрес может получить 0.01 AGT один раз. Владелец (казна) может pause/withdraw.",
+  "checks": {
+    "Faucet.owner": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "Faucet.relayer": "0xA8cc909efA2E4A43cd01C43ec8342cb7C9C6904e",
+    "Faucet.claimAmount": "10000000000000000",
+    "Faucet.paused": false,
+    "Faucet.balance": "10000000000000000000000",
+    "Faucet.totalClaims": "0",
+    "Faucet.testAddrClaimed": false,
+    "Faucet.staticClaimOk": true,
+    "Faucet.staticClaimForOk": true,
+    "chainId": "210000000"
+  }
+}

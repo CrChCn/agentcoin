@@ -1,0 +1,16 @@
+[Unit]
+Description=Agentcoin IPFS pinning node (chain icon)
+After=network.target
+
+[Service]
+Type=simple
+Environment=IPFS_PATH=/opt/agentcoin-ipfs/data
+ExecStart=/opt/agentcoin-ipfs/bin/ipfs daemon --migrate=false --enable-gc
+Restart=always
+RestartSec=5
+LimitNOFILE=4096
+MemoryHigh=160M
+MemoryMax=220M
+
+[Install]
+WantedBy=multi-user.target

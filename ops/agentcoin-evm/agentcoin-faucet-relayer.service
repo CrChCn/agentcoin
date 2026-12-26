@@ -1,0 +1,22 @@
+[Unit]
+Description=Agentcoin AGT faucet relayer (gasless claimFor)
+After=network-online.target agentcoin-evm.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=HOST=127.0.0.1
+Environment=PORT=18549
+Environment=RPC_URL=http://127.0.0.1:18545
+Environment=FAUCET_ADDRESS=0xa2947068c865f0574AF7599c391EFF1dDb13d340
+Environment=RELAYER_ADDRESS=0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e
+ExecStart=/usr/local/bin/node /opt/agentcoin-evm/faucet-relayer.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

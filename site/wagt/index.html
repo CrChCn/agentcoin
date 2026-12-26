@@ -1,31 +1,104 @@
 <!DOCTYPE html>
 <html lang="ru"><head>
 <script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>wAGT — Wrapped AGT на Base</title>
-<meta name="description" content="Wrapped AGT (wAGT) — ERC-20 на Base, обеспеченный 1:1 нативным AGT. Адрес контракта, пул wAGT/WETH, кастоди, живое покрытие.">
+<title>wAGT — Wrapped AGT на Base и в сети Agentcoin</title>
+<meta name="description" content="Wrapped AGT (wAGT) — ERC-20 на Base и в собственной сети Agentcoin. Адреса контрактов, добавление в MetaMask, данные сети.">
 <link rel="icon" href="/assets/wagt-logo-512.png">
-<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.6}a{color:#e8b923}h1{color:#e8b923;font-size:1.35em}h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}table{width:100%;border-collapse:collapse;margin:6px 0}td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}th{color:#8b93a1;font-weight:normal;width:34%}.logo{width:96px;height:96px;float:right;margin:0 0 9px 14px;border-radius:50%;box-shadow:0 0 0 1px #2a2410}.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}.modnav b{color:#d4af37;margin-right:2px}.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}.modnav a:hover{border-color:#d4af37}.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}.tradebtns{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.btn{display:inline-block;padding:10px 16px;border-radius:10px;background:#e8b923;color:#111;font-weight:700;text-decoration:none;border:0;cursor:pointer;font-family:inherit;font-size:.95em}.btn.alt{background:#1f7a4d;color:#fff}.btn.ghost{background:transparent;color:#f0d78c;border:1px solid #2a3646}.linkbtn{background:none;border:0;color:#e8b923;cursor:pointer;font-family:inherit;font-size:1em;padding:0;text-decoration:underline}</style><script src="/js/no-zoom.js"></script>
+<style>
+body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.5}
+a{color:#e8b923}
+h1{color:#e8b923;font-size:1.35em;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}
+.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f;position:relative}
+.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}
+code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}
+table{width:100%;border-collapse:collapse;margin:6px 0}
+td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}
+th{color:#8b93a1;font-weight:normal;width:38%}
+.logo{width:64px;height:64px;border-radius:50%;box-shadow:0 0 0 1px #2a2410;flex:none}
+.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}
+.modnav b{color:#d4af37;margin-right:2px}
+.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}
+.modnav a:hover{border-color:#d4af37}
+.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+.tradebtns{display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-block;padding:10px 16px;border-radius:10px;background:#e8b923;color:#111;font-weight:700;text-decoration:none;border:0;cursor:pointer;font-family:inherit;font-size:.95em}
+.btn.alt{background:#1f7a4d;color:#fff}
+.btn.ghost{background:transparent;color:#f0d78c;border:1px solid #2a3646}
+details.hint{display:inline-block;position:relative}
+details.hint>summary{list-style:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;border:1px solid #d4af37;color:#f0d78c;font-size:12px;font-weight:700;cursor:pointer;background:#0b1017;user-select:none;vertical-align:middle;flex:none}
+details.hint>summary::-webkit-details-marker{display:none}
+details.hint>summary:hover,details.hint[open]>summary{background:#d4af37;color:#111}
+.tip{position:absolute;z-index:30;top:100%;left:0;margin-top:6px;width:min(360px,80vw);background:#0b1017;border:1px solid #d4af37;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.5;color:#c8d0db;box-shadow:0 6px 24px rgba(0,0,0,.6);font-weight:400}
+.tip ul{margin:4px 0;padding-left:18px}
+.tip li{margin:4px 0}
+.riskrow{display:flex;align-items:center;gap:8px;margin-top:4px}
+@media(max-width:560px){.tip{left:auto;right:0}}
+</style><script src="/js/no-zoom.js"></script>
 </head><body>
-<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/" class="here">wAGT — данные</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a><a href="/docs/history/">Исторические события</a></nav>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/evm/">Сеть Agentcoin</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/" class="here">wAGT — данные</a><a href="/explorer/">Обозреватель</a><a href="/p2p.html">P2P</a><a href="/swap.html">Swap</a><a href="/docs.html">Документация</a><a href="/docs/history/">Исторические события</a></nav>
 
-<h1><img class="logo" src="/assets/wagt-logo-512.png" alt="Логотип wAGT">⚜ Wrapped AGT (wAGT)</h1>
-<p>wAGT — токен ERC-20 на Base, один к одному за нативный AGT в кастоди моста.
-Выпуск делает только шлюз моста, для него нужны 3 подписи из 5. Резерв wAGT
-лежит на Safe 3 из 5: 20.12.2026 он перенесён с ключа деплойера.</p>
-<p class="dim">Wrapped AGT (wAGT) is an ERC-20 on Base, backed 1:1 by AGT held in the bridge custody address.
-Minting needs 3 of 5 signatures; the reserve sits on a 3-of-5 Safe since 20 Dec 2026.</p>
-<p><a href="/wagt/reserve/">Резерв против обязательств — публичные числа из сети →</a><br></p>
+<h1><img class="logo" src="/assets/wagt-logo-512.png" alt="wAGT">⚜ Wrapped AGT (wAGT)
+  <details class="hint"><summary aria-label="Что это">?</summary><div class="tip">
+    wAGT — токен ERC-20 на Base, один к одному за нативный AGT в кастоди моста. Выпуск делает только шлюз моста, для него нужны 3 подписи из 5. Резерв wAGT лежит на Safe 3 из 5 (с 20.12.2026).<br><br>
+    Один пул: Uniswap V3 WETH/wAGT 0,3 %. Покупатель платит ETH и получает wAGT, продавец отдаёт wAGT и получает ETH. Газ на Base — центы.<br><br>
+    Другой адрес с тикером wAGT или AGT — чужой. Проверяйте адрес, а не тикер.<br><br>
+    Данные для ИИ-агентов (x402): https://agentcoin.work/engine/x402/market — $0.01 USDC в сети Base за вызов, без регистрации и ключей. Отдаёт цену wAGT, цену ETH, резервы пула, выпуск и блок Base.
+  </div></details>
+</h1>
 
-<div class="card" id="trade"><h2>Торговать wAGT</h2>
-<p>Один пул: Uniswap V3 WETH/wAGT 0,3 %. Покупатель платит ETH и получает wAGT, продавец отдаёт wAGT и получает ETH. Газ на Base — центы.</p>
+<div class="card" id="agentcoinWagt">
+<h2>wAGT в сети Agentcoin (chainId 210000000)</h2>
+<p class="dim">Токен в нашей собственной EVM-сети. Контракт работает в MetaMask после добавления сети Agentcoin.</p>
+<table>
+<tr><th>Контракт wAGT (Agentcoin)</th><td><code>0xCcF6d60FFfcA036c449527FC76959A7167A9e64D</code></td></tr>
+<tr><th>RPC сети</th><td><code>https://agentcoin.work/rpc</code></td></tr>
+<tr><th>Выпущено в сети Agentcoin</th><td id="v-agent-supply">читаю сеть Agentcoin…</td></tr>
+<tr><th>В казне</th><td id="v-agent-treasury">…</td></tr>
+</table>
 <p class="tradebtns">
-<a class="btn" href="https://app.uniswap.org/swap?chain=base&amp;outputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">Купить wAGT за ETH</a>
-<a class="btn alt" href="https://app.uniswap.org/swap?chain=base&amp;inputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">Продать wAGT за ETH</a>
-<a class="btn ghost" href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">График и цена</a>
+<button class="btn" id="btnAddWagt">Добавить wAGT в MetaMask</button>
+<button class="btn ghost" id="btnAddAgentcoin">Добавить сеть Agentcoin в MetaMask</button>
+<a class="btn ghost" href="/evm/">Сеть и кран AGT</a>
 </p>
-<p class="dim">Trade wAGT on Uniswap V3 (Base): buy with ETH, sell for ETH.</p>
-<p><a href="/dex.html">Как купить и как продать — пошагово →</a> · <a href="/dex.html#bridge">Купить за нативный AGT (мост, без ETH) →</a></p>
-<p>Поделиться: <a id="shX" href="https://x.com/intent/post" target="_blank" rel="noopener">X</a> · <a id="shTg" href="https://t.me/share/url" target="_blank" rel="noopener">Telegram</a> · <button type="button" id="copyLink" class="linkbtn">Скопировать ссылку</button> <span id="copyOk" class="ok"></span></p>
+<p class="dim" style="font-size:12px">MetaMask: сеть Agentcoin (Chain ID 210000000, RPC https://agentcoin.work/rpc, символ AGT). Кнопка «Добавить wAGT» переключит сеть и импортирует токен по адресу контракта.</p>
+<p class="dim" id="mAgentWagt"></p>
+</div>
+
+<div class="card">
+<div class="tradebtns">
+  <a class="btn" href="https://app.uniswap.org/swap?chain=base&amp;outputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">Купить wAGT за ETH</a>
+  <a class="btn alt" href="https://app.uniswap.org/swap?chain=base&amp;inputCurrency=0x4B47F96fD107434c5d047abF92373d1Ae26462E0" target="_blank" rel="noopener">Продать wAGT за ETH</a>
+  <a class="btn ghost" href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">График и цена</a>
+  <a class="btn ghost" href="/dex.html">Как купить и продать</a>
+  <a class="btn ghost" href="/dex.html#bridge">Купить за нативный AGT</a>
+  <a class="btn ghost" href="/wagt/reserve/">Резерв</a>
+</div>
+</div>
+
+<div class="card"><h2>Данные сети</h2>
+<table id="live">
+<tr><th>Выпущено</th><td id="v-supply">читаю сеть Base…</td></tr>
+<tr><th>Потолок выпуска</th><td>800 000 wAGT</td></tr>
+<tr><th>Обеспечение в кастоди</th><td id="v-custody">читаю цепь Agentcoin…</td></tr>
+<tr><th>Покрытие</th><td id="v-cover">—</td></tr>
+<tr><th>В пуле</th><td id="v-pool">читаю пул…</td></tr>
+<tr><th>Резерв моста (Safe 3 из 5)</th><td id="v-reserve">читаю кошелёк…</td></tr>
+<tr><th>Цена по пулу</th><td id="v-price">—</td></tr>
+</table>
+<p class="dim" id="live-note" style="font-size:12px"></p>
+<div class="riskrow"><span class="dim">Риски</span>
+  <details class="hint"><summary aria-label="Риски">?</summary><div class="tip">
+    <ul>
+      <li><b>Ликвидность мала.</b> В пуле около 0,092 WETH: крупная сделка сильно двигает цену.</li>
+      <li><b>Цена в кошельке ниже настоящей.</b> MetaMask показывает около 0,00000101 € — это цена пула в ETH со знаком евро. Верная цена — на GeckoTerminal.</li>
+      <li><b>Метка риска.</b> Blockaid помечает wAGT как подозрительный. Апелляция подана 21.12.2026, ответ ждём.</li>
+      <li><b>Резерв на одном адресе.</b> <span class="v-reserve">738 960,10 wAGT (92,37% выпуска)</span> на Safe 3 из 5 <code>0xCDa478a410038dc069C0e6B28254E073D61f50cf</code>. Распорядиться резервом можно только 3 подписями из 5.</li>
+      <li><b>Аудита нет.</b> Контракты развёрнуты 11–12.12.2026.</li>
+    </ul>
+    Числа читаются из сети Base и из ноды Agentcoin. Если сети нет, будет прочерк, а не выдуманное число.
+  </div></details>
+</div>
 </div>
 
 <div class="card"><h2>Адреса</h2>
@@ -39,43 +112,7 @@ Minting needs 3 of 5 signatures; the reserve sits on a 3-of-5 Safe since 20 Dec 
 <tr><th>Кастоди AGT</th><td><code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code><br>
 <a href="/api">Баланс в цепи</a></td></tr>
 </table>
-<p class="dim">Другой адрес с тикером wAGT или AGT — чужой. Проверяйте адрес, а не тикер.</p></div>
-
-<div class="card" id="x402"><h2>Данные для ИИ-агентов — x402</h2>
-<p>Агент может купить снимок пула wAGT за USDC в сети Base по стандарту x402: $0.01 за вызов, без регистрации и ключей. Без оплаты адрес отвечает 402 и показывает цену и описание.</p>
-<table>
-<tr><th>Адрес</th><td><code>https://agentcoin.work/engine/x402/market</code></td></tr>
-<tr><th>Цена</th><td><code>$0.01</code> USDC в сети Base за один вызов</td></tr>
-<tr><th>Что отдаёт</th><td>Цена wAGT в ETH и USD, цена ETH, резервы WETH и wAGT в пуле, TVL пула в ETH и USD, общий и обращающийся выпуск wAGT, доля казны и пула в выпуске, номер блока Base.</td></tr>
-</table>
-<p class="dim">Paid x402 endpoint for AI agents: wAGT pool snapshot for $0.01 USDC on Base — https://agentcoin.work/engine/x402/market</p></div>
-
-<div class="card"><h2>Живые числа</h2>
-<table id="live">
-<tr><th>Выпущено</th><td id="v-supply">читаю сеть Base…</td></tr>
-<tr><th>Потолок выпуска</th><td>800 000 wAGT</td></tr>
-<tr><th>Обеспечение в кастоди</th><td id="v-custody">читаю цепь Agentcoin…</td></tr>
-<tr><th>Покрытие</th><td id="v-cover">—</td></tr>
-<tr><th>В пуле</th><td id="v-pool">читаю пул…</td></tr>
-<tr><th>Резерв моста (Safe 3 из 5)</th><td id="v-reserve">читаю кошелёк…</td></tr>
-<tr><th>Цена по пулу</th><td id="v-price">—</td></tr>
-</table>
-<p class="dim" id="live-note">Числа читаются из сети Base и из ноды Agentcoin. Если сети нет, будет прочерк, а не выдуманное число.</p></div>
-
-<div class="card"><h2>Риски</h2>
-<ul>
-<li><b>Ликвидность мала.</b> В пуле около 0,092 WETH: крупная сделка сильно двигает цену.</li>
-<li><b>Цена в кошельке ниже настоящей.</b> MetaMask показывает около 0,00000101 € — это цена пула в ETH со знаком евро. Верная цена: <a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">GeckoTerminal</a>.</li>
-<li><b>Метка риска.</b> Blockaid помечает wAGT как подозрительный. Апелляция подана 21.12.2026, ответ ждём.</li>
-<li><b>Резерв на одном адресе.</b> <span class="v-reserve">738 960,10 wAGT (92,37% выпуска)</span> на Safe 3 из 5
-<code>0xCDa478a410038dc069C0e6B28254E073D61f50cf</code>. Перенесён 20.12.2026 с деплойера
-(на деплойере 0 wAGT). Распорядиться резервом можно только 3 подписями из 5.</li>
-<li><b>Аудита нет.</b> Контракты развёрнуты 11–12.12.2026.</li>
-</ul></div>
-
-<p class="dim">Официальные аккаунты: <a href="https://x.com/vs7777fr" target="_blank" rel="noopener me">X — x.com/vs7777fr</a> ·
-<a href="https://www.youtube.com/@agentcoinwork" target="_blank" rel="noopener me">YouTube — @agentcoinwork</a>.
-Других нет. Мы не пишем первыми и не просим переводы в личных сообщениях.</p>
+</div>
 
 <script>
 const WAGT = '0x4B47F96fD107434c5d047abF92373d1Ae26462E0';
@@ -83,7 +120,7 @@ const POOL = '0xB311c8A7cfEC8898aCF8E30522338676fB91989f';
 const WETH = '0x4200000000000000000000000000000000000006';
 const CUSTODY = 'AGT85ee0f073931b0c22907dc7beea91552152943e2';
 const DEPLOYER = '0xCDa478a410038dc069C0e6B28254E073D61f50cf';
-const RPCS = ['https://mainnet.base.org', 'https://base.llamarpc.com'];
+const RPCS = ['https://agentcoin.work/rpc/base', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
 const $ = (id) => document.getElementById(id);
 const Q96 = 2n ** 96n;
 const fmt = (raw, d) => {
@@ -141,22 +178,69 @@ const word = (hex, i) => BigInt('0x' + (hex.slice(2 + i * 64, 2 + (i + 1) * 64) 
       $('v-custody').textContent = 'нода AGT не ответила';
     }
   } catch (e) {
-    $('live-note').textContent = 'Не удалось прочитать сеть: ' + e.message + '. Верные числа — на GeckoTerminal по ссылке выше.';
+    $('live-note').textContent = 'Не удалось прочитать сеть: ' + e.message + '. Верные числа — на GeckoTerminal.';
   }
 })();
 </script>
 <script>
-(function () {
-  var url = 'https://agentcoin.work/wagt/';
-  var text = 'wAGT — это AGT на Base. Обеспечен 1:1, резерв на Safe 3/5. Купить и продать — в пуле Uniswap V3.';
-  var x = document.getElementById('shX'), tg = document.getElementById('shTg'), cp = document.getElementById('copyLink'), ok = document.getElementById('copyOk');
-  if (x) x.href = 'https://x.com/intent/post?text=' + encodeURIComponent(text) + '&url=' + encodeURIComponent(url);
-  if (tg) tg.href = 'https://t.me/share/url?url=' + encodeURIComponent(url) + '&text=' + encodeURIComponent(text);
-  if (cp) cp.onclick = async function () {
-    try { await navigator.clipboard.writeText(url); } catch (e) {}
-    if (ok) { ok.textContent = 'ссылка скопирована'; setTimeout(function () { ok.textContent = ''; }, 2000); }
+(function(){
+  const WAGT_AGENT = '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D';
+  const RPC_AGENT = 'https://agentcoin.work/rpc';
+  const CHAIN_AGENT = '0xc845880';
+  const TREASURY_AGENT = '0xfac3b53E3529F0269D8fE6f820035C68Ce896333';
+  const el = (id) => document.getElementById(id);
+  const fmt18 = (raw) => {
+    const s = BigInt(raw).toString().padStart(19, '0');
+    const i = s.slice(0, -18).replace(/^0+/, '') || '0';
+    const f = s.slice(-18).replace(/0+$/, '');
+    return Number(f ? i + '.' + f : i).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
   };
+  async function rpc(method, params) {
+    const r = await fetch(RPC_AGENT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    const j = await r.json();
+    if (j.error) throw Error(j.error.message);
+    return j.result;
+  }
+  const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+  async function load() {
+    try {
+      const [sup, bal] = await Promise.all([
+        call(WAGT_AGENT, '0x18160ddd'),
+        call(WAGT_AGENT, '0x70a08231' + TREASURY_AGENT.slice(2).toLowerCase().padStart(64, '0'))
+      ]);
+      el('v-agent-supply').textContent = fmt18(sup) + ' wAGT';
+      el('v-agent-treasury').textContent = fmt18(bal) + ' wAGT';
+    } catch (e) {
+      el('v-agent-supply').textContent = '—';
+      el('v-agent-treasury').textContent = 'ошибка: ' + e.message;
+    }
+  }
+  async function ensureChain() {
+    if (!window.ethereum) throw Error('MetaMask не найден');
+    try {
+      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN_AGENT }] });
+    } catch (e) {
+      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN_AGENT, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: [RPC_AGENT] }] });
+      else throw e;
+    }
+  }
+  el('btnAddAgentcoin').onclick = async () => {
+    const m = el('mAgentWagt');
+    try { m.textContent = 'Переключаю MetaMask на сеть Agentcoin…'; await ensureChain(); m.textContent = 'Сеть Agentcoin добавлена или выбрана.'; }
+    catch (e) { m.textContent = 'Ошибка: ' + (e.message || e.code); }
+  };
+  el('btnAddWagt').onclick = async () => {
+    const m = el('mAgentWagt');
+    try {
+      m.textContent = 'Переключаю MetaMask и добавляю wAGT…';
+      await ensureChain();
+      const ok = await window.ethereum.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options: { address: WAGT_AGENT, symbol: 'wAGT', decimals: 18, image: 'https://agentcoin.work/assets/wagt-logo-512.png' } } });
+      m.textContent = ok ? 'wAGT добавлен в MetaMask.' : 'Импорт токена отменён.';
+    } catch (e) { m.textContent = 'Ошибка: ' + (e.message || e.code); }
+  };
+  load();
 })();
 </script>
 <script src="/presence.js" defer></script>
+<script src="/assets/agt-lang.js?v=29" defer></script>
 </body></html>

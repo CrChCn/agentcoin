@@ -1,0 +1,9 @@
+[Unit]
+Description=Encrypted weekly backup of Agentcoin EVM chain data
+After=network.target agentcoin-evm.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agentcoin-evm/agentcoin-chain-backup.sh
+Nice=10
+TimeoutStartSec=240

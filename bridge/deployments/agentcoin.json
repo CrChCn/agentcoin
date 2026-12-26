@@ -1,0 +1,64 @@
+{
+  "network": "agentcoin",
+  "chainId": 210000000,
+  "contract": "Agentcoin EVM contracts",
+  "deployedAt": "2026-12-26T14:55:31.147Z",
+  "deployer": "0xA8cc909efA2E4A43cd01C43ec8342cb7C9C6904e",
+  "contracts": {
+    "WrappedAGT": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+    "AgentReputationCertificate": "0xd03d4616399b51f5784e936cf710B7D38Da5c520"
+  },
+  "txs": {
+    "WrappedAGT": "0x3b35bb12f82f5d64564bdcd216d2a347be32a322540df7268d63e56d7ccb2687",
+    "AgentReputationCertificate": "0xae7af15093590e51e5b0249cb1d60817fef1a9036f6d23147c5ce64718a1a6ba"
+  },
+  "WrappedAGT": {
+    "name": "Wrapped AGT",
+    "symbol": "wAGT",
+    "decimals": 18,
+    "initialSupply": "100000000000000000000000",
+    "initialHolder": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "gatewayRole": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "signerRolesAfterDeploy": false
+  },
+  "AgentReputationCertificate": {
+    "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "attestor": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "treasury": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "args": {
+      "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "wagt": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+      "usdc": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+      "treasury": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "feeWagt": "1000000000000000000000",
+      "feeUsdc": "1000000000000000000000",
+      "feeEth": "2000000000000000",
+      "certThreshold": 60
+    },
+    "constructorArgsHex": "000000000000000000000000fac3b53e3529f0269d8fe6f820035c68ce896333000000000000000000000000ccf6d60fffca036c449527fc76959a7167a9e64d000000000000000000000000ccf6d60fffca036c449527fc76959a7167a9e64d000000000000000000000000fac3b53e3529f0269d8fe6f820035c68ce89633300000000000000000000000000000000000000000000003635c9adc5dea0000000000000000000000000000000000000000000000000003635c9adc5dea0000000000000000000000000000000000000000000000000000000071afd498d0000000000000000000000000000000000000000000000000000000000000000003c",
+    "note": "usdc = wagt: в сети Agentcoin нет USDC; feeUsdc = feeWagt = 1000 wAGT; purchaseCertificateETH платит нативный AGT."
+  },
+  "checks": {
+    "wAGT.name": "Wrapped AGT",
+    "wAGT.symbol": "wAGT",
+    "wAGT.decimals": "18",
+    "wAGT.totalSupply": "100000000000000000000000",
+    "wAGT.balanceOf(treasury)": "100000000000000000000000",
+    "wAGT.hasRole(DEFAULT_ADMIN_ROLE, treasury)": true,
+    "wAGT.hasRole(GATEWAY_ROLE, treasury)": true,
+    "wAGT.hasRole(DEFAULT_ADMIN_ROLE, signer)": false,
+    "wAGT.hasRole(GATEWAY_ROLE, signer)": false,
+    "ARC.wagt": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+    "ARC.usdc": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
+    "ARC.treasury": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "ARC.feeWagt": "1000000000000000000000",
+    "ARC.feeUsdc": "1000000000000000000000",
+    "ARC.feeEth": "2000000000000000",
+    "ARC.certThreshold": 60,
+    "ARC.totalMinted": "0",
+    "ARC.hasRole(DEFAULT_ADMIN_ROLE, treasury)": true,
+    "ARC.hasRole(ATTESTOR_ROLE, treasury)": true,
+    "ARC.chainId": "210000000"
+  }
+}

@@ -28,6 +28,17 @@ const CERT_DAYS = +(process.env.CERT_DAYS || 21);
 const FETCH_TIMEOUT = +(process.env.FETCH_TIMEOUT_MS || 15000);
 const REMIND_HOURS = +(process.env.REMIND_HOURS || 6);
 const DIGEST_HOUR_UTC = +(process.env.DIGEST_HOUR_UTC || 9);
+// Собственная EVM-сеть Agentcoin (geth, публичный RPC, обозреватель, контракты).
+const EVM_RPC = process.env.EVM_RPC || 'https://agentcoin.work/rpc';
+const EVM_EXPLORER = process.env.EVM_EXPLORER || 'https://agentcoin.work/api/explorer/status';
+const EVM_CHAIN_ID = '0xc845880';
+const EVM_STALE_SEC = +(process.env.EVM_STALE_SEC || 60);
+const EVM_LAG_BLOCKS = +(process.env.EVM_LAG_BLOCKS || 20);
+const EVM_CONTRACTS = [
+  { name: 'wAGT', address: '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D' },
+  { name: 'ARC', address: '0xd03d4616399b51f5784e936cf710B7D38Da5c520' },
+  { name: 'Faucet', address: process.env.EVM_FAUCET_ADDRESS || '0xa2947068c865f0574AF7599c391EFF1dDb13d340' },
+].filter((x) => x.address);
 
 const log = (...a) => console.log('[net-monitor]', ...a);
 
@@ -99,13 +110,38 @@ function saveState(s) {
 }
 
 // --- проверки ---
-async function fetchJson(url, path) {
+async function fetchUrlJson(url) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT);
   try {
-    const r = await fetch(url + path, { signal: ctrl.signal });
+    const r = await fetch(url, { signal: ctrl.signal });
     if (!r.ok) return { ok: false, error: `http ${r.status}` };
     return { ok: true, data: await r.json() };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    clearTimeout(to);
+  }
+}
+
+async function fetchJson(url, path) {
+  return fetchUrlJson(url + path);
+}
+
+async function evmRpc(method, params = []) {
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT);
+  try {
+    const r = await fetch(EVM_RPC, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) return { ok: false, error: `http ${r.status}` };
+    const j = await r.json();
+    if (j.error) return { ok: false, error: j.error.message || 'rpc error' };
+    return { ok: true, result: j.result };
   } catch (e) {
     return { ok: false, error: e.message };
   } finally {
@@ -219,6 +255,53 @@ async function poll() {
     active.set(`disk:${SELF}`, { level: 'warn', text: `DISK — ${SELF}: раздел / занят на ${disk}%` });
   }
 
+  // EVM-сеть Agentcoin: RPC, рост высоты, обозреватель, код контрактов.
+  const evm = { rpc: EVM_RPC, height: null, explorer: null, contracts: 'ok' };
+  const chain = await evmRpc('eth_chainId', []);
+  if (!chain.ok) {
+    active.set('evm:rpc-down', { level: 'crit', text: `EVM RPC DOWN — ${EVM_RPC}: ${chain.error}` });
+  } else if (String(chain.result).toLowerCase() !== EVM_CHAIN_ID) {
+    active.set('evm:chainid', { level: 'crit', text: `EVM CHAINID — ${EVM_RPC}: ${chain.result}, ожидался ${EVM_CHAIN_ID}` });
+  }
+  const block = await evmRpc('eth_blockNumber', []);
+  if (!block.ok) {
+    active.set('evm:blocknumber', { level: 'crit', text: `EVM BLOCKNUMBER — ${EVM_RPC}: ${block.error}` });
+  } else {
+    const h = Number(block.result);
+    evm.height = h;
+    const prev = state.evmBlock;
+    if (typeof prev !== 'number' || h !== prev) {
+      state.evmBlock = h;
+      state.evmStalledSince = '';
+    } else {
+      if (!state.evmStalledSince) state.evmStalledSince = now.toISOString();
+      else if (Date.now() - Date.parse(state.evmStalledSince) > EVM_STALE_SEC * 1000) {
+        active.set('evm:stale', { level: 'crit', text: `EVM STALE — высота #${h} не растёт ${since(state.evmStalledSince)}` });
+      }
+    }
+  }
+  const exp = await fetchUrlJson(EVM_EXPLORER);
+  if (!exp.ok) {
+    active.set('evm:explorer-down', { level: 'warn', text: `EVM EXPLORER DOWN — ${EVM_EXPLORER}: ${exp.error}` });
+  } else {
+    const d = exp.data || {};
+    evm.explorer = d.indexedTo ?? null;
+    if (!d.ready) {
+      active.set('evm:explorer-not-ready', { level: 'warn', text: `EVM EXPLORER — индекс ещё не готов (${EVM_EXPLORER})` });
+    } else if (typeof evm.height === 'number' && typeof d.indexedTo === 'number' && evm.height - d.indexedTo > EVM_LAG_BLOCKS) {
+      active.set('evm:explorer-lag', { level: 'warn', text: `EVM EXPLORER LAG — индекс #${d.indexedTo}, сеть #${evm.height}` });
+    }
+  }
+  const missingContracts = [];
+  for (const c of EVM_CONTRACTS) {
+    const r = await evmRpc('eth_getCode', [c.address, 'latest']);
+    if (!r.ok || !r.result || r.result === '0x') missingContracts.push(`${c.name}: ${r.error || 'нет кода'}`);
+  }
+  if (missingContracts.length) {
+    evm.contracts = missingContracts.join('; ');
+    active.set('evm:contracts', { level: 'crit', text: `EVM CONTRACTS — ${missingContracts.join('; ')}` });
+  }
+
   // сроки сертификатов всех входов (проверяется удалённо через TLS)
   const certInfo = [];
   for (const base of NODES) {
@@ -293,7 +376,8 @@ async function poll() {
       return `${r.base.replace('https://', '')}: ${l.blocks} ${shortHash(l.tipHash)}… fresh=${l.fresh} peers=${p.peer_count} (in=${p.inbound ?? '?'})`;
     });
     const certs = certInfo.map((c) => `${c.host}=${c.days === null ? '?' : c.days.toFixed(0) + 'd'}`).join(' ');
-    digest = `📊 суточный дайджест\n${lines.join('\n')}\n${SELF} disk /: ${disk === null ? '?' : disk + '%'} | certs: ${certs}\nинциденты: ${Object.keys(state.incidents).length || 'нет'}`;
+    const evmLine = `EVM: height #${evm.height ?? '?'} explorer #${evm.explorer ?? '?'} contracts=${evm.contracts}`;
+    digest = `📊 суточный дайджест\n${lines.join('\n')}\n${evmLine}\n${SELF} disk /: ${disk === null ? '?' : disk + '%'} | certs: ${certs}\nинциденты: ${Object.keys(state.incidents).length || 'нет'}`;
     state.lastDigestDate = today;
     await send(digest);
   }
@@ -311,6 +395,7 @@ async function poll() {
       error: r.error || null,
     })),
     incidents: [...active.keys()],
+    evm,
     disk,
     certs: certInfo.map((c) => ({ host: c.host, days: c.days === null ? null : +c.days.toFixed(1) })),
     digestSent: digestDue,

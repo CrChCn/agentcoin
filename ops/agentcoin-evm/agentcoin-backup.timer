@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily encrypted backup of Agentcoin EVM and IPFS keys
+
+[Timer]
+OnBootSec=10min
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=agentcoin-backup.service
+
+[Install]
+WantedBy=timers.target

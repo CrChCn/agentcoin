@@ -1,0 +1,253 @@
+# Сеть Agentcoin (собственный EVM) и IPFS-нода
+
+Здесь лежат конфиги собственной EVM-сети Agentcoin, её RPC и IPFS-ноды для иконки.
+Секретов в репозитории нет. Инструкция по резервным копиям ключей: [KEY-BACKUP.md](./KEY-BACKUP.md).
+
+## Параметры сети
+
+| Параметр | Значение |
+| --- | --- |
+| Сеть | Agentcoin |
+| Chain ID | `210000000` (`0xc845880`) |
+| Network ID | `210000000` |
+| Символ | `AGT` (18 знаков после запятой) |
+| RPC | `https://agentcoin.work/rpc` |
+| Сайт | `https://agentcoin.work` |
+| Клиент | geth `1.13.15`, Clique, блок каждые 5 секунд |
+| Сигнер | `0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e` |
+| Treasury (в генезисе) | `0xfac3b53e3529f0269d8fe6f820035c68ce896333` — 5 000 000 AGT |
+| Баланс сигнера (в генезисе) | 1 000 000 AGT |
+| Иконка (IPFS) | `bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq` |
+
+Base (`chainId 8453`) остаётся отдельной сетью. Страницы сайта читают её через
+`https://agentcoin.work/rpc/base`, а `/rpc` отдаёт только сеть Agentcoin.
+
+## Контракты в сети Agentcoin
+
+Задеплоены 26.12.2026 (London-совместимые артефакты, geth 1.13.15):
+
+| Контракт | Адрес | Роли и параметры |
+| --- | --- | --- |
+| wAGT (Wrapped AGT) | `0xCcF6d60FFfcA036c449527FC76959A7167A9e64D` | admin и GATEWAY_ROLE — казна `0xfac3…6333`; начальный выпуск 100 000 wAGT в казне |
+| ARC (AgentReputationCertificate) | `0xd03d4616399b51f5784e936cf710B7D38Da5c520` | admin и ATTESTOR_ROLE — казна; оплата 1000 wAGT или 0.002 AGT; порог 60 |
+| AgentcoinFaucet | `0xa2947068c865f0574AF7599c391EFF1dDb13d340` | owner — казна; relayer — сигнер; выдача 0.01 AGT один раз на адрес |
+
+В сети Agentcoin нет USDC, поэтому `usdc` в ARC указывает на адрес wAGT, а `feeUsdc` равен 1000 wAGT. Функция `purchaseCertificateETH` принимает нативный AGT. Сигнер `0xa8cc…904e` после деплоя не имеет ролей в контрактах.
+
+Деплой: `bridge/scripts/deploy-agentcoin.cjs`, параметры и хеши транзакций: `bridge/deployments/agentcoin.json`. Сборка London-артефактов: `bridge/scripts/build-agentcoin-artifacts.cjs` (пишет в `bridge/artifacts-agentcoin/`). Кран: `bridge/scripts/deploy-agentcoin-faucet.cjs`, данные: `bridge/deployments/agentcoin-faucet.json`. Первый кран `0x49cE5994809e0cfDE1A16A4D7A5b3866F1640De3` (без gasless `claimFor`) пополнен на 10 000 AGT; его owner — казна, она может вывести остаток. Актуальный кран — `0xa2947068c865f0574AF7599c391EFF1dDb13d340`.
+
+Сайт использует контракты через публичный RPC: страницы `/evm/` (параметры сети и кран), `/agents/nft/`, `/wagt/` и `/cabinet` (блок wAGT в сети Agentcoin).
+
+Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта и транзакции из индекса. Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правило из `caddy-explorer-snippet.conf`.
+
+## Файлы
+
+| Файл | Назначение |
+| --- | --- |
+| `genesis.json` | Генезис сети Agentcoin (chainId `210000000`, Clique, начальные балансы) |
+| `agentcoin-evm.service` | systemd-юнит geth-ноды (RPC на `127.0.0.1:18545`) |
+| `rpc-filter.mjs` | Фильтр публичного JSON-RPC: блокирует `eth_sendTransaction`, `eth_accounts`, `personal_*` и подобные методы |
+| `agentcoin-rpc-filter.service` | systemd-юнит фильтра публичного RPC (`127.0.0.1:18546`) |
+| `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, поиск по адресу) |
+| `agentcoin-explorer.service` | systemd-юнит API обозревателя (`127.0.0.1:18548`) |
+| `caddy-explorer-snippet.conf` | Правило Caddy для `/api/explorer/*` и редирект `/explorer` → `/explorer/` |
+| `faucet-relayer.mjs` | Релей крана: `claimFor(address)` с оплатой газа сигнером, лимит 5 заявок/час на IP |
+| `agentcoin-faucet-relayer.service` | systemd-юнит релея крана (`127.0.0.1:18549`) |
+| `caddy-faucet-snippet.conf` | Правило Caddy для `/api/faucet/*` (релей крана) |
+| `agentcoin-backup.sh` | Ежедневный зашифрованный бэкап ключей EVM и IPFS (AES-256-CBC, PBKDF2, OpenSSL) |
+| `agentcoin-restore-check.sh` | Проверка восстановления из бэкапа ключей во временный каталог |
+| `agentcoin-backup.service`, `agentcoin-backup.timer` | systemd-юнит и таймер ежедневного бэкапа ключей (03:30 UTC) |
+| `agentcoin-chain-backup.sh` | Еженедельный зашифрованный бэкап `data/geth` с краткой остановкой geth |
+| `agentcoin-chain-backup.service`, `agentcoin-chain-backup.timer` | systemd-юнит и таймер еженедельного бэкапа цепи (вс 04:00 UTC) |
+| `agentcoin-ipfs.service` | systemd-юнит IPFS-ноды Kubo (иконка сети) |
+| `caddy-snippet.conf` | Правила Caddy для `/rpc` и `/rpc/base*` |
+| `ipfs-config.safe.json` | Безопасные настройки Kubo (без `Identity.PrivKey`) |
+
+## Установка EVM-ноды
+
+Все команды выполняются на сервере под root. Пути соответствуют unit-файлу.
+
+1. Скачать geth `1.13.15` (нужен для Clique) и положить бинарник в `/opt/agentcoin-evm/geth`.
+
+```bash
+sudo install -d -m 755 /opt/agentcoin-evm
+# бинарник geth 1.13.15 -> /opt/agentcoin-evm/geth
+sudo chmod 755 /opt/agentcoin-evm/geth
+```
+
+2. Создать пароль и аккаунт сигнера. Пароль генерируется локально и не попадает в git.
+
+```bash
+sudo sh -c 'head -c 32 /dev/urandom | base64 > /opt/agentcoin-evm/password'
+sudo chmod 600 /opt/agentcoin-evm/password
+sudo /opt/agentcoin-evm/geth --datadir /opt/agentcoin-evm/data account new \
+  --password /opt/agentcoin-evm/password
+```
+
+Для действующей сети адрес должен совпасть с `0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e`
+из `genesis.json`. Для новой сети адрес нового аккаунта нужно вписать в `extraData` (после
+32 нулевых байт) и в `alloc` в `genesis.json`.
+
+3. Инициализировать genesis и установить юнит.
+
+```bash
+sudo /opt/agentcoin-evm/geth --datadir /opt/agentcoin-evm/data init /opt/agentcoin-evm/genesis.json
+sudo cp agentcoin-evm.service /etc/systemd/system/agentcoin-evm.service
+sudo install -m 755 rpc-filter.mjs /opt/agentcoin-evm/rpc-filter.mjs
+sudo cp agentcoin-rpc-filter.service /etc/systemd/system/agentcoin-rpc-filter.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now agentcoin-evm agentcoin-rpc-filter
+```
+
+Проверка:
+
+```bash
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+  http://127.0.0.1:18545
+# ожидается {"jsonrpc":"2.0","id":1,"result":"0xc845880"}
+```
+
+## Правило Caddy
+
+1. Сделать резервную копию конфига: `sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-$(date +%Y%m%d%H%M%S)`.
+2. Вставить содержимое `caddy-snippet.conf` в блок `agentcoin.work { route { ... } }`
+   (важно: `handle /rpc/base*` должен быть раньше общего fallback).
+3. Проверить и применить:
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl reload caddy
+```
+
+Проверка снаружи:
+
+```bash
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+  https://agentcoin.work/rpc
+# 0xc845880 — сеть Agentcoin
+
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+  https://agentcoin.work/rpc/base
+# 0x2105 — Base mainnet (8453)
+```
+
+## Установка IPFS-ноды (иконка сети)
+
+Нода нужна, чтобы CID иконки был закреплён и доступен другим узлам IPFS.
+
+1. Установить Kubo `0.43.2` в `/opt/agentcoin-ipfs/bin/ipfs` и инициализировать репозиторий:
+
+```bash
+sudo install -d -m 755 /opt/agentcoin-ipfs/bin /opt/agentcoin-ipfs/data
+sudo env IPFS_PATH=/opt/agentcoin-ipfs/data /opt/agentcoin-ipfs/bin/ipfs init --profile=lowpower
+```
+
+2. Применить безопасные настройки из `ipfs-config.safe.json`. Например, скриптом на Python:
+
+```bash
+sudo python3 - <<'PY'
+import json
+cfg_path = '/opt/agentcoin-ipfs/data/config'
+safe = json.load(open('ipfs-config.safe.json'))
+cfg = json.load(open(cfg_path))
+for k, v in safe.items():
+    cfg.setdefault(k, {}).update(v) if isinstance(v, dict) else cfg.__setitem__(k, v)
+json.dump(cfg, open(cfg_path, 'w'), indent=2)
+PY
+```
+
+3. Открыть порт swarm в firewall и запустить сервис:
+
+```bash
+sudo ufw allow 4001/tcp comment 'IPFS swarm agentcoin'
+sudo ufw allow 4001/udp comment 'IPFS swarm agentcoin'
+sudo cp agentcoin-ipfs.service /etc/systemd/system/agentcoin-ipfs.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now agentcoin-ipfs
+```
+
+4. Добавить иконку и закрепить её:
+
+```bash
+sudo cp site/assets/tokens/agt-512.png /opt/agentcoin-ipfs/agentcoin-icon.png
+sudo env IPFS_PATH=/opt/agentcoin-ipfs/data /opt/agentcoin-ipfs/bin/ipfs add \
+  --cid-version=1 --pin=true -q /opt/agentcoin-ipfs/agentcoin-icon.png
+# ожидается CID: bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq
+```
+
+Если нода была offline во время `ipfs add`, объявить CID в DHT:
+
+```bash
+curl -s -X POST "http://127.0.0.1:5001/api/v0/routing/provide?arg=bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq"
+```
+
+Проверка: `https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq`
+должен вернуть PNG 512×512, 207 582 байта, SHA-256
+`a74fce43cec1754d7b31535b8d13be3dc8316c3102b811ddfabdaddc16d1d874`.
+
+## Обновление заявок в каталоги
+
+- ChainList: PR https://github.com/ethereum-lists/chains/pull/9345
+- MetaMask network-icons: PR https://github.com/MetaMask/contract-metadata/pull/2171
+
+## Защита публичного RPC
+
+`rpc-filter.mjs` перед geth проверяет каждый запрос:
+
+- только `POST` с `application/json`; тело — до 128 КБ; батч — до 10 вызовов;
+- на IP: 20 запросов/с, всплеск 40; общий лимит: 200 запросов/с, всплеск 400;
+- `eth_sendRawTransaction`: 2 транзакции/с на IP, всплеск 10;
+- при превышении — HTTP 429 и `Retry-After`; таймауты запроса 15 с, заголовков 10 с;
+- методы подписи и отправки от разблокированного аккаунта (`eth_sendTransaction`, `eth_accounts`, `eth_sign`, `personal_*` и т. п.) запрещены. `eth_sendRawTransaction` разрешён: транзакцию подписывает кошелёк пользователя.
+- Caddy для `/rpc` перезаписывает `X-Forwarded-For` и `X-Real-IP` реальным IP клиента, чтобы нельзя было обойти лимит подменой заголовка.
+
+## Кран AGT и релей
+
+Контракт `AgentcoinFaucet` (`0xa2947068c865f0574AF7599c391EFF1dDb13d340`) выдаёт 0.01 AGT один раз на адрес. Обычный `claim()` требует газ в AGT, поэтому для новых адресов с нулевым балансом работает релей `faucet-relayer.mjs`: он вызывает `claimFor(address)` от сигнера (роль `relayer` в контракте) и оплачивает газ. Приватные ключи не читаются: используется разблокированный аккаунт локальной geth-ноды.
+
+API (через Caddy, loopback `127.0.0.1:18549`):
+
+- `GET https://agentcoin.work/api/faucet/info` — адрес крана, сумма, баланс, число выдач, пауза;
+- `GET https://agentcoin.work/api/faucet/claimed?address=0x…` — получал ли адрес;
+- `POST https://agentcoin.work/api/faucet/claim` с телом `{"address":"0x…"}` — выдать 0.01 AGT и вернуть хеш транзакции.
+
+Ограничения: 5 заявок в час на IP, один адрес — одна выдача (проверяется в контракте), тело запроса до 4 КБ, адрес только `0x` + 40 hex. Caddy перезаписывает `X-Forwarded-For`/`X-Real-IP` реальным IP. Владелец (казна) может `setPaused(true)`, `setClaimAmount(...)`, `withdraw(...)`.
+
+Установка:
+
+```bash
+sudo install -m 755 faucet-relayer.mjs /opt/agentcoin-evm/faucet-relayer.mjs
+sudo cp agentcoin-faucet-relayer.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now agentcoin-faucet-relayer
+```
+
+Затем вставить `caddy-faucet-snippet.conf` в `route {}` Caddyfile перед `handle /explorer` и перезагрузить Caddy.
+
+## Автоматические бэкапы
+
+На сервере включены два таймера:
+
+- `agentcoin-backup.timer` — каждый день в 03:30 UTC (со случайной задержкой до 30 минут): ключи EVM, `genesis.json`, keystore, конфиг и ключи IPFS в `/var/backups/agentcoin-evm/agentcoin-evm-keys-*.tar.gz.enc`; хранятся последние 30 копий. Сервисы не останавливаются. Проверка восстановления: `/opt/agentcoin-evm/agentcoin-restore-check.sh`.
+- `agentcoin-chain-backup.timer` — каждое воскресенье в 04:00 UTC: `data/geth` в `agentcoin-evm-chain-*.tar.gz.enc`; хранятся 4 копии. geth останавливается на время копирования (обычно 1–2 секунды), затем запускается; скрипт проверяет gzip, шифрование и расшифровку.
+
+Архивы шифруются OpenSSL AES-256-CBC с PBKDF2. Ключ — `/root/.config/agentcoin-evm-backup/passphrase` (root, `chmod 600`). Его нужно скопировать offline отдельно от сервера; в git, чат и рядом с архивом не класть. Подробнее: [KEY-BACKUP.md](./KEY-BACKUP.md).
+
+## Мониторинг
+
+`ops/net-monitor/net-monitor.mjs` (таймер `agentcoin-net-monitor.timer`, раз в 3 минуты, Telegram через существующий `/root/.watchdog.env`) дополнительно проверяет EVM-сеть Agentcoin:
+
+- публичный RPC `https://agentcoin.work/rpc`: доступность и `eth_chainId = 0xc845880`;
+- рост высоты блока (если высота не меняется дольше `EVM_STALE_SEC` = 60 с — алерт);
+- API обозревателя `/api/explorer/status`: готовность и отставание индекса (`EVM_LAG_BLOCKS` = 20);
+- наличие кода контрактов wAGT, ARC и крана `AgentcoinFaucet`.
+
+Переменные: `EVM_RPC`, `EVM_EXPLORER`, `EVM_STALE_SEC`, `EVM_LAG_BLOCKS`, `EVM_FAUCET_ADDRESS`. Алерты и восстановления уходят в Telegram, в суточный дайджест добавлена строка `EVM: height #… explorer #… contracts=ok`.
+
+## Безопасность
+
+- Никогда не коммитить `password`, `keystore`, `data/`, `config` IPFS, `.env` и архивы бэкапов.
+- Не печатать приватные ключи, пароли и seed-фразы в чат и логи.
+- Резервировать ключи только в зашифрованном виде. Подробности: [KEY-BACKUP.md](./KEY-BACKUP.md).

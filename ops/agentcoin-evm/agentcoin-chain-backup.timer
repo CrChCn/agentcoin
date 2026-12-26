@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly encrypted backup of Agentcoin EVM chain data
+
+[Timer]
+OnBootSec=30min
+OnCalendar=Sun *-*-* 04:00:00 UTC
+RandomizedDelaySec=30min
+Persistent=true
+Unit=agentcoin-chain-backup.service
+
+[Install]
+WantedBy=timers.target

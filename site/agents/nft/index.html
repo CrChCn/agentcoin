@@ -187,7 +187,7 @@ async function connect() {
     try {
       await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN }] });
     } catch (e) {
-      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: ['https://agentcoin.work/rpc'] }] });
+      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: ['https://agentcoin.work/rpc'], blockExplorerUrls: ['https://agentcoin.work/explorer/'], iconUrls: ['https://agentcoin.work/assets/agt-logo-512.png'] }] });
       else throw e;
     }
     $('v-addr').textContent = account;

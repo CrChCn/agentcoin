@@ -220,7 +220,7 @@ const word = (hex, i) => BigInt('0x' + (hex.slice(2 + i * 64, 2 + (i + 1) * 64) 
     try {
       await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN_AGENT }] });
     } catch (e) {
-      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN_AGENT, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: [RPC_AGENT] }] });
+      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN_AGENT, chainName: 'Agentcoin', nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 }, rpcUrls: [RPC_AGENT], blockExplorerUrls: ['https://agentcoin.work/explorer/'], iconUrls: ['https://agentcoin.work/assets/agt-logo-512.png'] }] });
       else throw e;
     }
   }

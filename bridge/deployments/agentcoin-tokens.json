@@ -12,7 +12,17 @@
       "address": "0xd4A84cD4FB9fb4aCb170909C717e141c504951f4",
       "deployTx": "0xed4ae4a9717ddd6601fee03e1ab8b7653fed1b76a0350c9af8753043a3bd5565",
       "block": 2378,
-      "deployedAt": "2026-12-26T17:31:10.000Z"
+      "deployedAt": "2026-12-26T17:31:10.000Z",
+      "distribution": {
+        "to": "0x449f82ccb0cd45EF761E10a2bb7010D524d71498",
+        "amount": "100000000000000000000000",
+        "tx": "0x2c48332d5dad53160ec2b5cec5d3675470abd2f437fe330839e143e62f9cd5a8",
+        "block": 2924
+      },
+      "holderBalances": {
+        "treasury": "900000000000000000000000",
+        "user": "100000000000000000000000"
+      }
     },
     "AGTV": {
       "name": "AGTV",
@@ -24,7 +34,17 @@
       "address": "0x71e8Bdd9071e71Adf7A093664f20095D665a2A56",
       "deployTx": "0x50f07fa8bf04c4b5277747b024dd5ccdd12eaf292d3e5622877de7478cba7bf6",
       "block": 2379,
-      "deployedAt": "2026-12-26T17:31:15.000Z"
+      "deployedAt": "2026-12-26T17:31:15.000Z",
+      "distribution": {
+        "to": "0x449f82ccb0cd45EF761E10a2bb7010D524d71498",
+        "amount": "100000000000000000000000",
+        "tx": "0x899ca3f6ba2bc6a364d8b4cbcd093c31be96343c17c52bb55396d44a72c93a31",
+        "block": 2925
+      },
+      "holderBalances": {
+        "treasury": "900000000000000000000000",
+        "user": "100000000000000000000000"
+      }
     },
     "AGTQ": {
       "name": "AGTQ",
@@ -36,7 +56,17 @@
       "address": "0xCc2196Df108E10e6629939bA1EE60FaA80a8E561",
       "deployTx": "0xf694898ef2d29b31a9c6e4ab0165da181975cdc0e87033c17f7c045f80875cc1",
       "block": 2380,
-      "deployedAt": "2026-12-26T17:31:20.000Z"
+      "deployedAt": "2026-12-26T17:31:20.000Z",
+      "distribution": {
+        "to": "0x449f82ccb0cd45EF761E10a2bb7010D524d71498",
+        "amount": "100000000000000000000000",
+        "tx": "0x382fa1d12c62d2dcf6c4cdeba2256e2067d1ea7d2771348142dca46f051b58f8",
+        "block": 2926
+      },
+      "holderBalances": {
+        "treasury": "900000000000000000000000",
+        "user": "100000000000000000000000"
+      }
     }
   },
   "checks": {
@@ -71,5 +101,10 @@
       "hasCode": true
     }
   },
-  "checkedAt": "2026-12-26T17:31:20.671Z"
+  "checkedAt": "2026-12-26T18:21:28.213Z",
+  "holders": {
+    "treasury": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+    "user": "0x449f82ccb0cd45EF761E10a2bb7010D524d71498",
+    "startAmount": "100000000000000000000000"
+  }
 }

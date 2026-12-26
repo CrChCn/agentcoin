@@ -41,7 +41,7 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 
 Сайт использует контракты через публичный RPC: страницы `/evm/` (параметры сети и кран), `/agents/nft/`, `/wagt/` и `/cabinet` (блок wAGT в сети Agentcoin).
 
-Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта, транзакции из индекса и выдачи крана (события Claimed контракта AgentcoinFaucet; сумма, блок, время и хеш транзакции). Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правило из `caddy-explorer-snippet.conf`.
+Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес, транзакция по хэшу). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта, транзакции из индекса и выдачи крана (события Claimed контракта AgentcoinFaucet; сумма, блок, время и хеш транзакции). Поиск по хэшу открывает страницу транзакции `/explorer/tx/<hash>`: API `GET /api/explorer/tx/<hash>` (или `?hash=`) читает транзакцию и её квитанцию из geth напрямую, поэтому находит и транзакции вне окна индекса; в ответе `tx` (блок, время, от/кому, сумма, статус, газ, nonce, входные данные, логи) и `confirmations`, `indexed`. Ссылки на хэши транзакций в списках кликабельны. Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правила из `caddy-explorer-snippet.conf`.
 
 ## Файлы
 
@@ -51,9 +51,9 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 | `agentcoin-evm.service` | systemd-юнит geth-ноды (RPC на `127.0.0.1:18545`) |
 | `rpc-filter.mjs` | Фильтр публичного JSON-RPC: блокирует `eth_sendTransaction`, `eth_accounts`, `personal_*` и подобные методы |
 | `agentcoin-rpc-filter.service` | systemd-юнит фильтра публичного RPC (`127.0.0.1:18546`) |
-| `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, поиск по адресу) |
+| `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, поиск по адресу и хэшу транзакции) |
 | `agentcoin-explorer.service` | systemd-юнит API обозревателя (`127.0.0.1:18548`) |
-| `caddy-explorer-snippet.conf` | Правило Caddy для `/api/explorer/*` и редирект `/explorer` → `/explorer/` |
+| `caddy-explorer-snippet.conf` | Правила Caddy для `/api/explorer/*`, страницы `/explorer/tx/<hash>` и редирект `/explorer` → `/explorer/` |
 | `faucet-relayer.mjs` | Релей крана: `claimFor(address)` с оплатой газа сигнером, лимит 5 заявок/час на IP |
 | `agentcoin-faucet-relayer.service` | systemd-юнит релея крана (`127.0.0.1:18549`) |
 | `caddy-faucet-snippet.conf` | Правило Caddy для `/api/faucet/*` (релей крана) |

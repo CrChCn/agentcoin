@@ -319,6 +319,56 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (url.pathname === '/api/explorer/tx' || url.pathname.startsWith('/api/explorer/tx/')) {
+      const pathHash = url.pathname.startsWith('/api/explorer/tx/')
+        ? url.pathname.slice('/api/explorer/tx/'.length)
+        : '';
+      const rawHash = url.searchParams.get('hash') || pathHash;
+      const hash = decodeURIComponent(String(rawHash || '')).trim().toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(hash)) return sendJson(res, 400, { ok: false, error: 'Нужен 0x-хэш из 64 hex-символов' });
+      const raw = await rpc('eth_getTransactionByHash', [hash]);
+      if (!raw) return sendJson(res, 404, { ok: false, error: 'транзакция не найдена' });
+      const receipt = await rpc('eth_getTransactionReceipt', [hash]).catch(() => null);
+      const blockNumber = raw.blockNumber ? Number(BigInt(raw.blockNumber)) : null;
+      const block = raw.blockNumber
+        ? await rpc('eth_getBlockByNumber', [raw.blockNumber, false]).catch(() => null)
+        : null;
+      const timestamp = block && block.timestamp ? Number(BigInt(block.timestamp)) : null;
+      const logs = (receipt && Array.isArray(receipt.logs) ? receipt.logs : []).map((log) => ({
+        address: String(log.address || '').toLowerCase(),
+        logIndex: log.logIndex ? Number(BigInt(log.logIndex)) : 0,
+        topics: Array.isArray(log.topics) ? log.topics.map((t) => String(t).toLowerCase()) : [],
+        data: log.data || '0x',
+      }));
+      const input = typeof raw.input === 'string' ? raw.input : '0x';
+      return sendJson(res, 200, {
+        ok: true,
+        tx: {
+          hash: String(raw.hash || hash).toLowerCase(),
+          blockNumber,
+          blockHash: raw.blockHash ? String(raw.blockHash).toLowerCase() : null,
+          transactionIndex: raw.transactionIndex ? Number(BigInt(raw.transactionIndex)) : null,
+          from: String(raw.from || '').toLowerCase(),
+          to: raw.to ? String(raw.to).toLowerCase() : null,
+          value: raw.value || '0x0',
+          timestamp,
+          status: receipt ? receipt.status : null,
+          nonce: raw.nonce ? Number(BigInt(raw.nonce)) : null,
+          gas: raw.gas || null,
+          gasUsed: (receipt && receipt.gasUsed) || null,
+          gasPrice: raw.gasPrice || null,
+          effectiveGasPrice: (receipt && receipt.effectiveGasPrice) || null,
+          contractAddress: (receipt && receipt.contractAddress) ? String(receipt.contractAddress).toLowerCase() : null,
+          input,
+          inputSize: Math.max(0, (input.length - 2) / 2),
+          logsCount: logs.length,
+          logs,
+        },
+        confirmations: blockNumber !== null && head >= blockNumber ? head - blockNumber + 1 : 0,
+        indexed: txs.some((t) => t.hash === hash),
+      });
+    }
+
     return sendJson(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
     return sendJson(res, 500, { ok: false, error: e.message || 'internal error' });

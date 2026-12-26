@@ -2,7 +2,7 @@
 <html lang="ru"><head>
 <script src="/panel.js" defer></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Обозреватель сети Agentcoin — блоки и транзакции</title>
-<meta name="description" content="Простой обозреватель сети Agentcoin (chainId 210000000): последние блоки, транзакции, поиск по адресу и баланс AGT.">
+<meta name="description" content="Простой обозреватель сети Agentcoin (chainId 210000000): последние блоки, транзакции, поиск по адресу или хэшу транзакции и баланс AGT.">
 <link rel="icon" href="/assets/agt-brand-round.png">
 <style>
 body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:1000px;margin:0 auto;padding:20px;line-height:1.5}
@@ -56,12 +56,12 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 </div>
 
 <div class="card">
-<h2>Поиск по адресу и баланс AGT</h2>
+<h2>Поиск по адресу или хэшу транзакции</h2>
 <form id="searchForm" class="searchrow">
-  <input id="q" placeholder="0x… (40 hex-символов)" autocomplete="off" spellcheck="false" aria-label="Адрес">
+  <input id="q" placeholder="0x… — адрес (40 hex) или хэш транзакции (64 hex)" autocomplete="off" spellcheck="false" aria-label="Адрес или хэш транзакции">
   <button class="btn" type="submit">Найти</button>
 </form>
-<p class="dim" style="font-size:12px">Примеры: <button type="button" class="link" data-addr="0xfac3b53E3529F0269D8fE6f820035C68Ce896333">казна</button> · <button type="button" class="link" data-addr="0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e">сигнер</button> · <button type="button" class="link" data-addr="0xCcF6d60FFfcA036c449527FC76959A7167A9e64D">контракт wAGT</button> · <button type="button" class="link" data-addr="0xd03d4616399b51f5784e936cf710B7D38Da5c520">контракт ARC</button> · <button type="button" class="link" data-addr="0xa2947068c865f0574AF7599c391EFF1dDb13d340">кран AGT</button></p>
+<p class="dim" style="font-size:12px">Примеры: <button type="button" class="link" data-addr="0xfac3b53E3529F0269D8fE6f820035C68Ce896333">казна</button> · <button type="button" class="link" data-addr="0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e">сигнер</button> · <button type="button" class="link" data-addr="0xCcF6d60FFfcA036c449527FC76959A7167A9e64D">контракт wAGT</button> · <button type="button" class="link" data-addr="0xd03d4616399b51f5784e936cf710B7D38Da5c520">контракт ARC</button> · <button type="button" class="link" data-addr="0xa2947068c865f0574AF7599c391EFF1dDb13d340">кран AGT</button> · <button type="button" class="link" data-tx="0x2c48332d5dad53160ec2b5cec5d3675470abd2f437fe330839e143e62f9cd5a8">деплой AGTC</button></p>
 <div id="addrResult"></div>
 </div>
 
@@ -100,6 +100,15 @@ const fmtAgt = (weiStr) => {
 };
 const addrLink = (a) => (!a ? '—' : '<button type="button" class="link" data-addr="' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</button>');
 const txStatus = (s) => (s === '0x1' ? '<span class="ok">OK</span>' : s === '0x0' ? '<span class="warn">ошибка</span>' : '—');
+const txLink = (h) => (!h ? '—' : '<button type="button" class="link" data-tx="' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h, 12)) + '</button>');
+const fmtGwei = (hex) => {
+  if (!hex) return '—';
+  try { return (Number(BigInt(hex)) / 1e9).toLocaleString('ru-RU', { maximumFractionDigits: 6 }) + ' gwei'; } catch { return '—'; }
+};
+const fmtBytes = (hex) => {
+  const s = String(hex || '0x');
+  return Math.max(0, (s.length - 2) / 2);
+};
 
 async function api(path) {
   const r = await fetch(API + path, { cache: 'no-store' });
@@ -111,8 +120,8 @@ async function api(path) {
 function txRows(list) {
   return list.map((tx) =>
     '<tr>' +
-    '<td><span title="' + esc(tx.hash) + '">' + esc(short(tx.hash, 12)) + '</span></td>' +
-    '<td>#' + tx.blockNumber + '</td>' +
+    '<td>' + txLink(tx.hash) + '</td>' +
+    '<td>' + (tx.blockNumber != null ? '#' + tx.blockNumber : '—') + '</td>' +
     '<td>' + utc(tx.timestamp) + '</td>' +
     '<td>' + addrLink(tx.from) + '</td>' +
     '<td>' + (tx.to ? addrLink(tx.to) : '<span class="dim">создание контракта</span>') + '</td>' +
@@ -130,7 +139,7 @@ function txTable(list) {
 function claimRows(list) {
   return list.map((c) =>
     '<tr>' +
-    '<td><span title="' + esc(c.txHash) + '">' + esc(short(c.txHash, 12)) + '</span></td>' +
+    '<td>' + txLink(c.txHash) + '</td>' +
     '<td>#' + c.blockNumber + '</td>' +
     '<td>' + utc(c.timestamp) + '</td>' +
     '<td>Claimed (кран)</td>' +
@@ -206,12 +215,110 @@ async function refreshAll() {
   }
 }
 
+function txHashFromPath() {
+  const m = location.pathname.match(/^\/explorer\/tx\/(0x[0-9a-fA-F]{64})\/?$/);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function logsTable(list) {
+  return '<div class="tablewrap"><table><thead><tr><th>Адрес</th><th>Log</th><th>Topic 0</th><th>Данные</th></tr></thead><tbody>' +
+    list.map((l) =>
+      '<tr>' +
+      '<td>' + addrLink(l.address) + '</td>' +
+      '<td>' + fmtInt(l.logIndex) + '</td>' +
+      '<td><span title="' + esc((l.topics || [])[0] || '') + '">' + esc(short((l.topics || [])[0] || '', 14)) + '</span></td>' +
+      '<td><span title="' + esc(l.data || '') + '">' + esc(short(l.data || '0x', 18)) + '</span></td>' +
+      '</tr>'
+    ).join('') + '</tbody></table></div>';
+}
+
+function renderTx(j) {
+  const t = j.tx;
+  const logs = t.logs || [];
+  const out = $('addrResult');
+  const toCell = t.to ? addrLink(t.to) : '<span class="dim">создание контракта</span>';
+  const createdCell = t.contractAddress
+    ? '<div><b class="dim">Новый контракт</b><div>' + addrLink(t.contractAddress) + ' <code>' + esc(t.contractAddress) + '</code></div></div>'
+    : '';
+  const inputPart = t.inputSize > 0
+    ? '<details style="margin-top:10px"><summary class="dim" style="cursor:pointer">Данные вызова (' + fmtInt(t.inputSize) + ' байт)</summary><div style="margin-top:6px"><code>' + esc(t.input) + '</code></div></details>'
+    : '';
+  const logsPart = logs.length
+    ? '<h3 style="color:#ffd75e;font-size:1em;margin:14px 0 4px">События (логи): ' + fmtInt(logs.length) + '</h3>' + logsTable(logs)
+    : '<p class="dim" style="margin-top:12px">Событий в этой транзакции нет.</p>';
+  out.innerHTML =
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<h3 style="color:#ffd75e;font-size:1em;margin:0">Транзакция</h3>' +
+      '<span class="pill">' + txStatus(t.status) + '</span>' +
+      '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +
+    '</div>' +
+    '<div style="margin-top:8px"><code>' + esc(t.hash) + '</code></div>' +
+    '<div class="stats">' +
+      '<div><b>Блок</b><span>' + (t.blockNumber != null ? '#' + fmtInt(t.blockNumber) : '—') + '</span></div>' +
+      '<div><b>Время (UTC)</b><span>' + utc(t.timestamp) + '</span></div>' +
+      '<div><b>Подтверждений</b><span>' + (j.confirmations != null ? fmtInt(j.confirmations) : '—') + '</span></div>' +
+      '<div><b>Сумма</b><span>' + fmtAgt(t.value) + ' AGT</span></div>' +
+      '<div><b>Nonce отправителя</b><span>' + (t.nonce != null ? fmtInt(t.nonce) : '—') + '</span></div>' +
+      '<div><b>Позиция в блоке</b><span>' + (t.transactionIndex != null ? fmtInt(t.transactionIndex) : '—') + '</span></div>' +
+      '<div><b>Газ использован / лимит</b><span>' + (t.gasUsed ? fmtInt(Number(BigInt(t.gasUsed))) : '—') + ' / ' + (t.gas ? fmtInt(Number(BigInt(t.gas))) : '—') + '</span></div>' +
+      '<div><b>Цена газа</b><span>' + fmtGwei(t.effectiveGasPrice || t.gasPrice) + '</span></div>' +
+    '</div>' +
+    '<table style="margin-top:10px">' +
+      '<tr><th style="width:160px">От</th><td>' + addrLink(t.from) + ' <code>' + esc(t.from) + '</code></td></tr>' +
+      '<tr><th>Кому</th><td>' + toCell + (t.to ? ' <code>' + esc(t.to) + '</code>' : '') + '</td></tr>' +
+      (t.blockHash ? '<tr><th>Хэш блока</th><td><code>' + esc(t.blockHash) + '</code></td></tr>' : '') +
+      '<tr><th>В индексе обозревателя</th><td>' + (j.indexed ? '<span class="ok">да</span>' : '<span class="dim">нет (показана напрямую из сети)</span>') + '</td></tr>' +
+    '</table>' +
+    createdCell +
+    inputPart +
+    logsPart +
+    '<p class="dim" style="font-size:12px">Данные транзакции прочитаны из сети Agentcoin сейчас.</p>';
+  const back = $('btnBackToExplorer');
+  if (back) back.addEventListener('click', goHome);
+}
+
+async function searchTx(hash, opts = {}) {
+  const out = $('addrResult');
+  const h = String(hash || '').trim().toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(h)) {
+    out.innerHTML = '<p class="warn">Нужен 0x-хэш транзакции из 64 hex-символов.</p>';
+    return;
+  }
+  $('q').value = h;
+  if (!opts.fromRoute) {
+    try { history.pushState({ tx: h }, '', '/explorer/tx/' + h); } catch {}
+  }
+  out.innerHTML = '<p class="dim">Ищу транзакцию…</p>';
+  try {
+    const j = await api('/tx/' + encodeURIComponent(h));
+    renderTx(j);
+  } catch (e) {
+    out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+  }
+}
+
+function goHome() {
+  try { history.pushState({}, '', '/explorer/'); } catch {}
+  $('addrResult').innerHTML = '';
+  $('q').value = '';
+}
+
+function doSearch() {
+  const q = $('q').value.trim();
+  if (/^0x[0-9a-fA-F]{64}$/.test(q)) { searchTx(q); return; }
+  searchAddress();
+}
+
 async function searchAddress() {
   const out = $('addrResult');
   const q = $('q').value.trim();
+  if (/^0x[0-9a-fA-F]{64}$/.test(q)) { searchTx(q); return; }
   if (!/^0x[0-9a-fA-F]{40}$/.test(q)) {
-    out.innerHTML = '<p class="warn">Нужен 0x-адрес из 40 hex-символов.</p>';
+    out.innerHTML = '<p class="warn">Нужен 0x-адрес из 40 hex-символов или хэш транзакции из 64 hex-символов.</p>';
     return;
+  }
+  if (/^\/explorer\/tx\//.test(location.pathname)) {
+    try { history.pushState({}, '', '/explorer/'); } catch {}
   }
   out.innerHTML = '<p class="dim">Ищу адрес…</p>';
   try {
@@ -243,12 +350,18 @@ async function searchAddress() {
 }
 
 document.addEventListener('click', (ev) => {
+  const txb = ev.target.closest('[data-tx]');
+  if (txb) { searchTx(txb.getAttribute('data-tx') || ''); return; }
   const b = ev.target.closest('[data-addr]');
   if (!b) return;
   $('q').value = b.getAttribute('data-addr') || '';
   searchAddress();
 });
-$('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); searchAddress(); });
+$('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); doSearch(); });
+window.addEventListener('popstate', () => {
+  const h = txHashFromPath();
+  if (h) searchTx(h, { fromRoute: true });
+});
 $('btnRefresh').addEventListener('click', refreshAll);
 $('btnMoreBlocks').addEventListener('click', async () => {
   $('btnMoreBlocks').disabled = true;
@@ -257,6 +370,10 @@ $('btnMoreBlocks').addEventListener('click', async () => {
 });
 refreshAll();
 setInterval(refreshAll, 10000);
+{
+  const initialTx = txHashFromPath();
+  if (initialTx) searchTx(initialTx, { fromRoute: true });
+}
 </script>
 <script src="/presence.js" defer></script>
 <script src="/assets/agt-lang.js?v=29" defer></script>

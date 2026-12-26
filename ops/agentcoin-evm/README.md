@@ -63,6 +63,11 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 | --- | --- |
 | `genesis.json` | Генезис сети Agentcoin (chainId `210000000`, Clique, начальные балансы) |
 | `agentcoin-evm.service` | systemd-юнит geth-ноды (RPC на `127.0.0.1:18545`) |
+| `agentcoin-evm-backup.service` | шаблон systemd-юнита резервного сигнера (адрес подставляется скриптом) |
+| `backup-signer-setup.sh` | установка второго сервера-сигнера: genesis, пароль, аккаунт, static-nodes, ufw, юнит |
+| `connect-main-node.sh` | подключение второго узла к основному: static-nodes, `--maxpeers 5`, ufw, admin API на localhost |
+| `print-enode.cjs` | вывод enode-адреса узла из `data/geth/nodekey` (публичный ключ) |
+| `propose-backup-signer.cjs` | добавление сигнера голосованием `clique_propose` и ожидание результата |
 | `rpc-filter.mjs` | Фильтр публичного JSON-RPC: блокирует `eth_sendTransaction`, `eth_accounts`, `personal_*` и подобные методы |
 | `agentcoin-rpc-filter.service` | systemd-юнит фильтра публичного RPC (`127.0.0.1:18546`) |
 | `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, токены, адрес, транзакция по хэшу; индекс в `/var/lib/agentcoin-explorer/state.json`) |
@@ -243,6 +248,130 @@ sudo systemctl daemon-reload && sudo systemctl enable --now agentcoin-faucet-rel
 ```
 
 Затем вставить `caddy-faucet-snippet.conf` в `route {}` Caddyfile перед `handle /explorer` и перезагрузить Caddy.
+
+## Резервный сигнер (второй сервер)
+
+Сейчас сеть производит блоки одним сигнером `0xa8cc…904e` на одном сервере. Второй узел на отдельном сервере с собственным ключом нужен, чтобы сеть продолжала работать при отказе основного. В Clique сигнеры добавляются голосованием (`clique.propose`), genesis при этом не меняется.
+
+Что нужно: второй сервер (Ubuntu, root по SSH), его внешний IP, geth `1.13.15` (тот же бинарник), около 1 ГБ RAM. Порты: SSH и p2p `30399/tcp` между двумя серверами; наружу p2p не открывать.
+
+### Шаг 1. Файлы на основном сервере
+
+На рабочей машине из каталога `agentcoin/ops/agentcoin-evm` скопировать скрипты на основной сервер:
+
+```bash
+scp print-enode.cjs propose-backup-signer.cjs connect-main-node.sh \
+  root@2.31.145.160:/opt/agentcoin-evm/
+ssh root@2.31.145.160 'chmod 755 /opt/agentcoin-evm/*.cjs /opt/agentcoin-evm/*.sh'
+```
+
+Затем на основном сервере включить `admin` API только на localhost (это делает `connect-main-node.sh`, но enode нужен раньше) и перезапустить geth:
+
+```bash
+sed -i 's/--http.api eth,net,web3,clique,txpool /--http.api eth,net,web3,clique,txpool,admin /' /etc/systemd/system/agentcoin-evm.service
+systemctl daemon-reload && systemctl restart agentcoin-evm
+```
+
+Вывести enode основного узла (публичный адрес, не секрет):
+
+```bash
+node /opt/agentcoin-evm/print-enode.cjs 2.31.145.160
+# enode://<128 hex>@2.31.145.160:30399
+```
+
+### Шаг 2. Подготовить второй сервер
+
+На второй сервер скопировать бинарник geth и файлы из `agentcoin/ops/agentcoin-evm` (можно с основного сервера):
+
+```bash
+# выполнять на основном сервере
+ssh root@<IP2> 'mkdir -p /opt/agentcoin-evm'
+scp /opt/agentcoin-evm/geth root@<IP2>:/opt/agentcoin-evm/geth
+scp backup-signer-setup.sh agentcoin-evm-backup.service genesis.json print-enode.cjs \
+  root@<IP2>:/opt/agentcoin-evm/
+ssh root@<IP2> 'chmod 755 /opt/agentcoin-evm/geth /opt/agentcoin-evm/*.sh /opt/agentcoin-evm/*.cjs'
+```
+
+`backup-signer-setup.sh` берётся из репозитория (`ops/agentcoin-evm`), `print-enode.cjs` и `genesis.json` — оттуда же. Затем на втором сервере под root:
+
+```bash
+bash /opt/agentcoin-evm/backup-signer-setup.sh \
+  "enode://<pubkey основного>@2.31.145.160:30399" 2.31.145.160
+```
+
+Скрипт создаёт случайный пароль keystore (не печатает), инициализирует genesis, создаёт новый аккаунт (печатает только адрес), пишет `static-nodes.json`, открывает p2p только для IP основного сервера, ставит и запускает `agentcoin-evm.service` с `--mine`. В конце он показывает адрес нового сигнера и локальный enode.
+
+Вывести внешний enode второго сервера:
+
+```bash
+node /opt/agentcoin-evm/print-enode.cjs <IP2>
+# enode://<128 hex>@<IP2>:30399
+```
+
+### Шаг 3. Связать узлы
+
+На основном сервере:
+
+```bash
+bash /opt/agentcoin-evm/connect-main-node.sh \
+  "enode://<pubkey второго>@<IP2>:30399" <IP2>
+```
+
+Скрипт сохраняет резервную копию юнита, прописывает `static-nodes.json`, меняет `--maxpeers 0` на `5`, открывает порт `30399` только для `<IP2>` в ufw, перезапускает geth и показывает `net_peerCount`, `clique_getSigners` и высоту блока. Ждём `net_peerCount = 0x1`. Второй узел догоняет цепь; проверка на втором сервере:
+
+```bash
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' http://127.0.0.1:18545
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"net_peerCount","params":[]}' http://127.0.0.1:18545
+```
+
+### Шаг 4. Пополнить аккаунт резервного сигнера
+
+С рабочей машины, где лежит `bridge/.signers.env` (ключ казны, в чат не выводится):
+
+```bash
+cd agentcoin/bridge
+node scripts/fund-backup-signer.cjs 0x<адрес второго сигнера> 10
+```
+
+Скрипт переводит 10 AGT из казны `0xfac3…6333` на новый адрес и показывает хеш, блок и новый баланс. Ключ казны не печатается. Пока адрес не стал сигнером, он только получает AGT и не производит блоки.
+
+### Шаг 5. Добавить сигнера голосованием
+
+На основном сервере (разблокированный сигнер уже добывает блоки):
+
+```bash
+node /opt/agentcoin-evm/propose-backup-signer.cjs 0x<адрес второго сигнера>
+```
+
+Скрипт вызывает `clique_propose(адрес, true)` на локальном geth основного узла и ждёт до 90 секунд, пока адрес появится в `clique_getSigners`. Голос попадает в следующий блок, и новый адрес становится сигнером. Проверка:
+
+```bash
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"clique_getSigners","params":["latest"]}' \
+  http://127.0.0.1:18545
+```
+
+В ответе должно быть два адреса. После этого оба узла по очереди производят блоки; если один сервер остановится, второй продолжает цепь. Интервал блоков может немного измениться (у Clique свои очереди подписи).
+
+### Шаг 6. Проверка
+
+- На обоих серверах `net_peerCount` = `0x1`, высота блока растёт, разница высот мала.
+- `clique_getSigners` на обоих узлах возвращает два адреса.
+- В обозревателе `/explorer/validators` видны два сигнера. В Clique поле автора блока пустое, поэтому при двух сигнерах обозреватель не может показать, кто именно подписал каждый блок, и пишет предупреждение — это ограничение отображения, не сети.
+- В логах `journalctl -u agentcoin-evm -f` на обоих серверах нет ошибок подписи (`unauthorized signer`, `could not decrypt key`).
+
+### Бэкап и отзыв
+
+Ключ второго сигнера хранится в `/opt/agentcoin-evm/data/keystore` и `/opt/agentcoin-evm/password` второго сервера. Сделать зашифрованный бэкап (парольную фразу ввести в терминале, в git и чат не класть):
+
+```bash
+tar -C /opt -czf - agentcoin-evm/password agentcoin-evm/data/keystore \
+| gpg --symmetric --cipher-algo AES256 -o /root/backups/agentcoin-backup-signer-$(date +%F).tar.gz.gpg
+```
+
+Отозвать сигнера (например, при подозрении на утечку): на основном сервере `clique_propose(0x<адрес>, false)` (через `curl` или поправив параметр в `propose-backup-signer.cjs`), дождаться, пока адрес исчезнет из `clique_getSigners`, и остановить сервис на втором сервере. Genesis менять не нужно.
 
 ## Автоматические бэкапы
 

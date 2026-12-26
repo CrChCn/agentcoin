@@ -135,6 +135,39 @@ function sendJson(res, status, obj, extraHeaders = {}) {
   res.end(body);
 }
 
+// GET/HEAD из браузера: короткая справка вместо ошибки JSON-RPC.
+const INFO_HTML = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agentcoin RPC</title>
+<style>body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:760px;margin:0 auto;padding:24px;line-height:1.55}h1,h2{color:#e8b923;font-size:1.2em}a{color:#e8b923}code{background:#1a2230;padding:2px 6px;border-radius:6px;word-break:break-all}pre{background:#10161f;border:1px solid #2a2410;border-radius:10px;padding:12px;overflow-x:auto}</style>
+</head><body>
+<h1>Agentcoin JSON-RPC</h1>
+<p>Этот адрес принимает только <b>POST</b> запросы в формате JSON-RPC 2.0. Обычный GET из браузера — не вызов RPC.</p>
+<table>
+<tr><td>Сеть</td><td>Agentcoin</td></tr>
+<tr><td>Chain ID</td><td><code>210000000</code> (<code>0xc845880</code>)</td></tr>
+<tr><td>RPC URL</td><td><code>https://agentcoin.work/rpc</code></td></tr>
+<tr><td>Символ</td><td><code>AGT</code>, 18 знаков</td></tr>
+</table>
+<h2>Пример запроса</h2>
+<pre>curl -s -X POST https://agentcoin.work/rpc \\
+  -H 'content-type: application/json' \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'</pre>
+<p>Ответ: <code>{"jsonrpc":"2.0","id":1,"result":"0xc845880"}</code></p>
+<p><a href="https://agentcoin.work/evm/">Страница сети и подключение MetaMask</a> · <a href="https://agentcoin.work/explorer/">Обозреватель</a> · <a href="https://agentcoin.work/evm/#faucet">Кран AGT</a></p>
+</body></html>`;
+
+function sendInfoPage(res, headOnly = false) {
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'access-control-allow-origin': '*',
+    'allow': 'POST, GET, HEAD, OPTIONS',
+    'content-length': Buffer.byteLength(INFO_HTML),
+  });
+  res.end(headOnly ? undefined : INFO_HTML);
+}
+
 function isAllowed(item) {
   return item && typeof item === 'object' && !Array.isArray(item) && typeof item.method === 'string' && ALLOWED.has(item.method);
 }
@@ -161,8 +194,11 @@ const server = http.createServer((req, res) => {
     res.end();
     return;
   }
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return sendInfoPage(res, req.method === 'HEAD');
+  }
   if (req.method !== 'POST') {
-    return sendJson(res, 405, rpcError(null, 'Only POST is allowed'));
+    return sendJson(res, 405, rpcError(null, 'Only POST is allowed'), { allow: 'POST, GET, HEAD, OPTIONS' });
   }
   const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (contentType && contentType !== 'application/json') {

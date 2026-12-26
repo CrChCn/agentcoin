@@ -203,6 +203,7 @@ curl -s -X POST "http://127.0.0.1:5001/api/v0/routing/provide?arg=bafkreifhj7heh
 - при превышении — HTTP 429 и `Retry-After`; таймауты запроса 15 с, заголовков 10 с;
 - методы подписи и отправки от разблокированного аккаунта (`eth_sendTransaction`, `eth_accounts`, `eth_sign`, `personal_*` и т. п.) запрещены. `eth_sendRawTransaction` разрешён: транзакцию подписывает кошелёк пользователя.
 - Caddy для `/rpc` перезаписывает `X-Forwarded-For` и `X-Real-IP` реальным IP клиента, чтобы нельзя было обойти лимит подменой заголовка.
+- `GET`/`HEAD` на `/rpc` (например, при открытии в браузере) возвращает короткую HTML-справку с параметрами сети и примером POST, а не ошибку JSON-RPC; вызовы RPC по-прежнему только `POST` с `application/json`.
 
 ## Кран AGT и релей
 

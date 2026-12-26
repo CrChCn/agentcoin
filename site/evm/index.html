@@ -132,6 +132,7 @@ const RPC = 'https://agentcoin.work/rpc';
 const CHAIN = '0xc845880';
 const WAGT = '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D';
 const TOKENS = { wAGT: WAGT, AGTC: '0xd4A84cD4FB9fb4aCb170909C717e141c504951f4', AGTV: '0x71e8Bdd9071e71Adf7A093664f20095D665a2A56', AGTQ: '0xCc2196Df108E10e6629939bA1EE60FaA80a8E561' };
+const TOKEN_IMAGES = { wAGT: 'https://agentcoin.work/assets/wagt-logo-512.png', AGTC: 'https://agentcoin.work/assets/agtc-logo-512.png', AGTV: 'https://agentcoin.work/assets/agtv-logo-512.png', AGTQ: 'https://agentcoin.work/assets/agtq-logo-512.png' };
 const ICON = 'https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq';
 const $ = (id) => document.getElementById(id);
 const fmtInt = (n) => Number(n).toLocaleString('ru-RU');
@@ -227,7 +228,7 @@ async function addToken(symbol) {
     $('mWallet').textContent = 'Переключаю MetaMask и добавляю ' + symbol + '…';
     await ensureChain();
     const options = { address: TOKENS[symbol], symbol, decimals: 18 };
-    if (symbol === 'wAGT') options.image = 'https://agentcoin.work/assets/wagt-logo-512.png';
+    if (TOKEN_IMAGES[symbol]) options.image = TOKEN_IMAGES[symbol];
     const ok = await window.ethereum.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options } });
     $('mWallet').textContent = ok ? symbol + ' добавлен в MetaMask. Нажми «Импорт» в окне MetaMask.' : 'Импорт токена отменён.';
   } catch (e) { $('mWallet').textContent = 'Ошибка: ' + (e.message || e.code); }

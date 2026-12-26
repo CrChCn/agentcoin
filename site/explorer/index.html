@@ -121,6 +121,12 @@ const SYMBOL_TO_TOKEN = {
   agtv: '0x71e8bdd9071e71adf7a093664f20095d665a2a56',
   agtq: '0xcc2196df108e10e6629939ba1ee60faa80a8e561',
 };
+const TOKEN_ICONS = {
+  '0xccf6d60fffca036c449527fc76959a7167a9e64d': 'https://agentcoin.work/assets/wagt-logo-512.png',
+  '0xd4a84cd4fb9fb4acb170909c717e141c504951f4': 'https://agentcoin.work/assets/agtc-logo-512.png',
+  '0x71e8bdd9071e71adf7a093664f20095d665a2a56': 'https://agentcoin.work/assets/agtv-logo-512.png',
+  '0xcc2196df108e10e6629939ba1ee60faa80a8e561': 'https://agentcoin.work/assets/agtq-logo-512.png',
+};
 const CHAIN_ID = '0xc845880';
 const RPC_URL = 'https://agentcoin.work/rpc';
 const CHAIN_ICON = 'https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq';
@@ -535,6 +541,7 @@ function renderToken(j) {
     : '<p class="dim">Переводов этого токена в индексе пока нет.</p>';
   out.innerHTML =
     '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      (TOKEN_ICONS[String(t.address || '').toLowerCase()] ? '<img src="' + esc(TOKEN_ICONS[String(t.address || '').toLowerCase()]) + '" alt="" width="28" height="28" style="border-radius:50%;flex:none">' : '') +
       '<h3 style="color:#ffd75e;font-size:1em;margin:0">Токен ' + esc(t.symbol) + (t.name && t.name !== t.symbol ? ' — ' + esc(t.name) : '') + '</h3>' +
       '<span class="pill">ERC-20</span>' +
       '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +

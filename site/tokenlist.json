@@ -35,7 +35,7 @@
       "name": "AGTC",
       "symbol": "AGTC",
       "decimals": 18,
-      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "logoURI": "https://agentcoin.work/assets/agtc-logo-512.png",
       "extensions": {
         "website": "https://agentcoin.work/evm/"
       }
@@ -46,7 +46,7 @@
       "name": "AGTV",
       "symbol": "AGTV",
       "decimals": 18,
-      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "logoURI": "https://agentcoin.work/assets/agtv-logo-512.png",
       "extensions": {
         "website": "https://agentcoin.work/evm/"
       }
@@ -57,7 +57,7 @@
       "name": "AGTQ",
       "symbol": "AGTQ",
       "decimals": 18,
-      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "logoURI": "https://agentcoin.work/assets/agtq-logo-512.png",
       "extensions": {
         "website": "https://agentcoin.work/evm/"
       }

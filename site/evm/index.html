@@ -45,10 +45,15 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 <div class="card">
 <h2>Подключить сеть</h2>
 <p class="row">
-  <button class="btn" id="btnAddChain" type="button">Добавить сеть Agentcoin в MetaMask</button>
-  <button class="btn ghost" id="btnAddWagt" type="button">Добавить wAGT в MetaMask</button>
+  <button class="btn alt" id="btnOneClick" type="button">Добавить сеть и получить 0.01 AGT</button>
+  <a class="btn" href="https://metamask.app.link/dapp/agentcoin.work/evm/" target="_blank" rel="noopener">Открыть в MetaMask (телефон)</a>
+</p>
+<p class="row">
+  <button class="btn ghost" id="btnAddChain" type="button">Только добавить сеть</button>
+  <button class="btn ghost" id="btnAddWagt" type="button">Добавить wAGT</button>
   <a class="btn ghost" href="/explorer/">Открыть обозреватель</a>
 </p>
+<p class="dim" style="font-size:12px">На телефоне нажми «Открыть в MetaMask (телефон)». Внутри MetaMask нажми «Добавить сеть и получить 0.01 AGT» и подтверди добавление сети и подключение кошелька. Если адрес уже получал AGT, сеть всё равно добавится.</p>
 <p class="dim" style="font-size:12px">MetaMask: Chain ID <code>210000000</code> (<code>0xc845880</code>), RPC <code>https://agentcoin.work/rpc</code>, символ <code>AGT</code>, обозреватель <code>https://agentcoin.work/explorer/</code>.</p>
 <p class="msg dim" id="mWallet"></p>
 </div>
@@ -230,15 +235,14 @@ $('btnWalletAddr').onclick = async () => {
   }
 };
 
-$('btnClaim').onclick = async () => {
-  const addr = $('faucetAddr').value.trim();
+async function claimAddress(addr, btn) {
   const m = $('faucetMsg');
   if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
     m.className = 'msg warn';
     m.textContent = ERRORS.bad_address;
-    return;
+    return false;
   }
-  $('btnClaim').disabled = true;
+  if (btn) btn.disabled = true;
   m.className = 'msg dim';
   m.textContent = 'Отправляю запрос в кран…';
   try {
@@ -247,7 +251,7 @@ $('btnClaim').onclick = async () => {
     if (!r.ok || !j.ok) {
       m.className = 'msg warn';
       m.textContent = ERRORS[j.error] || ('Ошибка: ' + (j.error || ('HTTP ' + r.status)));
-      return;
+      return false;
     }
     if (j.pending) {
       m.className = 'msg dim';
@@ -259,11 +263,41 @@ $('btnClaim').onclick = async () => {
       await loadFaucet();
       await showBalance(addr);
     }
+    return true;
   } catch (e) {
     m.className = 'msg warn';
     m.textContent = 'Ошибка сети: ' + e.message;
+    return false;
   } finally {
-    $('btnClaim').disabled = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+$('btnClaim').onclick = () => claimAddress($('faucetAddr').value.trim(), $('btnClaim'));
+
+$('btnOneClick').onclick = async () => {
+  const m = $('mWallet');
+  try {
+    if (!window.ethereum) throw Error('MetaMask не найден. На телефоне открой страницу кнопкой «Открыть в MetaMask (телефон)»');
+    m.className = 'msg dim';
+    m.textContent = 'Добавляю сеть Agentcoin в MetaMask…';
+    await ensureChain();
+    m.textContent = 'Запрашиваю адрес кошелька…';
+    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    if (!accounts || !accounts[0]) throw Error('MetaMask не вернул адрес');
+    $('faucetAddr').value = accounts[0];
+    m.textContent = 'Сеть добавлена. Получаю 0.01 AGT на ' + accounts[0] + '…';
+    const ok = await claimAddress(accounts[0], $('btnOneClick'));
+    if (ok) {
+      m.className = 'msg ok';
+      m.textContent = 'Готово: сеть Agentcoin добавлена, 0.01 AGT на ' + accounts[0] + '. Переключись на сеть Agentcoin в кошельке и обнови экран.';
+    } else {
+      m.className = 'msg warn';
+      m.textContent = 'Сеть Agentcoin добавлена. ' + ($('faucetMsg').textContent || 'Кран не выдал AGT.');
+    }
+  } catch (e) {
+    m.className = 'msg warn';
+    m.textContent = 'Ошибка: ' + (e.message || e.code);
   }
 };
 

@@ -38,6 +38,9 @@ const EVM_CONTRACTS = [
   { name: 'wAGT', address: '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D' },
   { name: 'ARC', address: '0xd03d4616399b51f5784e936cf710B7D38Da5c520' },
   { name: 'Faucet', address: process.env.EVM_FAUCET_ADDRESS || '0xa2947068c865f0574AF7599c391EFF1dDb13d340' },
+  { name: 'AGTC', address: '0xd4A84cD4FB9fb4aCb170909C717e141c504951f4' },
+  { name: 'AGTV', address: '0x71e8Bdd9071e71Adf7A093664f20095D665a2A56' },
+  { name: 'AGTQ', address: '0xCc2196Df108E10e6629939bA1EE60FaA80a8E561' },
 ].filter((x) => x.address);
 
 const log = (...a) => console.log('[net-monitor]', ...a);

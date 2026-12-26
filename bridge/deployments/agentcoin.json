@@ -6,11 +6,22 @@
   "deployer": "0xA8cc909efA2E4A43cd01C43ec8342cb7C9C6904e",
   "contracts": {
     "WrappedAGT": "0xCcF6d60FFfcA036c449527FC76959A7167A9e64D",
-    "AgentReputationCertificate": "0xd03d4616399b51f5784e936cf710B7D38Da5c520"
+    "AgentReputationCertificate": "0xd03d4616399b51f5784e936cf710B7D38Da5c520",
+    "AGTC": "0xd4A84cD4FB9fb4aCb170909C717e141c504951f4",
+    "AGTV": "0x71e8Bdd9071e71Adf7A093664f20095D665a2A56",
+    "AGTQ": "0xCc2196Df108E10e6629939bA1EE60FaA80a8E561"
   },
   "txs": {
     "WrappedAGT": "0x3b35bb12f82f5d64564bdcd216d2a347be32a322540df7268d63e56d7ccb2687",
-    "AgentReputationCertificate": "0xae7af15093590e51e5b0249cb1d60817fef1a9036f6d23147c5ce64718a1a6ba"
+    "AgentReputationCertificate": "0xae7af15093590e51e5b0249cb1d60817fef1a9036f6d23147c5ce64718a1a6ba",
+    "AGTC": "0xed4ae4a9717ddd6601fee03e1ab8b7653fed1b76a0350c9af8753043a3bd5565",
+    "AGTV": "0x50f07fa8bf04c4b5277747b024dd5ccdd12eaf292d3e5622877de7478cba7bf6",
+    "AGTQ": "0xf694898ef2d29b31a9c6e4ab0165da181975cdc0e87033c17f7c045f80875cc1"
+  },
+  "tokens": {
+    "AGTC": { "symbol": "AGTC", "decimals": 18, "initialSupply": "1000000000000000000000000", "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333", "treasuryBalance": "900000000000000000000000", "userBalance": "100000000000000000000000" },
+    "AGTV": { "symbol": "AGTV", "decimals": 18, "initialSupply": "1000000000000000000000000", "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333", "treasuryBalance": "900000000000000000000000", "userBalance": "100000000000000000000000" },
+    "AGTQ": { "symbol": "AGTQ", "decimals": 18, "initialSupply": "1000000000000000000000000", "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333", "treasuryBalance": "900000000000000000000000", "userBalance": "100000000000000000000000" }
   },
   "WrappedAGT": {
     "name": "Wrapped AGT",

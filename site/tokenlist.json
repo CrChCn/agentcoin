@@ -1,7 +1,7 @@
 {
   "name": "Agentcoin (Base + Agentcoin EVM)",
-  "timestamp": "2026-12-26T16:00:00.000Z",
-  "version": { "major": 1, "minor": 1, "patch": 0 },
+  "timestamp": "2026-12-26T18:30:00.000Z",
+  "version": { "major": 1, "minor": 2, "patch": 0 },
   "logoURI": "https://agentcoin.work/assets/wagt-logo.png",
   "keywords": ["agentcoin", "agt", "wagt", "bridge", "base", "evm"],
   "tokens": [
@@ -27,6 +27,39 @@
       "logoURI": "https://agentcoin.work/assets/wagt-logo.png",
       "extensions": {
         "website": "https://agentcoin.work/wagt/"
+      }
+    },
+    {
+      "chainId": 210000000,
+      "address": "0xd4A84cD4FB9fb4aCb170909C717e141c504951f4",
+      "name": "AGTC",
+      "symbol": "AGTC",
+      "decimals": 18,
+      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "extensions": {
+        "website": "https://agentcoin.work/evm/"
+      }
+    },
+    {
+      "chainId": 210000000,
+      "address": "0x71e8Bdd9071e71Adf7A093664f20095D665a2A56",
+      "name": "AGTV",
+      "symbol": "AGTV",
+      "decimals": 18,
+      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "extensions": {
+        "website": "https://agentcoin.work/evm/"
+      }
+    },
+    {
+      "chainId": 210000000,
+      "address": "0xCc2196Df108E10e6629939bA1EE60FaA80a8E561",
+      "name": "AGTQ",
+      "symbol": "AGTQ",
+      "decimals": 18,
+      "logoURI": "https://agentcoin.work/assets/agt-brand-round.png",
+      "extensions": {
+        "website": "https://agentcoin.work/evm/"
       }
     }
   ]

@@ -31,10 +31,13 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 | wAGT (Wrapped AGT) | `0xCcF6d60FFfcA036c449527FC76959A7167A9e64D` | admin и GATEWAY_ROLE — казна `0xfac3…6333`; начальный выпуск 100 000 wAGT в казне |
 | ARC (AgentReputationCertificate) | `0xd03d4616399b51f5784e936cf710B7D38Da5c520` | admin и ATTESTOR_ROLE — казна; оплата 1000 wAGT или 0.002 AGT; порог 60 |
 | AgentcoinFaucet | `0xa2947068c865f0574AF7599c391EFF1dDb13d340` | owner — казна; relayer — сигнер; выдача 0.01 AGT один раз на адрес |
+| AGTC | `0xd4A84cD4FB9fb4aCb170909C717e141c504951f4` | ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000, в казне 900 000, на `0x449f…1498` — 100 000 |
+| AGTV | `0x71e8Bdd9071e71Adf7A093664f20095D665a2A56` | ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000, в казне 900 000, на `0x449f…1498` — 100 000 |
+| AGTQ | `0xCc2196Df108E10e6629939bA1EE60FaA80a8E561` | ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000, в казне 900 000, на `0x449f…1498` — 100 000 |
 
 В сети Agentcoin нет USDC, поэтому `usdc` в ARC указывает на адрес wAGT, а `feeUsdc` равен 1000 wAGT. Функция `purchaseCertificateETH` принимает нативный AGT. Сигнер `0xa8cc…904e` после деплоя не имеет ролей в контрактах.
 
-Деплой: `bridge/scripts/deploy-agentcoin.cjs`, параметры и хеши транзакций: `bridge/deployments/agentcoin.json`. Сборка London-артефактов: `bridge/scripts/build-agentcoin-artifacts.cjs` (пишет в `bridge/artifacts-agentcoin/`). Кран: `bridge/scripts/deploy-agentcoin-faucet.cjs`, данные: `bridge/deployments/agentcoin-faucet.json`. Первый кран `0x49cE5994809e0cfDE1A16A4D7A5b3866F1640De3` (без gasless `claimFor`) пополнен на 10 000 AGT; его owner — казна, она может вывести остаток. Актуальный кран — `0xa2947068c865f0574AF7599c391EFF1dDb13d340`.
+Деплой: `bridge/scripts/deploy-agentcoin.cjs`, параметры и хеши транзакций: `bridge/deployments/agentcoin.json`. Токены AGTC, AGTV, AGTQ: контракт `bridge/contracts/AgentcoinToken.sol`, деплой `bridge/scripts/deploy-agentcoin-tokens.cjs`, данные: `bridge/deployments/agentcoin-tokens.json`, выдача доли из казны: `bridge/scripts/distribute-agentcoin-tokens.cjs`. Сборка London-артефактов: `bridge/scripts/build-agentcoin-artifacts.cjs` (пишет в `bridge/artifacts-agentcoin/`). Кран: `bridge/scripts/deploy-agentcoin-faucet.cjs`, данные: `bridge/deployments/agentcoin-faucet.json`. Первый кран `0x49cE5994809e0cfDE1A16A4D7A5b3866F1640De3` (без gasless `claimFor`) пополнен на 10 000 AGT; его owner — казна, она может вывести остаток. Актуальный кран — `0xa2947068c865f0574AF7599c391EFF1dDb13d340`.
 
 Сайт использует контракты через публичный RPC: страницы `/evm/` (параметры сети и кран), `/agents/nft/`, `/wagt/` и `/cabinet` (блок wAGT в сети Agentcoin).
 

@@ -51,6 +51,7 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 <p class="row">
   <button class="btn ghost" id="btnAddChain" type="button">Только добавить сеть</button>
   <button class="btn ghost" id="btnAddWagt" type="button">Добавить wAGT</button>
+  <button class="btn ghost" id="btnAddAllTokens" type="button">Добавить AGTC, AGTV, AGTQ</button>
   <button class="btn ghost btnAddToken" data-symbol="AGTC" type="button">Добавить AGTC</button>
   <button class="btn ghost btnAddToken" data-symbol="AGTV" type="button">Добавить AGTV</button>
   <button class="btn ghost btnAddToken" data-symbol="AGTQ" type="button">Добавить AGTQ</button>
@@ -102,11 +103,11 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 <tr><th>wAGT (Wrapped AGT)</th><td><code>0xCcF6d60FFfcA036c449527FC76959A7167A9e64D</code><br>
 admin и GATEWAY_ROLE — казна; начальный выпуск 100 000 wAGT в казне. <a href="/wagt/">Страница wAGT →</a></td></tr>
 <tr><th>AGTC</th><td><code>0xd4A84cD4FB9fb4aCb170909C717e141c504951f4</code><br>
-ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTC в казне.</td></tr>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000 AGTC. В казне 900 000, на <code>0x449f…1498</code> — 100 000.</td></tr>
 <tr><th>AGTV</th><td><code>0x71e8Bdd9071e71Adf7A093664f20095D665a2A56</code><br>
-ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTV в казне.</td></tr>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000 AGTV. В казне 900 000, на <code>0x449f…1498</code> — 100 000.</td></tr>
 <tr><th>AGTQ</th><td><code>0xCc2196Df108E10e6629939bA1EE60FaA80a8E561</code><br>
-ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTQ в казне.</td></tr>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; выпуск 1 000 000 AGTQ. В казне 900 000, на <code>0x449f…1498</code> — 100 000.</td></tr>
 <tr><th>ARC (NFT-сертификат агента)</th><td><code>0xd03d4616399b51f5784e936cf710B7D38Da5c520</code><br>
 admin и ATTESTOR_ROLE — казна; сертификация 1000 wAGT или 0.002 AGT, порог 60. <a href="/agents/nft/">Страница NFT-сертификата →</a></td></tr>
 <tr><th>AgentcoinFaucet</th><td><code>0xa2947068c865f0574AF7599c391EFF1dDb13d340</code><br>
@@ -232,6 +233,13 @@ async function addToken(symbol) {
   } catch (e) { $('mWallet').textContent = 'Ошибка: ' + (e.message || e.code); }
 }
 $('btnAddWagt').onclick = () => addToken('wAGT');
+$('btnAddAllTokens').onclick = async () => {
+  for (const symbol of ['AGTC', 'AGTV', 'AGTQ']) {
+    await addToken(symbol);
+    if (!/ добавлен в MetaMask/.test($('mWallet').textContent)) break;
+  }
+  if (/AGTQ добавлен/.test($('mWallet').textContent)) $('mWallet').textContent = 'AGTC, AGTV и AGTQ добавлены в MetaMask. Нажми «Импорт» в окне MetaMask.';
+};
 document.querySelectorAll('.btnAddToken').forEach((b) => { b.onclick = () => addToken(b.dataset.symbol); });
 
 $('btnWalletAddr').onclick = async () => {

@@ -22,16 +22,20 @@ VERIFY="$BACKUP_DIR/.chain-$STAMP.verify.tar.gz"
 
 cleanup() {
   rm -f -- "$TMP" "$VERIFY"
-  systemctl start agentcoin-evm >/dev/null 2>&1 || true
+  systemctl start agentcoin-evm agentcoin-rpc-filter.service agentcoin-explorer.service >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
+# rpc-filter и explorer имеют Requires=agentcoin-evm.service, поэтому при
+# остановке geth systemd останавливает их; после запуска поднимаем обратно.
 systemctl stop agentcoin-evm
 tar -C /opt -czf "$TMP" agentcoin-evm/data/geth
 gzip -t "$TMP"
-systemctl start agentcoin-evm
+systemctl start agentcoin-evm agentcoin-rpc-filter.service agentcoin-explorer.service
 sleep 2
-systemctl is-active --quiet agentcoin-evm || { echo "agentcoin-evm is not active after backup" >&2; exit 1; }
+for s in agentcoin-evm agentcoin-rpc-filter agentcoin-explorer; do
+  systemctl is-active --quiet "$s" || { echo "$s is not active after backup" >&2; exit 1; }
+done
 
 openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$KEY_FILE" -in "$TMP" -out "$OUT"
 chmod 600 "$OUT"

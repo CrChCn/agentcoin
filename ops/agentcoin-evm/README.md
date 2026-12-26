@@ -231,7 +231,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now agentcoin-faucet-rel
 На сервере включены два таймера:
 
 - `agentcoin-backup.timer` — каждый день в 03:30 UTC (со случайной задержкой до 30 минут): ключи EVM, `genesis.json`, keystore, конфиг и ключи IPFS в `/var/backups/agentcoin-evm/agentcoin-evm-keys-*.tar.gz.enc`; хранятся последние 30 копий. Сервисы не останавливаются. Проверка восстановления: `/opt/agentcoin-evm/agentcoin-restore-check.sh`.
-- `agentcoin-chain-backup.timer` — каждое воскресенье в 04:00 UTC: `data/geth` в `agentcoin-evm-chain-*.tar.gz.enc`; хранятся 4 копии. geth останавливается на время копирования (обычно 1–2 секунды), затем запускается; скрипт проверяет gzip, шифрование и расшифровку.
+- `agentcoin-chain-backup.timer` — каждое воскресенье в 04:00 UTC: `data/geth` в `agentcoin-evm-chain-*.tar.gz.enc`; хранятся 4 копии. geth останавливается на время копирования (обычно 1–2 секунды), затем запускается; скрипт проверяет gzip, шифрование и расшифровку. Так как `agentcoin-rpc-filter` и `agentcoin-explorer` имеют `Requires=agentcoin-evm.service`, скрипт после запуска geth поднимает и их, и проверяет, что все три сервиса активны.
 
 Архивы шифруются OpenSSL AES-256-CBC с PBKDF2. Ключ — `/root/.config/agentcoin-evm-backup/passphrase` (root, `chmod 600`). Его нужно скопировать offline отдельно от сервера; в git, чат и рядом с архивом не класть. Подробнее: [KEY-BACKUP.md](./KEY-BACKUP.md).
 

@@ -53,18 +53,28 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 </div>
 <p class="msg" id="globalMsg"></p>
 <button class="btn ghost" id="btnRefresh" type="button">Обновить</button>
+<button class="btn ghost" id="btnValidators" type="button">Валидаторы сети</button>
 <button class="btn alt" id="btnAddChain" type="button">Добавить сеть Agentcoin в MetaMask</button>
 <p class="msg" id="mWallet"></p>
 </div>
 
 <div class="card">
-<h2>Поиск по адресу, хэшу транзакции или номеру блока</h2>
+<h2>Поиск по адресу, хэшу транзакции, номеру блока или токену</h2>
 <form id="searchForm" class="searchrow">
-  <input id="q" placeholder="0x… — адрес (40 hex), хэш транзакции (64 hex) или номер блока" autocomplete="off" spellcheck="false" aria-label="Адрес, хэш транзакции или номер блока">
+  <input id="q" placeholder="0x… — адрес, хэш транзакции, номер блока или символ токена" autocomplete="off" spellcheck="false" aria-label="Адрес, хэш транзакции, номер блока или символ токена">
   <button class="btn" type="submit">Найти</button>
 </form>
-<p class="dim" style="font-size:12px">Примеры: <button type="button" class="link" data-addr="0xfac3b53E3529F0269D8fE6f820035C68Ce896333">казна</button> · <button type="button" class="link" data-addr="0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e">сигнер</button> · <button type="button" class="link" data-addr="0xCcF6d60FFfcA036c449527FC76959A7167A9e64D">контракт wAGT</button> · <button type="button" class="link" data-addr="0xd03d4616399b51f5784e936cf710B7D38Da5c520">контракт ARC</button> · <button type="button" class="link" data-addr="0xa2947068c865f0574AF7599c391EFF1dDb13d340">кран AGT</button> · <button type="button" class="link" data-tx="0x2c48332d5dad53160ec2b5cec5d3675470abd2f437fe330839e143e62f9cd5a8">деплой AGTC</button></p>
+<p class="dim" style="font-size:12px">Примеры: <button type="button" class="link" data-addr="0xfac3b53E3529F0269D8fE6f820035C68Ce896333">казна</button> · <button type="button" class="link" data-addr="0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e">сигнер</button> · <button type="button" class="link" data-token="0xccf6d60fffca036c449527fc76959a7167a9e64d">wAGT</button> · <button type="button" class="link" data-token="0xd4a84cd4fb9fb4acb170909c717e141c504951f4">AGTC</button> · <button type="button" class="link" data-token="0x71e8bdd9071e71adf7a093664f20095d665a2a56">AGTV</button> · <button type="button" class="link" data-token="0xcc2196df108e10e6629939ba1ee60faa80a8e561">AGTQ</button> · <button type="button" class="link" data-addr="0xd03d4616399b51f5784e936cf710B7D38Da5c520">контракт ARC</button> · <button type="button" class="link" data-addr="0xa2947068c865f0574AF7599c391EFF1dDb13d340">кран AGT</button> · <button type="button" class="link" data-tx="0x2c48332d5dad53160ec2b5cec5d3675470abd2f437fe330839e143e62f9cd5a8">деплой AGTC</button></p>
 <div id="addrResult"></div>
+</div>
+
+<div class="card">
+<h2>Ожидают подтверждения</h2>
+<div class="tablewrap">
+<table><thead><tr><th>Хеш</th><th>От</th><th>Кому</th><th>AGT</th><th>Nonce</th><th>Состояние</th></tr></thead>
+<tbody id="pendingBody"><tr><td colspan="6" class="dim">Загрузка…</td></tr></tbody></table>
+</div>
+<p class="dim" style="font-size:12px" id="pendingNote"></p>
 </div>
 
 <div class="card">
@@ -104,6 +114,13 @@ const addrLink = (a) => (!a ? '—' : '<button type="button" class="link" data-a
 const txStatus = (s) => (s === '0x1' ? '<span class="ok">OK</span>' : s === '0x0' ? '<span class="warn">ошибка</span>' : '—');
 const txLink = (h) => (!h ? '—' : '<button type="button" class="link" data-tx="' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h, 12)) + '</button>');
 const blockLink = (n) => (n != null ? '<button type="button" class="link" data-block="' + esc(n) + '">#' + esc(n) + '</button>' : '—');
+const tokenLink = (addr, label) => (addr ? '<button type="button" class="link" data-token="' + esc(addr) + '" title="' + esc(addr) + '">' + esc(label || short(addr)) + '</button>' : '—');
+const SYMBOL_TO_TOKEN = {
+  wagt: '0xccf6d60fffca036c449527fc76959a7167a9e64d',
+  agtc: '0xd4a84cd4fb9fb4acb170909c717e141c504951f4',
+  agtv: '0x71e8bdd9071e71adf7a093664f20095d665a2a56',
+  agtq: '0xcc2196df108e10e6629939ba1ee60faa80a8e561',
+};
 const CHAIN_ID = '0xc845880';
 const RPC_URL = 'https://agentcoin.work/rpc';
 const CHAIN_ICON = 'https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq';
@@ -226,7 +243,37 @@ async function loadTxs() {
     : 'Индекс блоков ' + j.indexedFrom + '–' + j.indexedTo + '.';
 }
 
+async function loadPending() {
+  const body = $('pendingBody');
+  const note = $('pendingNote');
+  try {
+    const j = await api('/pending');
+    const list = j.pending || [];
+    note.className = j.error ? 'msg warn' : 'msg dim';
+    note.textContent = j.error || ('Транзакции из очереди ноды, ещё не попавшие в блок. Высота сети: #' + (j.head >= 0 ? fmtInt(j.head) : '—') + '. Список обновляется каждые 5 секунд.');
+    if (!list.length) {
+      body.innerHTML = '<tr><td colspan="6" class="dim">Очередь пуста.</td></tr>';
+      return;
+    }
+    body.innerHTML = list.map((tx) =>
+      '<tr>' +
+      '<td>' + txLink(tx.hash) + '</td>' +
+      '<td>' + addrLink(tx.from) + '</td>' +
+      '<td>' + (tx.to ? addrLink(tx.to) : '<span class="dim">создание контракта</span>') + '</td>' +
+      '<td>' + fmtAgt(tx.value) + '</td>' +
+      '<td>' + fmtInt(tx.nonce) + '</td>' +
+      '<td>' + (tx.state === 'pending' ? '<span class="ok">готовится к блоку</span>' : '<span class="dim">ждёт своей очереди (nonce)</span>') + '</td>' +
+      '</tr>'
+    ).join('');
+  } catch (e) {
+    body.innerHTML = '<tr><td colspan="6" class="dim">—</td></tr>';
+    note.className = 'msg warn';
+    note.textContent = 'Очередь недоступна: ' + e.message;
+  }
+}
+
 let retryTimer = null;
+let txPollTimer = null;
 async function refreshAll() {
   try {
     const status = await loadStatus();
@@ -254,6 +301,15 @@ function addressFromPath() {
 function blockFromPath() {
   const m = location.pathname.match(/^\/explorer\/block\/(\d+)\/?$/);
   return m ? m[1] : null;
+}
+
+function tokenFromPath() {
+  const m = location.pathname.match(/^\/explorer\/token\/(0x[0-9a-fA-F]{40})\/?$/);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function validatorsFromPath() {
+  return /^\/explorer\/validators\/?$/.test(location.pathname);
 }
 
 function describeLog(d) {
@@ -319,7 +375,7 @@ function renderTx(j) {
   out.innerHTML =
     '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
       '<h3 style="color:#ffd75e;font-size:1em;margin:0">Транзакция</h3>' +
-      '<span class="pill">' + txStatus(t.status) + '</span>' +
+      '<span class="pill">' + (t.pending ? 'в очереди' : txStatus(t.status)) + '</span>' +
       '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +
     '</div>' +
     '<div style="margin-top:8px"><code>' + esc(t.hash) + '</code></div>' +
@@ -347,29 +403,40 @@ function renderTx(j) {
     '<p class="dim" style="font-size:12px">Данные транзакции прочитаны из сети Agentcoin сейчас.</p>';
   const back = $('btnBackToExplorer');
   if (back) back.addEventListener('click', goHome);
+  if (txPollTimer) clearTimeout(txPollTimer);
+  if (t.pending || (j.confirmations ?? 0) < 6) {
+    txPollTimer = setTimeout(() => searchTx(t.hash, { poll: true }), 4000);
+  }
 }
 
 async function searchTx(hash, opts = {}) {
   const out = $('addrResult');
   const h = String(hash || '').trim().toLowerCase();
+  if (opts.poll && txHashFromPath() !== h) return;
   if (!/^0x[0-9a-f]{64}$/.test(h)) {
     out.innerHTML = '<p class="warn">Нужен 0x-хэш транзакции из 64 hex-символов.</p>';
     return;
   }
-  $('q').value = h;
-  if (!opts.fromRoute) {
-    try { history.pushState({ tx: h }, '', '/explorer/tx/' + h); } catch {}
+  if (!opts.poll) {
+    if (txPollTimer) clearTimeout(txPollTimer);
+    $('q').value = h;
+    if (!opts.fromRoute) {
+      try { history.pushState({ tx: h }, '', '/explorer/tx/' + h); } catch {}
+    }
+    out.innerHTML = '<p class="dim">Ищу транзакцию…</p>';
   }
-  out.innerHTML = '<p class="dim">Ищу транзакцию…</p>';
   try {
     const j = await api('/tx/' + encodeURIComponent(h));
+    if (opts.poll && txHashFromPath() !== h) return;
     renderTx(j);
   } catch (e) {
-    out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+    if (!opts.poll) out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+    else txPollTimer = setTimeout(() => searchTx(h, { poll: true }), 4000);
   }
 }
 
 function goHome() {
+  if (txPollTimer) clearTimeout(txPollTimer);
   try { history.pushState({}, '', '/explorer/'); } catch {}
   $('addrResult').innerHTML = '';
   $('q').value = '';
@@ -379,6 +446,7 @@ function doSearch() {
   const q = $('q').value.trim();
   if (/^0x[0-9a-fA-F]{64}$/.test(q)) { searchTx(q); return; }
   if (/^#?\d+$/.test(q)) { searchBlock(q.replace('#', '')); return; }
+  if (SYMBOL_TO_TOKEN[q.toLowerCase()]) { searchToken(SYMBOL_TO_TOKEN[q.toLowerCase()]); return; }
   searchAddress();
 }
 
@@ -436,11 +504,137 @@ async function searchBlock(num, opts = {}) {
   }
 }
 
+function fmtShare(balanceWei, supplyWei) {
+  if (!supplyWei || BigInt(supplyWei) === 0n) return '—';
+  const scaled = (BigInt(balanceWei) * 100n * 10000n) / BigInt(supplyWei);
+  return (Number(scaled) / 10000).toLocaleString('ru-RU', { maximumFractionDigits: 4 }) + '%';
+}
+
+function renderToken(j) {
+  const t = j.token;
+  const out = $('addrResult');
+  const holders = t.holders || [];
+  const transfers = t.recentTransfers || [];
+  const holdersPart = holders.length
+    ? '<div class="tablewrap"><table><thead><tr><th>№</th><th>Адрес</th><th>Баланс</th><th>Доля от выпуска</th></tr></thead><tbody>' +
+      holders.map((h, i) =>
+        '<tr>' +
+        '<td>' + fmtInt(i + 1) + '</td>' +
+        '<td>' + addrLink(h.address) + ' <code>' + esc(h.address) + '</code></td>' +
+        '<td>' + fmtAgt(h.balanceWei) + ' ' + esc(t.symbol) + '</td>' +
+        '<td>' + fmtShare(h.balanceWei, t.totalSupply) + '</td>' +
+        '</tr>'
+      ).join('') + '</tbody></table></div>'
+    : '<p class="dim">Держателей в индексе пока нет.</p>';
+  const transfersPart = transfers.length
+    ? '<div class="tablewrap"><table><thead><tr><th>Транзакция</th><th>Блок</th><th>Время (UTC)</th><th>От</th><th>Кому</th><th>Сумма</th></tr></thead><tbody>' +
+      tokenTransferRows(transfers, null) + '</tbody></table></div>' +
+      (t.transferCount > transfers.length
+        ? '<p class="dim" style="font-size:12px">Показаны последние ' + fmtInt(transfers.length) + ' из ' + fmtInt(t.transferCount) + ' переводов.</p>'
+        : '')
+    : '<p class="dim">Переводов этого токена в индексе пока нет.</p>';
+  out.innerHTML =
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<h3 style="color:#ffd75e;font-size:1em;margin:0">Токен ' + esc(t.symbol) + (t.name && t.name !== t.symbol ? ' — ' + esc(t.name) : '') + '</h3>' +
+      '<span class="pill">ERC-20</span>' +
+      '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +
+    '</div>' +
+    '<div style="margin-top:8px"><code>' + esc(t.address) + '</code></div>' +
+    '<div class="stats">' +
+      '<div><b>Общий выпуск</b><span class="big">' + (t.totalSupply != null ? fmtAgt(t.totalSupply) + ' ' + esc(t.symbol) : '—') + '</span></div>' +
+      '<div><b>Держателей</b><span>' + fmtInt(t.holdersCount) + '</span></div>' +
+      '<div><b>Переводов в индексе</b><span>' + fmtInt(t.transferCount) + '</span></div>' +
+      '<div><b>Знаков после запятой</b><span>' + fmtInt(t.decimals) + '</span></div>' +
+    '</div>' +
+    '<h3 style="color:#ffd75e;font-size:1em;margin:14px 0 4px">Держатели</h3>' +
+    holdersPart +
+    '<h3 style="color:#ffd75e;font-size:1em;margin:14px 0 4px">Последние переводы</h3>' +
+    transfersPart +
+    '<p class="dim" style="font-size:12px">Выпуск и балансы прочитаны из сети сейчас. Держатели и переводы собраны из событий Transfer в индексе блоков ' + (j.indexedFrom ?? '—') + '–' + (j.indexedTo ?? '—') + '.</p>';
+  const back = $('btnBackToExplorer');
+  if (back) back.addEventListener('click', goHome);
+}
+
+async function searchToken(addr, opts = {}) {
+  const out = $('addrResult');
+  const a = String(addr || '').trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(a)) {
+    out.innerHTML = '<p class="warn">Нужен 0x-адрес токена из 40 hex-символов.</p>';
+    return;
+  }
+  if (txPollTimer) clearTimeout(txPollTimer);
+  $('q').value = a;
+  if (!opts.fromRoute) {
+    try { history.pushState({ token: a }, '', '/explorer/token/' + a); } catch {}
+  }
+  out.innerHTML = '<p class="dim">Загружаю токен…</p>';
+  try {
+    const j = await api('/token/' + encodeURIComponent(a));
+    if (tokenFromPath() !== a && !opts.fromRoute) return;
+    renderToken(j);
+  } catch (e) {
+    out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+  }
+}
+
+function renderValidators(j) {
+  const out = $('addrResult');
+  const signers = j.signers || [];
+  const vals = j.validators || [];
+  const rows = vals.length
+    ? '<div class="tablewrap"><table><thead><tr><th>Адрес</th><th>Блоков в окне</th><th>Доля</th><th>Последний блок</th><th>Его время (UTC)</th></tr></thead><tbody>' +
+      vals.map((v) =>
+        '<tr>' +
+        '<td>' + addrLink(v.address) + ' <code>' + esc(v.address) + '</code>' + (signers.includes(v.address) ? '' : ' <span class="pill">не в списке сигнеров</span>') + '</td>' +
+        '<td>' + fmtInt(v.blocks) + '</td>' +
+        '<td>' + (j.windowBlocks ? (v.blocks * 100 / j.windowBlocks).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + '%' : '—') + '</td>' +
+        '<td>' + blockLink(v.lastBlock) + '</td>' +
+        '<td>' + utc(v.lastTimestamp) + '</td>' +
+        '</tr>'
+      ).join('') + '</tbody></table></div>'
+    : '<p class="dim">В индексе пока нет блоков.</p>';
+  out.innerHTML =
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<h3 style="color:#ffd75e;font-size:1em;margin:0">Валидаторы (сигнеры) сети Agentcoin</h3>' +
+      '<span class="pill">Clique</span>' +
+      '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +
+    '</div>' +
+    '<div class="stats">' +
+      '<div><b>Сигнеров сейчас</b><span class="big">' + fmtInt(signers.length) + '</span></div>' +
+      '<div><b>Блоков в окне</b><span>' + fmtInt(j.windowBlocks) + '</span></div>' +
+      '<div><b>Окно блоков</b><span>' + (j.windowBlocks ? '#' + fmtInt(j.windowFrom) + ' – #' + fmtInt(j.windowTo) : '—') + '</span></div>' +
+      '<div><b>Высота сети</b><span>' + (j.head >= 0 ? '#' + fmtInt(j.head) : '—') + '</span></div>' +
+    '</div>' +
+    '<h3 style="color:#ffd75e;font-size:1em;margin:14px 0 4px">Кто добывал блоки (последние ' + fmtInt(j.windowBlocks) + ')</h3>' +
+    rows +
+    (j.unknownBlocks ? '<p class="warn" style="margin-top:8px">' + fmtInt(j.unknownBlocks) + ' блоков окна не удалось привязать к сигнеру: в Clique поле автора блока пустое, а сигнеров больше одного.</p>' : '') +
+    (j.signersError ? '<p class="warn" style="margin-top:8px">Список сигнеров из сети не прочитан: ' + esc(j.signersError) + '</p>' : '') +
+    '<p class="dim" style="font-size:12px">Список сигнеров — вызов clique_getSigners из сети. Блоки — из индекса обозревателя. Если сигнер один, сеть зависит от одного ключа.</p>';
+  const back = $('btnBackToExplorer');
+  if (back) back.addEventListener('click', goHome);
+}
+
+async function searchValidators(opts = {}) {
+  const out = $('addrResult');
+  if (txPollTimer) clearTimeout(txPollTimer);
+  $('q').value = '';
+  if (!opts.fromRoute) {
+    try { history.pushState({}, '', '/explorer/validators'); } catch {}
+  }
+  out.innerHTML = '<p class="dim">Загружаю валидаторов…</p>';
+  try {
+    const j = await api('/validators');
+    renderValidators(j);
+  } catch (e) {
+    out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+  }
+}
+
 function tokenRows(list) {
   if (!list || !list.length) return '';
   return '<div class="tablewrap"><table><thead><tr><th>Токен</th><th>Контракт</th><th>Баланс</th></tr></thead><tbody>' +
     list.map((t) => '<tr>' +
-      '<td><b>' + esc(t.symbol) + '</b>' + (t.name && t.name !== t.symbol ? ' <span class="dim">' + esc(t.name) + '</span>' : '') + '</td>' +
+      '<td>' + tokenLink(t.address, t.symbol) + (t.name && t.name !== t.symbol ? ' <span class="dim">' + esc(t.name) + '</span>' : '') + '</td>' +
       '<td>' + addrLink(t.address) + '</td>' +
       '<td>' + (t.balanceWei != null ? fmtAgt(t.balanceWei) + ' ' + esc(t.symbol) : '—') + '</td>' +
       '</tr>').join('') +
@@ -529,6 +723,8 @@ document.addEventListener('click', (ev) => {
   if (txb) { searchTx(txb.getAttribute('data-tx') || ''); return; }
   const blb = ev.target.closest('[data-block]');
   if (blb) { searchBlock(blb.getAttribute('data-block') || ''); return; }
+  const tokb = ev.target.closest('[data-token]');
+  if (tokb) { searchToken(tokb.getAttribute('data-token') || ''); return; }
   const b = ev.target.closest('[data-addr]');
   if (!b) return;
   $('q').value = b.getAttribute('data-addr') || '';
@@ -540,11 +736,15 @@ window.addEventListener('popstate', () => {
   if (h) { searchTx(h, { fromRoute: true }); return; }
   const bl = blockFromPath();
   if (bl) { searchBlock(bl, { fromRoute: true }); return; }
+  const tk = tokenFromPath();
+  if (tk) { searchToken(tk, { fromRoute: true }); return; }
+  if (validatorsFromPath()) { searchValidators({ fromRoute: true }); return; }
   const a = addressFromPath();
   if (a) { $('q').value = a; searchAddress({ fromRoute: true }); return; }
   $('addrResult').innerHTML = '';
   $('q').value = '';
 });
+$('btnValidators').addEventListener('click', () => searchValidators());
 $('btnAddChain').addEventListener('click', async () => {
   try {
     $('mWallet').className = 'msg dim';
@@ -565,12 +765,17 @@ $('btnMoreBlocks').addEventListener('click', async () => {
 });
 refreshAll();
 setInterval(refreshAll, 10000);
+loadPending();
+setInterval(loadPending, 5000);
 {
   const initialTx = txHashFromPath();
   const initialBlock = blockFromPath();
+  const initialToken = tokenFromPath();
   const initialAddr = addressFromPath();
   if (initialTx) searchTx(initialTx, { fromRoute: true });
   else if (initialBlock) searchBlock(initialBlock, { fromRoute: true });
+  else if (initialToken) searchToken(initialToken, { fromRoute: true });
+  else if (validatorsFromPath()) searchValidators({ fromRoute: true });
   else if (initialAddr) { $('q').value = initialAddr; searchAddress({ fromRoute: true }); }
 }
 </script>

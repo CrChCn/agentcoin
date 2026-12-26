@@ -413,6 +413,54 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, n));
 }
 
+function tokenHolderCount(addr) {
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  const net = new Map();
+  for (const t of tokenTransfers) {
+    if (t.tokenAddress !== addr) continue;
+    const amt = BigInt(t.amount || '0');
+    if (t.from) net.set(t.from, (net.get(t.from) || 0n) - amt);
+    if (t.to) net.set(t.to, (net.get(t.to) || 0n) + amt);
+  }
+  let count = 0;
+  for (const [a, b] of net.entries()) {
+    if (a !== ZERO && b > 0n) count++;
+  }
+  return count;
+}
+
+async function fetchPendingTxs() {
+  let content;
+  try {
+    content = await rpc('txpool_content');
+  } catch (e) {
+    return { error: 'не удалось прочитать очередь транзакций: ' + (e.message || e), list: [] };
+  }
+  const list = [];
+  const buckets = [['pending', (content && content.pending) || {}], ['queued', (content && content.queued) || {}]];
+  for (const [state, bucket] of buckets) {
+    for (const [from, byNonce] of Object.entries(bucket || {})) {
+      for (const [nonce, tx] of Object.entries(byNonce || {})) {
+        if (!tx || list.length >= 100) continue;
+        const input = typeof tx.input === 'string' ? tx.input : '0x';
+        list.push({
+          hash: String(tx.hash || '').toLowerCase(),
+          from: String(tx.from || from || '').toLowerCase(),
+          to: tx.to ? String(tx.to).toLowerCase() : null,
+          value: tx.value || '0x0',
+          nonce: Number(BigInt(tx.nonce || nonce || '0x0')),
+          gas: tx.gas || null,
+          gasPrice: tx.gasPrice || null,
+          inputSize: Math.max(0, (input.length - 2) / 2),
+          state,
+        });
+      }
+    }
+  }
+  list.sort((a, b) => (a.state === b.state ? 0 : a.state === 'pending' ? -1 : 1) || b.nonce - a.nonce);
+  return { error: null, list };
+}
+
 async function fetchAddressTransfers(address, padAddr) {
   const tokenAddrs = TOKENS.map((t) => t.address);
   let logs = [];
@@ -515,7 +563,127 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/api/explorer/tokens') {
-      return sendJson(res, 200, { ok: true, chainId: chainId ?? 210000000, tokens: TOKENS });
+      const tokens = await Promise.all(TOKENS.map(async (t) => {
+        let totalSupply = null;
+        try {
+          const out = await rpc('eth_call', [{ to: t.address, data: '0x18160ddd' }, 'latest']);
+          if (typeof out === 'string' && /^0x[0-9a-fA-F]+$/.test(out)) totalSupply = BigInt(out).toString();
+        } catch {}
+        return { ...t, totalSupply, holdersCount: tokenHolderCount(t.address) };
+      }));
+      return sendJson(res, 200, { ok: true, chainId: chainId ?? 210000000, tokens });
+    }
+
+    if (url.pathname === '/api/explorer/token' || url.pathname.startsWith('/api/explorer/token/')) {
+      const pathAddr = url.pathname.startsWith('/api/explorer/token/')
+        ? url.pathname.slice('/api/explorer/token/'.length)
+        : '';
+      const rawAddr = url.searchParams.get('address') || pathAddr;
+      const addr = decodeURIComponent(String(rawAddr || '')).trim().toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(addr)) return sendJson(res, 400, { ok: false, error: 'Нужен 0x-адрес токена из 40 hex-символов' });
+      const token = TOKEN_BY_ADDR.get(addr);
+      if (!token) return sendJson(res, 404, { ok: false, error: 'токен не найден в списке токенов сети Agentcoin' });
+      const padAddr = addr.slice(2);
+      let totalSupply = null;
+      try {
+        const out = await rpc('eth_call', [{ to: addr, data: '0x18160ddd' }, 'latest']);
+        if (typeof out === 'string' && /^0x[0-9a-fA-F]+$/.test(out)) totalSupply = BigInt(out).toString();
+      } catch {}
+      const allTransfers = tokenTransfers.filter((t) => t.tokenAddress === addr);
+      const net = new Map();
+      for (const t of allTransfers) {
+        const amt = BigInt(t.amount || '0');
+        if (t.from) net.set(t.from, (net.get(t.from) || 0n) - amt);
+        if (t.to) net.set(t.to, (net.get(t.to) || 0n) + amt);
+      }
+      const ZERO = '0x0000000000000000000000000000000000000000';
+      const candidates = [...net.entries()].filter(([a, b]) => a !== ZERO && b > 0n).map(([a]) => a);
+      const balances = await mapLimit(candidates, 8, async (a) => {
+        try {
+          const out = await rpc('eth_call', [{ to: addr, data: '0x70a08231' + a.slice(2).padStart(64, '0') }, 'latest']);
+          const ok = typeof out === 'string' && /^0x[0-9a-fA-F]+$/.test(out);
+          return { address: a, balanceWei: ok ? BigInt(out).toString() : null };
+        } catch {
+          return { address: a, balanceWei: null };
+        }
+      });
+      const holders = balances
+        .filter((h) => h.balanceWei !== null && BigInt(h.balanceWei) > 0n)
+        .sort((a, b) => (BigInt(b.balanceWei) > BigInt(a.balanceWei) ? 1 : BigInt(b.balanceWei) < BigInt(a.balanceWei) ? -1 : 0));
+      return sendJson(res, 200, {
+        ok: true,
+        token: {
+          ...token,
+          totalSupply,
+          holdersCount: holders.length,
+          transferCount: allTransfers.length,
+          holders: holders.slice(0, 100),
+          recentTransfers: allTransfers.slice(0, 100),
+        },
+        indexedFrom,
+        indexedTo,
+      });
+    }
+
+    if (url.pathname === '/api/explorer/pending') {
+      const info = await fetchPendingTxs();
+      return sendJson(res, 200, { ok: true, head, pending: info.list, error: info.error });
+    }
+
+    if (url.pathname === '/api/explorer/validators') {
+      let signers = [];
+      let signersError = null;
+      try {
+        const r = await rpc('clique_getSigners', ['latest']);
+        if (Array.isArray(r)) signers = r.map((a) => String(a).toLowerCase());
+      } catch (e) {
+        signersError = e.message || String(e);
+      }
+      const windowBlocks = 200;
+      const to = indexedTo ?? head;
+      const from = to != null ? Math.max(indexedFrom ?? 0, to - windowBlocks + 1) : 0;
+      // В Clique поле coinbase (miner) у блока нулевое: подписанта в заголовке нет.
+      // Если сигнер один, все блоки окна принадлежат ему; при нескольких сигнерах
+      // без поля miner блоки остаются нераспределёнными.
+      const ZERO = '0x0000000000000000000000000000000000000000';
+      const soleSigner = signers.length === 1 ? signers[0] : null;
+      const stats = new Map();
+      let unknownBlocks = 0;
+      for (let n = from; n <= to; n++) {
+        const b = blocks.get(n);
+        if (!b) continue;
+        const author = b.miner && b.miner !== ZERO ? b.miner : soleSigner;
+        if (!author) {
+          unknownBlocks++;
+          continue;
+        }
+        let s = stats.get(author);
+        if (!s) {
+          s = { address: author, blocks: 0, lastBlock: null, lastTimestamp: null, fromMiner: !!(b.miner && b.miner !== ZERO) };
+          stats.set(author, s);
+        }
+        s.blocks++;
+        if (s.lastBlock === null || b.number > s.lastBlock) {
+          s.lastBlock = b.number;
+          s.lastTimestamp = b.timestamp;
+        }
+        if (!signers.includes(author) && b.miner && b.miner !== ZERO) signers.push(author);
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        chainId: chainId ?? 210000000,
+        head,
+        signers,
+        signersError,
+        validators: [...stats.values()].sort((a, b) => b.blocks - a.blocks),
+        unknownBlocks,
+        blockAuthorFromMiner: [...stats.values()].some((s) => s.fromMiner),
+        windowFrom: from,
+        windowTo: to,
+        windowBlocks: Math.max(0, to - from + 1),
+        indexedFrom,
+        indexedTo,
+      });
     }
 
     if (url.pathname === '/api/explorer/blocks') {
@@ -677,6 +845,7 @@ const server = http.createServer(async (req, res) => {
           to: raw.to ? String(raw.to).toLowerCase() : null,
           value: raw.value || '0x0',
           timestamp,
+          pending: !raw.blockNumber,
           status: receipt ? receipt.status : null,
           nonce: raw.nonce ? Number(BigInt(raw.nonce)) : null,
           gas: raw.gas || null,

@@ -53,12 +53,14 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 </div>
 <p class="msg" id="globalMsg"></p>
 <button class="btn ghost" id="btnRefresh" type="button">Обновить</button>
+<button class="btn alt" id="btnAddChain" type="button">Добавить сеть Agentcoin в MetaMask</button>
+<p class="msg" id="mWallet"></p>
 </div>
 
 <div class="card">
-<h2>Поиск по адресу или хэшу транзакции</h2>
+<h2>Поиск по адресу, хэшу транзакции или номеру блока</h2>
 <form id="searchForm" class="searchrow">
-  <input id="q" placeholder="0x… — адрес (40 hex) или хэш транзакции (64 hex)" autocomplete="off" spellcheck="false" aria-label="Адрес или хэш транзакции">
+  <input id="q" placeholder="0x… — адрес (40 hex), хэш транзакции (64 hex) или номер блока" autocomplete="off" spellcheck="false" aria-label="Адрес, хэш транзакции или номер блока">
   <button class="btn" type="submit">Найти</button>
 </form>
 <p class="dim" style="font-size:12px">Примеры: <button type="button" class="link" data-addr="0xfac3b53E3529F0269D8fE6f820035C68Ce896333">казна</button> · <button type="button" class="link" data-addr="0xa8cc909efa2e4a43cd01c43ec8342cb7c9c6904e">сигнер</button> · <button type="button" class="link" data-addr="0xCcF6d60FFfcA036c449527FC76959A7167A9e64D">контракт wAGT</button> · <button type="button" class="link" data-addr="0xd03d4616399b51f5784e936cf710B7D38Da5c520">контракт ARC</button> · <button type="button" class="link" data-addr="0xa2947068c865f0574AF7599c391EFF1dDb13d340">кран AGT</button> · <button type="button" class="link" data-tx="0x2c48332d5dad53160ec2b5cec5d3675470abd2f437fe330839e143e62f9cd5a8">деплой AGTC</button></p>
@@ -101,6 +103,30 @@ const fmtAgt = (weiStr) => {
 const addrLink = (a) => (!a ? '—' : '<button type="button" class="link" data-addr="' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</button>');
 const txStatus = (s) => (s === '0x1' ? '<span class="ok">OK</span>' : s === '0x0' ? '<span class="warn">ошибка</span>' : '—');
 const txLink = (h) => (!h ? '—' : '<button type="button" class="link" data-tx="' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h, 12)) + '</button>');
+const blockLink = (n) => (n != null ? '<button type="button" class="link" data-block="' + esc(n) + '">#' + esc(n) + '</button>' : '—');
+const CHAIN_ID = '0xc845880';
+const RPC_URL = 'https://agentcoin.work/rpc';
+const CHAIN_ICON = 'https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq';
+async function ensureChain() {
+  if (!window.ethereum) throw Error('MetaMask не найден. На компьютере установи расширение MetaMask, на телефоне открой страницу в браузере MetaMask.');
+  try {
+    await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN_ID }] });
+  } catch (e) {
+    if (e.code === 4902) {
+      await window.ethereum.request({
+        method: 'wallet_addEthereumChain',
+        params: [{
+          chainId: CHAIN_ID,
+          chainName: 'Agentcoin',
+          nativeCurrency: { name: 'AGT', symbol: 'AGT', decimals: 18 },
+          rpcUrls: [RPC_URL],
+          blockExplorerUrls: ['https://agentcoin.work/explorer/'],
+          iconUrls: [CHAIN_ICON],
+        }],
+      });
+    } else throw e;
+  }
+}
 const fmtGwei = (hex) => {
   if (!hex) return '—';
   try { return (Number(BigInt(hex)) / 1e9).toLocaleString('ru-RU', { maximumFractionDigits: 6 }) + ' gwei'; } catch { return '—'; }
@@ -121,7 +147,7 @@ function txRows(list) {
   return list.map((tx) =>
     '<tr>' +
     '<td>' + txLink(tx.hash) + '</td>' +
-    '<td>' + (tx.blockNumber != null ? '#' + tx.blockNumber : '—') + '</td>' +
+    '<td>' + blockLink(tx.blockNumber) + '</td>' +
     '<td>' + utc(tx.timestamp) + '</td>' +
     '<td>' + addrLink(tx.from) + '</td>' +
     '<td>' + (tx.to ? addrLink(tx.to) : '<span class="dim">создание контракта</span>') + '</td>' +
@@ -140,7 +166,7 @@ function claimRows(list) {
   return list.map((c) =>
     '<tr>' +
     '<td>' + txLink(c.txHash) + '</td>' +
-    '<td>#' + c.blockNumber + '</td>' +
+    '<td>' + blockLink(c.blockNumber) + '</td>' +
     '<td>' + utc(c.timestamp) + '</td>' +
     '<td>Claimed (кран)</td>' +
     '<td>' + fmtAgt(c.amount) + '</td>' +
@@ -176,7 +202,7 @@ async function loadBlocks(reset) {
   } else {
     body.insertAdjacentHTML('beforeend', j.blocks.map((b) =>
       '<tr>' +
-      '<td>#' + b.number + '</td>' +
+      '<td>' + blockLink(b.number) + '</td>' +
       '<td>' + utc(b.timestamp) + '</td>' +
       '<td>' + b.txCount + '</td>' +
       '<td><span title="' + esc(b.hash) + '">' + esc(short(b.hash, 14)) + '</span></td>' +
@@ -223,6 +249,11 @@ function txHashFromPath() {
 function addressFromPath() {
   const m = location.pathname.match(/^\/explorer\/address\/(0x[0-9a-fA-F]{40})\/?$/);
   return m ? m[1].toLowerCase() : null;
+}
+
+function blockFromPath() {
+  const m = location.pathname.match(/^\/explorer\/block\/(\d+)\/?$/);
+  return m ? m[1] : null;
 }
 
 function describeLog(d) {
@@ -293,7 +324,7 @@ function renderTx(j) {
     '</div>' +
     '<div style="margin-top:8px"><code>' + esc(t.hash) + '</code></div>' +
     '<div class="stats">' +
-      '<div><b>Блок</b><span>' + (t.blockNumber != null ? '#' + fmtInt(t.blockNumber) : '—') + '</span></div>' +
+      '<div><b>Блок</b><span>' + (t.blockNumber != null ? blockLink(t.blockNumber) : '—') + '</span></div>' +
       '<div><b>Время (UTC)</b><span>' + utc(t.timestamp) + '</span></div>' +
       '<div><b>Подтверждений</b><span>' + (j.confirmations != null ? fmtInt(j.confirmations) : '—') + '</span></div>' +
       '<div><b>Сумма</b><span>' + fmtAgt(t.value) + ' AGT</span></div>' +
@@ -347,7 +378,62 @@ function goHome() {
 function doSearch() {
   const q = $('q').value.trim();
   if (/^0x[0-9a-fA-F]{64}$/.test(q)) { searchTx(q); return; }
+  if (/^#?\d+$/.test(q)) { searchBlock(q.replace('#', '')); return; }
   searchAddress();
+}
+
+function renderBlock(j) {
+  const b = j.block;
+  const txs = j.transactions || [];
+  const out = $('addrResult');
+  out.innerHTML =
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<h3 style="color:#ffd75e;font-size:1em;margin:0">Блок #' + fmtInt(b.number) + '</h3>' +
+      (j.indexed ? '<span class="pill">в индексе</span>' : '<span class="pill">прочитан из сети</span>') +
+      '<button type="button" class="btn ghost" id="btnBackToExplorer" style="padding:5px 10px;font-size:.8em">← К обозревателю</button>' +
+    '</div>' +
+    '<div class="stats">' +
+      '<div><b>Номер</b><span>#' + fmtInt(b.number) + '</span></div>' +
+      '<div><b>Время (UTC)</b><span>' + utc(b.timestamp) + '</span></div>' +
+      '<div><b>Транзакций</b><span>' + fmtInt(b.txCount) + '</span></div>' +
+      '<div><b>Подтверждений</b><span>' + fmtInt(j.confirmations || 0) + '</span></div>' +
+      '<div><b>Газ использован / лимит</b><span>' + (b.gasUsed ? fmtInt(Number(BigInt(b.gasUsed))) : '—') + ' / ' + (b.gasLimit ? fmtInt(Number(BigInt(b.gasLimit))) : '—') + '</span></div>' +
+      '<div><b>Базовый gas price</b><span>' + fmtGwei(b.baseFeePerGas) + '</span></div>' +
+    '</div>' +
+    '<table style="margin-top:10px">' +
+      '<tr><th style="width:160px">Хеш блока</th><td><code>' + esc(b.hash) + '</code></td></tr>' +
+      (b.parentHash ? '<tr><th>Хеш родителя</th><td><code>' + esc(b.parentHash) + '</code></td></tr>' : '') +
+      (b.miner ? '<tr><th>Майнер (сигнер)</th><td>' + addrLink(b.miner) + ' <code>' + esc(b.miner) + '</code></td></tr>' : '') +
+      '<tr><th>Соседние блоки</th><td>' +
+        (b.number > 0 ? '<button type="button" class="link" data-block="' + (b.number - 1) + '">← #' + fmtInt(b.number - 1) + '</button> · ' : '') +
+        '<button type="button" class="link" data-block="' + (b.number + 1) + '">#' + fmtInt(b.number + 1) + ' →</button>' +
+      '</td></tr>' +
+    '</table>' +
+    '<h3 style="color:#ffd75e;font-size:1em;margin:14px 0 4px">Транзакции блока: ' + fmtInt(txs.length) + '</h3>' +
+    (txs.length ? txTable(txs) : '<p class="dim">В этом блоке нет транзакций.</p>') +
+    '<p class="dim" style="font-size:12px">Блок прочитан из сети Agentcoin сейчас.</p>';
+  const back = $('btnBackToExplorer');
+  if (back) back.addEventListener('click', goHome);
+}
+
+async function searchBlock(num, opts = {}) {
+  const out = $('addrResult');
+  const n = String(num || '').trim().replace(/^#/, '');
+  if (!/^\d+$/.test(n)) {
+    out.innerHTML = '<p class="warn">Нужен номер блока — целое число от 0.</p>';
+    return;
+  }
+  $('q').value = n;
+  if (!opts.fromRoute) {
+    try { history.pushState({ block: n }, '', '/explorer/block/' + n); } catch {}
+  }
+  out.innerHTML = '<p class="dim">Загружаю блок #' + esc(n) + '…</p>';
+  try {
+    const j = await api('/block/' + encodeURIComponent(n));
+    renderBlock(j);
+  } catch (e) {
+    out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
+  }
 }
 
 function tokenRows(list) {
@@ -366,7 +452,7 @@ function tokenTransferRows(list, address) {
     const dir = t.from === address && t.to === address ? '' : t.to === address ? ' <span class="ok">получено</span>' : t.from === address ? ' <span class="dim">отправлено</span>' : '';
     return '<tr>' +
       '<td>' + txLink(t.txHash) + '</td>' +
-      '<td>' + (t.blockNumber != null ? '#' + t.blockNumber : '—') + '</td>' +
+      '<td>' + blockLink(t.blockNumber) + '</td>' +
       '<td>' + utc(t.timestamp) + '</td>' +
       '<td>' + esc(t.token || '—') + '</td>' +
       '<td>' + addrLink(t.from) + '</td>' +
@@ -441,6 +527,8 @@ async function searchAddress(opts = {}) {
 document.addEventListener('click', (ev) => {
   const txb = ev.target.closest('[data-tx]');
   if (txb) { searchTx(txb.getAttribute('data-tx') || ''); return; }
+  const blb = ev.target.closest('[data-block]');
+  if (blb) { searchBlock(blb.getAttribute('data-block') || ''); return; }
   const b = ev.target.closest('[data-addr]');
   if (!b) return;
   $('q').value = b.getAttribute('data-addr') || '';
@@ -450,10 +538,24 @@ $('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); doSear
 window.addEventListener('popstate', () => {
   const h = txHashFromPath();
   if (h) { searchTx(h, { fromRoute: true }); return; }
+  const bl = blockFromPath();
+  if (bl) { searchBlock(bl, { fromRoute: true }); return; }
   const a = addressFromPath();
   if (a) { $('q').value = a; searchAddress({ fromRoute: true }); return; }
   $('addrResult').innerHTML = '';
   $('q').value = '';
+});
+$('btnAddChain').addEventListener('click', async () => {
+  try {
+    $('mWallet').className = 'msg dim';
+    $('mWallet').textContent = 'Переключаю MetaMask на сеть Agentcoin…';
+    await ensureChain();
+    $('mWallet').className = 'msg ok';
+    $('mWallet').textContent = 'Сеть Agentcoin добавлена или выбрана в MetaMask.';
+  } catch (e) {
+    $('mWallet').className = 'msg warn';
+    $('mWallet').textContent = 'Ошибка: ' + (e.message || e.code);
+  }
 });
 $('btnRefresh').addEventListener('click', refreshAll);
 $('btnMoreBlocks').addEventListener('click', async () => {
@@ -465,8 +567,10 @@ refreshAll();
 setInterval(refreshAll, 10000);
 {
   const initialTx = txHashFromPath();
+  const initialBlock = blockFromPath();
   const initialAddr = addressFromPath();
   if (initialTx) searchTx(initialTx, { fromRoute: true });
+  else if (initialBlock) searchBlock(initialBlock, { fromRoute: true });
   else if (initialAddr) { $('q').value = initialAddr; searchAddress({ fromRoute: true }); }
 }
 </script>

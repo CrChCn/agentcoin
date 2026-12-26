@@ -603,6 +603,38 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (url.pathname === '/api/explorer/block' || url.pathname.startsWith('/api/explorer/block/')) {
+      const pathNum = url.pathname.startsWith('/api/explorer/block/')
+        ? url.pathname.slice('/api/explorer/block/'.length)
+        : '';
+      const rawNum = url.searchParams.get('number') || pathNum;
+      const numStr = decodeURIComponent(String(rawNum || '')).trim().replace(/^#/, '');
+      if (!/^\d+$/.test(numStr) || !Number.isSafeInteger(Number(numStr))) {
+        return sendJson(res, 400, { ok: false, error: 'Нужен номер блока — целое число от 0' });
+      }
+      const num = Number(numStr);
+      if (head >= 0 && num > head) {
+        return sendJson(res, 404, { ok: false, error: 'Блок ещё не создан: высота сети #' + head });
+      }
+      let item;
+      try {
+        item = await fetchBlock(num);
+      } catch {
+        return sendJson(res, 404, { ok: false, error: 'блок не найден' });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        block: item.block,
+        transactions: item.txs,
+        faucetClaims: item.faucetClaims,
+        tokenTransfers: item.tokenTransfers,
+        confirmations: head >= num ? head - num + 1 : 0,
+        indexed: indexedFrom !== null && indexedTo !== null && num >= indexedFrom && num <= indexedTo,
+        indexedFrom,
+        indexedTo,
+      });
+    }
+
     if (url.pathname === '/api/explorer/tx' || url.pathname.startsWith('/api/explorer/tx/')) {
       const pathHash = url.pathname.startsWith('/api/explorer/tx/')
         ? url.pathname.slice('/api/explorer/tx/'.length)

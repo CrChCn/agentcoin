@@ -288,12 +288,16 @@ $('btnOneClick').onclick = async () => {
     $('faucetAddr').value = accounts[0];
     m.textContent = 'Сеть добавлена. Получаю 0.01 AGT на ' + accounts[0] + '…';
     const ok = await claimAddress(accounts[0], $('btnOneClick'));
+    let wagtAdded = false;
+    try {
+      wagtAdded = await window.ethereum.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options: { address: WAGT, symbol: 'wAGT', decimals: 18, image: 'https://agentcoin.work/assets/wagt-logo-512.png' } } });
+    } catch (e) { /* токен можно добавить отдельной кнопкой */ }
     if (ok) {
       m.className = 'msg ok';
-      m.textContent = 'Готово: сеть Agentcoin добавлена, 0.01 AGT на ' + accounts[0] + '. Переключись на сеть Agentcoin в кошельке и обнови экран.';
+      m.textContent = 'Готово: сеть Agentcoin добавлена, 0.01 AGT на ' + accounts[0] + (wagtAdded ? ', wAGT добавлен в токены' : '') + '. Переключись на сеть Agentcoin в кошельке и обнови экран.';
     } else {
       m.className = 'msg warn';
-      m.textContent = 'Сеть Agentcoin добавлена. ' + ($('faucetMsg').textContent || 'Кран не выдал AGT.');
+      m.textContent = 'Сеть Agentcoin добавлена. ' + ($('faucetMsg').textContent || 'Кран не выдал AGT.') + (wagtAdded ? ' wAGT добавлен в токены.' : '');
     }
   } catch (e) {
     m.className = 'msg warn';

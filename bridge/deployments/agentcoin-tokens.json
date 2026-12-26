@@ -1,0 +1,75 @@
+{
+  "network": "agentcoin",
+  "chainId": 210000000,
+  "tokens": {
+    "AGTC": {
+      "name": "AGTC",
+      "symbol": "AGTC",
+      "decimals": 18,
+      "initialSupply": "1000000000000000000000000",
+      "initialHolder": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "address": "0xd4A84cD4FB9fb4aCb170909C717e141c504951f4",
+      "deployTx": "0xed4ae4a9717ddd6601fee03e1ab8b7653fed1b76a0350c9af8753043a3bd5565",
+      "block": 2378,
+      "deployedAt": "2026-12-26T17:31:10.000Z"
+    },
+    "AGTV": {
+      "name": "AGTV",
+      "symbol": "AGTV",
+      "decimals": 18,
+      "initialSupply": "1000000000000000000000000",
+      "initialHolder": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "address": "0x71e8Bdd9071e71Adf7A093664f20095D665a2A56",
+      "deployTx": "0x50f07fa8bf04c4b5277747b024dd5ccdd12eaf292d3e5622877de7478cba7bf6",
+      "block": 2379,
+      "deployedAt": "2026-12-26T17:31:15.000Z"
+    },
+    "AGTQ": {
+      "name": "AGTQ",
+      "symbol": "AGTQ",
+      "decimals": 18,
+      "initialSupply": "1000000000000000000000000",
+      "initialHolder": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "admin": "0xfac3b53E3529F0269D8fE6f820035C68Ce896333",
+      "address": "0xCc2196Df108E10e6629939bA1EE60FaA80a8E561",
+      "deployTx": "0xf694898ef2d29b31a9c6e4ab0165da181975cdc0e87033c17f7c045f80875cc1",
+      "block": 2380,
+      "deployedAt": "2026-12-26T17:31:20.000Z"
+    }
+  },
+  "checks": {
+    "AGTC": {
+      "name": "AGTC",
+      "symbol": "AGTC",
+      "decimals": "18",
+      "totalSupply": "1000000000000000000000000",
+      "treasuryBalance": "1000000000000000000000000",
+      "treasuryIsAdmin": true,
+      "treasuryIsMinter": true,
+      "hasCode": true
+    },
+    "AGTV": {
+      "name": "AGTV",
+      "symbol": "AGTV",
+      "decimals": "18",
+      "totalSupply": "1000000000000000000000000",
+      "treasuryBalance": "1000000000000000000000000",
+      "treasuryIsAdmin": true,
+      "treasuryIsMinter": true,
+      "hasCode": true
+    },
+    "AGTQ": {
+      "name": "AGTQ",
+      "symbol": "AGTQ",
+      "decimals": "18",
+      "totalSupply": "1000000000000000000000000",
+      "treasuryBalance": "1000000000000000000000000",
+      "treasuryIsAdmin": true,
+      "treasuryIsMinter": true,
+      "hasCode": true
+    }
+  },
+  "checkedAt": "2026-12-26T17:31:20.671Z"
+}

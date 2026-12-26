@@ -51,6 +51,9 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 <p class="row">
   <button class="btn ghost" id="btnAddChain" type="button">Только добавить сеть</button>
   <button class="btn ghost" id="btnAddWagt" type="button">Добавить wAGT</button>
+  <button class="btn ghost btnAddToken" data-symbol="AGTC" type="button">Добавить AGTC</button>
+  <button class="btn ghost btnAddToken" data-symbol="AGTV" type="button">Добавить AGTV</button>
+  <button class="btn ghost btnAddToken" data-symbol="AGTQ" type="button">Добавить AGTQ</button>
   <a class="btn ghost" href="/explorer/">Открыть обозреватель</a>
 </p>
 <p class="dim" style="font-size:12px">На телефоне нажми «Открыть в MetaMask (телефон)». Внутри MetaMask нажми «Добавить сеть и получить 0.01 AGT» и подтверди добавление сети и подключение кошелька. Если адрес уже получал AGT, сеть всё равно добавится.</p>
@@ -98,6 +101,12 @@ input{background:#0b1017;border:1px solid #2a3646;border-radius:8px;color:#c8d0d
 <table>
 <tr><th>wAGT (Wrapped AGT)</th><td><code>0xCcF6d60FFfcA036c449527FC76959A7167A9e64D</code><br>
 admin и GATEWAY_ROLE — казна; начальный выпуск 100 000 wAGT в казне. <a href="/wagt/">Страница wAGT →</a></td></tr>
+<tr><th>AGTC</th><td><code>0xd4A84cD4FB9fb4aCb170909C717e141c504951f4</code><br>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTC в казне.</td></tr>
+<tr><th>AGTV</th><td><code>0x71e8Bdd9071e71Adf7A093664f20095D665a2A56</code><br>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTV в казне.</td></tr>
+<tr><th>AGTQ</th><td><code>0xCc2196Df108E10e6629939bA1EE60FaA80a8E561</code><br>
+ERC-20, 18 знаков; admin и MINTER_ROLE — казна; начальный выпуск 1 000 000 AGTQ в казне.</td></tr>
 <tr><th>ARC (NFT-сертификат агента)</th><td><code>0xd03d4616399b51f5784e936cf710B7D38Da5c520</code><br>
 admin и ATTESTOR_ROLE — казна; сертификация 1000 wAGT или 0.002 AGT, порог 60. <a href="/agents/nft/">Страница NFT-сертификата →</a></td></tr>
 <tr><th>AgentcoinFaucet</th><td><code>0xa2947068c865f0574AF7599c391EFF1dDb13d340</code><br>
@@ -121,6 +130,7 @@ owner — казна; relayer — сигнер; выдача 0.01 AGT один �
 const RPC = 'https://agentcoin.work/rpc';
 const CHAIN = '0xc845880';
 const WAGT = '0xCcF6d60FFfcA036c449527FC76959A7167A9e64D';
+const TOKENS = { wAGT: WAGT, AGTC: '0xd4A84cD4FB9fb4aCb170909C717e141c504951f4', AGTV: '0x71e8Bdd9071e71Adf7A093664f20095D665a2A56', AGTQ: '0xCc2196Df108E10e6629939bA1EE60FaA80a8E561' };
 const ICON = 'https://gateway.pinata.cloud/ipfs/bafkreifhj7hehtwbovgxwmktlogrhpr5zaywymicxai536v5vxobnuoyoq';
 const $ = (id) => document.getElementById(id);
 const fmtInt = (n) => Number(n).toLocaleString('ru-RU');
@@ -210,14 +220,19 @@ $('btnAddChain').onclick = async () => {
   catch (e) { $('mWallet').textContent = 'Ошибка: ' + (e.message || e.code); }
 };
 
-$('btnAddWagt').onclick = async () => {
+async function addToken(symbol) {
   try {
-    $('mWallet').textContent = 'Переключаю MetaMask и добавляю wAGT…';
+    if (!window.ethereum) throw Error('MetaMask не найден. На телефоне открой страницу кнопкой «Открыть в MetaMask (телефон)»');
+    $('mWallet').textContent = 'Переключаю MetaMask и добавляю ' + symbol + '…';
     await ensureChain();
-    const ok = await window.ethereum.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options: { address: WAGT, symbol: 'wAGT', decimals: 18, image: 'https://agentcoin.work/assets/wagt-logo-512.png' } } });
-    $('mWallet').textContent = ok ? 'wAGT добавлен в MetaMask.' : 'Импорт токена отменён.';
+    const options = { address: TOKENS[symbol], symbol, decimals: 18 };
+    if (symbol === 'wAGT') options.image = 'https://agentcoin.work/assets/wagt-logo-512.png';
+    const ok = await window.ethereum.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options } });
+    $('mWallet').textContent = ok ? symbol + ' добавлен в MetaMask. Нажми «Импорт» в окне MetaMask.' : 'Импорт токена отменён.';
   } catch (e) { $('mWallet').textContent = 'Ошибка: ' + (e.message || e.code); }
-};
+}
+$('btnAddWagt').onclick = () => addToken('wAGT');
+document.querySelectorAll('.btnAddToken').forEach((b) => { b.onclick = () => addToken(b.dataset.symbol); });
 
 $('btnWalletAddr').onclick = async () => {
   const m = $('faucetMsg');

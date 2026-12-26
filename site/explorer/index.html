@@ -220,22 +220,61 @@ function txHashFromPath() {
   return m ? m[1].toLowerCase() : null;
 }
 
+function addressFromPath() {
+  const m = location.pathname.match(/^\/explorer\/address\/(0x[0-9a-fA-F]{40})\/?$/);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function describeLog(d) {
+  if (!d || !d.type) return null;
+  const sym = d.token || '';
+  if (d.type === 'Transfer') return 'Перевод ' + fmtAgt(d.amount) + ' ' + (sym || 'токена') + ': ' + short(d.from) + ' → ' + short(d.to);
+  if (d.type === 'Approval') return 'Разрешение ' + (sym || 'токена') + ': ' + short(d.owner) + ' разрешил ' + short(d.spender) + ' тратить до ' + fmtAgt(d.amount);
+  if (d.type === 'Claimed') return 'Выдача из крана AGT: ' + fmtAgt(d.amount) + ' AGT → ' + short(d.to);
+  if (d.type === 'Withdrawn') return 'Вывод из крана AGT: ' + fmtAgt(d.amount) + ' AGT → ' + short(d.to);
+  if (d.type === 'RoleGranted') return 'Выдана роль ' + short(d.role, 8) + ' для ' + short(d.account) + ' (кем: ' + short(d.sender) + ')';
+  if (d.type === 'RoleRevoked') return 'Отозвана роль ' + short(d.role, 8) + ' у ' + short(d.account) + ' (кем: ' + short(d.sender) + ')';
+  if (d.type === 'BurnRegistered') return 'Сжигание ' + fmtAgt(d.amount) + ' ' + (sym || 'wAGT') + ' для возврата в Agentcoin → ' + (d.recipient || '—');
+  return null;
+}
+
 function logsTable(list) {
-  return '<div class="tablewrap"><table><thead><tr><th>Адрес</th><th>Log</th><th>Topic 0</th><th>Данные</th></tr></thead><tbody>' +
-    list.map((l) =>
-      '<tr>' +
+  return '<div class="tablewrap"><table><thead><tr><th>Адрес</th><th>Log</th><th>Событие</th><th>Topic 0</th><th>Данные</th></tr></thead><tbody>' +
+    list.map((l) => {
+      const desc = describeLog(l.decoded);
+      return '<tr>' +
       '<td>' + addrLink(l.address) + '</td>' +
       '<td>' + fmtInt(l.logIndex) + '</td>' +
+      '<td>' + (desc ? esc(desc) : '<span class="dim">неизвестное событие</span>') + '</td>' +
       '<td><span title="' + esc((l.topics || [])[0] || '') + '">' + esc(short((l.topics || [])[0] || '', 14)) + '</span></td>' +
       '<td><span title="' + esc(l.data || '') + '">' + esc(short(l.data || '0x', 18)) + '</span></td>' +
-      '</tr>'
-    ).join('') + '</tbody></table></div>';
+      '</tr>';
+    }).join('') + '</tbody></table></div>';
 }
 
 function renderTx(j) {
   const t = j.tx;
   const logs = t.logs || [];
   const out = $('addrResult');
+  const lines = [];
+  if (t.status === '0x0') lines.push('Транзакция завершилась ошибкой: изменения отменены, комиссия списана.');
+  if (!t.to) lines.push('Создание нового контракта' + (t.contractAddress ? ': ' + t.contractAddress : '') + '.');
+  try {
+    if (BigInt(t.value || '0x0') > 0n) {
+      lines.push(t.to ? 'Перевод ' + fmtAgt(t.value) + ' AGT: ' + short(t.from) + ' → ' + short(t.to) + '.' : 'Отправлено ' + fmtAgt(t.value) + ' AGT на создаваемый контракт.');
+    }
+  } catch {}
+  if (t.inputSize > 0 && t.to) lines.push('Вызов контракта ' + short(t.to) + ': данных ' + fmtInt(t.inputSize) + ' байт.');
+  for (const l of logs) {
+    const d = describeLog(l.decoded);
+    if (d) lines.push(d + '.');
+  }
+  if (!lines.length) lines.push('Обычная транзакция. Известных событий нет.');
+  const feeWei = t.gasUsed && (t.effectiveGasPrice || t.gasPrice)
+    ? (BigInt(t.gasUsed) * BigInt(t.effectiveGasPrice || t.gasPrice)).toString()
+    : null;
+  const summaryPart = '<div style="margin-top:10px"><b style="color:#ffd75e">Что произошло:</b><ul style="margin:6px 0 0;padding-left:20px">' +
+    lines.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
   const toCell = t.to ? addrLink(t.to) : '<span class="dim">создание контракта</span>';
   const createdCell = t.contractAddress
     ? '<div><b class="dim">Новый контракт</b><div>' + addrLink(t.contractAddress) + ' <code>' + esc(t.contractAddress) + '</code></div></div>'
@@ -262,7 +301,9 @@ function renderTx(j) {
       '<div><b>Позиция в блоке</b><span>' + (t.transactionIndex != null ? fmtInt(t.transactionIndex) : '—') + '</span></div>' +
       '<div><b>Газ использован / лимит</b><span>' + (t.gasUsed ? fmtInt(Number(BigInt(t.gasUsed))) : '—') + ' / ' + (t.gas ? fmtInt(Number(BigInt(t.gas))) : '—') + '</span></div>' +
       '<div><b>Цена газа</b><span>' + fmtGwei(t.effectiveGasPrice || t.gasPrice) + '</span></div>' +
+      '<div><b>Комиссия</b><span>' + (feeWei != null ? fmtAgt(feeWei) + ' AGT' : '—') + '</span></div>' +
     '</div>' +
+    summaryPart +
     '<table style="margin-top:10px">' +
       '<tr><th style="width:160px">От</th><td>' + addrLink(t.from) + ' <code>' + esc(t.from) + '</code></td></tr>' +
       '<tr><th>Кому</th><td>' + toCell + (t.to ? ' <code>' + esc(t.to) + '</code>' : '') + '</td></tr>' +
@@ -309,24 +350,69 @@ function doSearch() {
   searchAddress();
 }
 
-async function searchAddress() {
+function tokenRows(list) {
+  if (!list || !list.length) return '';
+  return '<div class="tablewrap"><table><thead><tr><th>Токен</th><th>Контракт</th><th>Баланс</th></tr></thead><tbody>' +
+    list.map((t) => '<tr>' +
+      '<td><b>' + esc(t.symbol) + '</b>' + (t.name && t.name !== t.symbol ? ' <span class="dim">' + esc(t.name) + '</span>' : '') + '</td>' +
+      '<td>' + addrLink(t.address) + '</td>' +
+      '<td>' + (t.balanceWei != null ? fmtAgt(t.balanceWei) + ' ' + esc(t.symbol) : '—') + '</td>' +
+      '</tr>').join('') +
+    '</tbody></table></div>';
+}
+
+function tokenTransferRows(list, address) {
+  return list.map((t) => {
+    const dir = t.from === address && t.to === address ? '' : t.to === address ? ' <span class="ok">получено</span>' : t.from === address ? ' <span class="dim">отправлено</span>' : '';
+    return '<tr>' +
+      '<td>' + txLink(t.txHash) + '</td>' +
+      '<td>' + (t.blockNumber != null ? '#' + t.blockNumber : '—') + '</td>' +
+      '<td>' + utc(t.timestamp) + '</td>' +
+      '<td>' + esc(t.token || '—') + '</td>' +
+      '<td>' + addrLink(t.from) + '</td>' +
+      '<td>' + addrLink(t.to) + '</td>' +
+      '<td>' + fmtAgt(t.amount) + dir + '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+async function searchAddress(opts = {}) {
   const out = $('addrResult');
-  const q = $('q').value.trim();
+  let q = $('q').value.trim();
+  if (opts.fromRoute) {
+    const routeAddr = addressFromPath();
+    if (routeAddr) q = routeAddr;
+  }
   if (/^0x[0-9a-fA-F]{64}$/.test(q)) { searchTx(q); return; }
   if (!/^0x[0-9a-fA-F]{40}$/.test(q)) {
     out.innerHTML = '<p class="warn">Нужен 0x-адрес из 40 hex-символов или хэш транзакции из 64 hex-символов.</p>';
     return;
   }
-  if (/^\/explorer\/tx\//.test(location.pathname)) {
-    try { history.pushState({}, '', '/explorer/'); } catch {}
+  const addrLower = q.toLowerCase();
+  $('q').value = addrLower;
+  if (!opts.fromRoute) {
+    try { history.pushState({ address: addrLower }, '', '/explorer/address/' + addrLower); } catch {}
   }
   out.innerHTML = '<p class="dim">Ищу адрес…</p>';
   try {
     const j = await api('/address?address=' + encodeURIComponent(q));
     const claims = j.faucetClaims || [];
+    const transfers = j.tokenTransfers || [];
+    const tokens = j.tokenBalances || [];
     const txPart = j.transactions.length
       ? txTable(j.transactions)
       : '<p class="dim">' + (claims.length ? 'Обычных транзакций с этим адресом в индексе нет.' : 'Транзакций с этим адресом в индексе нет.') + '</p>';
+    const tokenPart = '<h3 style="color:#ffd75e;font-size:1em;margin:12px 0 4px">Токены</h3>' + tokenRows(tokens);
+    const transfersPart = '<h3 style="color:#ffd75e;font-size:1em;margin:12px 0 4px">Переводы токенов</h3>' +
+      (j.tokenTransfersError
+        ? '<p class="warn">' + esc(j.tokenTransfersError) + '</p>'
+        : transfers.length
+          ? '<div class="tablewrap"><table><thead><tr><th>Транзакция</th><th>Блок</th><th>Время (UTC)</th><th>Токен</th><th>От</th><th>Кому</th><th>Сумма</th></tr></thead><tbody>' +
+            tokenTransferRows(transfers, j.address) + '</tbody></table></div>' +
+            (j.tokenTransferCount > transfers.length
+              ? '<p class="dim" style="font-size:12px">Показаны последние ' + transfers.length + ' из ' + fmtInt(j.tokenTransferCount) + ' переводов.</p>'
+              : '')
+          : '<p class="dim">Переводов токенов с этим адресом не найдено.</p>');
     const claimsPart = claims.length
       ? '<h3 style="color:#ffd75e;font-size:1em;margin:12px 0 4px">Выдачи крана AGT</h3>' +
         claimTable(claims) +
@@ -339,11 +425,14 @@ async function searchAddress() {
         '<div><b>Nonce</b><span>' + fmtInt(j.nonce) + '</span></div>' +
         '<div><b>Тип адреса</b><span>' + (j.isContract ? 'контракт, ' + fmtInt(j.contractCodeSize) + ' байт' : 'обычный адрес') + '</span></div>' +
         '<div><b>Транзакций в индексе</b><span>' + fmtInt(j.txCount) + '</span></div>' +
+        '<div><b>Переводов токенов</b><span>' + fmtInt(j.tokenTransferCount ?? transfers.length) + '</span></div>' +
         '<div><b>Выдач крана</b><span>' + fmtInt(j.faucetClaimCount ?? claims.length) + '</span></div>' +
       '</div>' +
+      tokenPart +
+      transfersPart +
       claimsPart +
       txPart +
-      '<p class="dim" style="font-size:12px">Транзакции ищутся по индексу блоков ' + (j.indexedFrom ?? '—') + '–' + (j.indexedTo ?? '—') + '; выдачи крана — по событиям Claimed. Баланс и nonce прочитаны из сети сейчас.</p>';
+      '<p class="dim" style="font-size:12px">Балансы AGT и токенов, nonce и тип адреса прочитаны из сети сейчас. Переводы токенов — из событий Transfer всех контрактов токенов с нулевого блока; выдачи крана — по событиям Claimed. Обычные транзакции — из индекса блоков ' + (j.indexedFrom ?? '—') + '–' + (j.indexedTo ?? '—') + '.</p>';
   } catch (e) {
     out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
   }
@@ -360,7 +449,11 @@ document.addEventListener('click', (ev) => {
 $('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); doSearch(); });
 window.addEventListener('popstate', () => {
   const h = txHashFromPath();
-  if (h) searchTx(h, { fromRoute: true });
+  if (h) { searchTx(h, { fromRoute: true }); return; }
+  const a = addressFromPath();
+  if (a) { $('q').value = a; searchAddress({ fromRoute: true }); return; }
+  $('addrResult').innerHTML = '';
+  $('q').value = '';
 });
 $('btnRefresh').addEventListener('click', refreshAll);
 $('btnMoreBlocks').addEventListener('click', async () => {
@@ -372,7 +465,9 @@ refreshAll();
 setInterval(refreshAll, 10000);
 {
   const initialTx = txHashFromPath();
+  const initialAddr = addressFromPath();
   if (initialTx) searchTx(initialTx, { fromRoute: true });
+  else if (initialAddr) { $('q').value = initialAddr; searchAddress({ fromRoute: true }); }
 }
 </script>
 <script src="/presence.js" defer></script>

@@ -41,7 +41,11 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 
 Сайт использует контракты через публичный RPC: страницы `/evm/` (параметры сети и кран), `/agents/nft/`, `/wagt/` и `/cabinet` (блок wAGT в сети Agentcoin).
 
-Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес, транзакция по хэшу). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта, транзакции из индекса и выдачи крана (события Claimed контракта AgentcoinFaucet; сумма, блок, время и хеш транзакции). Поиск по хэшу открывает страницу транзакции `/explorer/tx/<hash>`: API `GET /api/explorer/tx/<hash>` (или `?hash=`) читает транзакцию и её квитанцию из geth напрямую, поэтому находит и транзакции вне окна индекса; в ответе `tx` (блок, время, от/кому, сумма, статус, газ, nonce, входные данные, логи) и `confirmations`, `indexed`. Ссылки на хэши транзакций в списках кликабельны. Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правила из `caddy-explorer-snippet.conf`.
+Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, токены, блоки, транзакции, адрес, транзакция по хэшу). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth, держит в памяти до 20000 блоков (`AGENTCOIN_EXPLORER_MAX_BLOCKS`), 10000 транзакций (`AGENTCOIN_EXPLORER_MAX_TXS`), 10000 переводов токенов (`AGENTCOIN_EXPLORER_MAX_TRANSFERS`) и 5000 выдач крана. Индекс сохраняется в `/var/lib/agentcoin-explorer/state.json` (`AGENTCOIN_EXPLORER_STATE`, переопределить в юните через `Environment=`), поэтому переживает перезапуск; при смене цепи или уменьшении высоты индекс строится заново.
+
+Страница адреса — `/explorer/address/<address>` (открывается напрямую и через поиск): API `GET /api/explorer/address/<addr>` возвращает баланс AGT, nonce, признак контракта, `tokenBalances` (wAGT, AGTC, AGTV, AGTQ — вызов `balanceOf`), `tokenTransfers` (переводы ERC-20 в обе стороны из событий `Transfer` всех контрактов токенов через `eth_getLogs` с нулевого блока, до 100 последних; старые переводы находятся и вне окна индекса), сделки из индекса и выдачи крана (события `Claimed`). Список токенов — в `GET /api/explorer/tokens` (константа `TOKENS` в `explorer.mjs`).
+
+Страница транзакции — `/explorer/tx/<hash>`: API `GET /api/explorer/tx/<hash>` (или `?hash=`) читает транзакцию и квитанцию из geth напрямую и расшифровывает известные события в поле `logs[].decoded`: `Transfer`, `Approval`, `Claimed`, `Withdrawn`, `RoleGranted`, `RoleRevoked`, `BurnRegistered`. Страница показывает блок «Что произошло», комиссию (`gasUsed × gasPrice`), статистику и таблицу событий с понятным описанием. Ссылки на хэши транзакций и адреса в таблицах кликабельны. Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правила из `caddy-explorer-snippet.conf`.
 
 ## Файлы
 
@@ -51,9 +55,9 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 | `agentcoin-evm.service` | systemd-юнит geth-ноды (RPC на `127.0.0.1:18545`) |
 | `rpc-filter.mjs` | Фильтр публичного JSON-RPC: блокирует `eth_sendTransaction`, `eth_accounts`, `personal_*` и подобные методы |
 | `agentcoin-rpc-filter.service` | systemd-юнит фильтра публичного RPC (`127.0.0.1:18546`) |
-| `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, поиск по адресу и хэшу транзакции) |
+| `explorer.mjs` | Индексатор и API обозревателя сети (блоки, транзакции, токены, адрес, транзакция по хэшу; индекс в `/var/lib/agentcoin-explorer/state.json`) |
 | `agentcoin-explorer.service` | systemd-юнит API обозревателя (`127.0.0.1:18548`) |
-| `caddy-explorer-snippet.conf` | Правила Caddy для `/api/explorer/*`, страницы `/explorer/tx/<hash>` и редирект `/explorer` → `/explorer/` |
+| `caddy-explorer-snippet.conf` | Правила Caddy для `/api/explorer/*`, страниц `/explorer/tx/<hash>` и `/explorer/address/<addr>` и редирект `/explorer` → `/explorer/` |
 | `faucet-relayer.mjs` | Релей крана: `claimFor(address)` с оплатой газа сигнером, лимит 5 заявок/час на IP |
 | `agentcoin-faucet-relayer.service` | systemd-юнит релея крана (`127.0.0.1:18549`) |
 | `caddy-faucet-snippet.conf` | Правило Caddy для `/api/faucet/*` (релей крана) |

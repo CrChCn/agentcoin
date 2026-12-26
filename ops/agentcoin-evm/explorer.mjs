@@ -10,6 +10,9 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.AGENTCOIN_EXPLORER_PORT || 18548);
 const MAX_BLOCKS = 5000;
 const MAX_TXS = 2000;
+const MAX_FAUCET_CLAIMS = 5000;
+const FAUCET_ADDRESS = (process.env.AGENTCOIN_FAUCET_ADDRESS || '0xa2947068c865f0574af7599c391eff1ddb13d340').toLowerCase();
+const CLAIMED_TOPIC = '0xd8138f8a3f377c5259ca548e70e4c2de94f129f5a11036a15b69513cba2b426a';
 const POLL_MS = 2500;
 const CONCURRENCY = 16;
 const RPC_TIMEOUT_MS = 15000;
@@ -23,6 +26,7 @@ let lastError = null;
 let syncing = false;
 const blocks = new Map();
 let txs = [];
+let faucetClaims = [];
 
 async function rpc(method, params = []) {
   let lastErr;
@@ -74,12 +78,32 @@ async function fetchBlock(num) {
     timestamp,
     status: null,
   }));
+  const claims = [];
   if (txItems.length) {
     await Promise.all(
       txItems.map(async (tx) => {
         try {
           const receipt = await rpc('eth_getTransactionReceipt', [tx.hash]);
           tx.status = receipt ? receipt.status : null;
+          const logs = receipt && Array.isArray(receipt.logs) ? receipt.logs : [];
+          for (const log of logs) {
+            const logAddr = String(log.address || '').toLowerCase();
+            const topic0 = String(log.topics && log.topics[0] || '').toLowerCase();
+            if (logAddr !== FAUCET_ADDRESS || topic0 !== CLAIMED_TOPIC) continue;
+            if (!log.topics || !log.topics[1]) continue;
+            const to = '0x' + String(log.topics[1]).slice(-40).toLowerCase();
+            const amount = BigInt(log.data && log.data !== '0x' ? log.data : '0x0').toString();
+            claims.push({
+              txHash: String(log.transactionHash || tx.hash).toLowerCase(),
+              blockNumber: num,
+              transactionIndex: tx.transactionIndex,
+              logIndex: log.logIndex ? Number(BigInt(log.logIndex)) : 0,
+              to,
+              amount,
+              timestamp,
+              event: 'Claimed',
+            });
+          }
         } catch {
           tx.status = null;
         }
@@ -99,6 +123,7 @@ async function fetchBlock(num) {
       txCount: txItems.length,
     },
     txs: txItems,
+    faucetClaims: claims,
   };
 }
 
@@ -109,6 +134,11 @@ function addBlock(item) {
     txs.sort((a, b) => b.blockNumber - a.blockNumber || b.transactionIndex - a.transactionIndex);
     if (txs.length > MAX_TXS) txs = txs.slice(0, MAX_TXS);
   }
+  if (item.faucetClaims && item.faucetClaims.length) {
+    faucetClaims.push(...item.faucetClaims);
+    faucetClaims.sort((a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex);
+    if (faucetClaims.length > MAX_FAUCET_CLAIMS) faucetClaims = faucetClaims.slice(0, MAX_FAUCET_CLAIMS);
+  }
 }
 
 function prune() {
@@ -117,6 +147,7 @@ function prune() {
     if (key < min) blocks.delete(key);
   }
   txs = txs.filter((t) => t.blockNumber >= min).slice(0, MAX_TXS);
+  faucetClaims = faucetClaims.filter((c) => c.blockNumber >= min);
 }
 
 async function syncOnce() {
@@ -129,6 +160,7 @@ async function syncOnce() {
       // Цепь пересоздали: строим индекс заново.
       blocks.clear();
       txs = [];
+      faucetClaims = [];
       indexedFrom = null;
       indexedTo = null;
     }
@@ -211,6 +243,7 @@ const server = http.createServer(async (req, res) => {
         indexedTo,
         blockCount: blocks.size,
         txCount: txs.length,
+        faucetClaimCount: faucetClaims.length,
         updatedAt,
         ready: indexedTo !== null,
         error: lastError,
@@ -268,6 +301,7 @@ const server = http.createServer(async (req, res) => {
         rpc('eth_getCode', [address, 'latest']),
       ]);
       const all = txs.filter((t) => t.from === address || t.to === address);
+      const claims = faucetClaims.filter((c) => c.to === address);
       const codeSize = typeof code === 'string' && code.length > 2 ? (code.length - 2) / 2 : 0;
       return sendJson(res, 200, {
         ok: true,
@@ -278,6 +312,8 @@ const server = http.createServer(async (req, res) => {
         contractCodeSize: codeSize,
         txCount: all.length,
         transactions: all.slice(0, 50),
+        faucetClaimCount: claims.length,
+        faucetClaims: claims.slice(0, 50),
         indexedFrom,
         indexedTo,
       });

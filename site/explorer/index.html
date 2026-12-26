@@ -127,6 +127,23 @@ function txTable(list) {
     txRows(list) + '</tbody></table></div>';
 }
 
+function claimRows(list) {
+  return list.map((c) =>
+    '<tr>' +
+    '<td><span title="' + esc(c.txHash) + '">' + esc(short(c.txHash, 12)) + '</span></td>' +
+    '<td>#' + c.blockNumber + '</td>' +
+    '<td>' + utc(c.timestamp) + '</td>' +
+    '<td>Claimed (кран)</td>' +
+    '<td>' + fmtAgt(c.amount) + '</td>' +
+    '</tr>'
+  ).join('');
+}
+
+function claimTable(list) {
+  return '<div class="tablewrap"><table><thead><tr><th>Транзакция</th><th>Блок</th><th>Время (UTC)</th><th>Событие</th><th>Сумма AGT</th></tr></thead><tbody>' +
+    claimRows(list) + '</tbody></table></div>';
+}
+
 async function loadStatus() {
   const s = await api('/status');
   $('stHeight').textContent = s.blockNumber >= 0 ? '#' + fmtInt(s.blockNumber) : '…';
@@ -199,9 +216,15 @@ async function searchAddress() {
   out.innerHTML = '<p class="dim">Ищу адрес…</p>';
   try {
     const j = await api('/address?address=' + encodeURIComponent(q));
+    const claims = j.faucetClaims || [];
     const txPart = j.transactions.length
       ? txTable(j.transactions)
-      : '<p class="dim">Транзакций с этим адресом в индексе нет.</p>';
+      : '<p class="dim">' + (claims.length ? 'Обычных транзакций с этим адресом в индексе нет.' : 'Транзакций с этим адресом в индексе нет.') + '</p>';
+    const claimsPart = claims.length
+      ? '<h3 style="color:#ffd75e;font-size:1em;margin:12px 0 4px">Выдачи крана AGT</h3>' +
+        claimTable(claims) +
+        '<p class="dim" style="font-size:12px">Событие Claimed контракта крана: AGT зачислен на этот адрес внутренним переводом.</p>'
+      : '';
     out.innerHTML =
       '<div style="margin-top:10px"><code>' + esc(j.address) + '</code></div>' +
       '<div class="stats">' +
@@ -209,9 +232,11 @@ async function searchAddress() {
         '<div><b>Nonce</b><span>' + fmtInt(j.nonce) + '</span></div>' +
         '<div><b>Тип адреса</b><span>' + (j.isContract ? 'контракт, ' + fmtInt(j.contractCodeSize) + ' байт' : 'обычный адрес') + '</span></div>' +
         '<div><b>Транзакций в индексе</b><span>' + fmtInt(j.txCount) + '</span></div>' +
+        '<div><b>Выдач крана</b><span>' + fmtInt(j.faucetClaimCount ?? claims.length) + '</span></div>' +
       '</div>' +
+      claimsPart +
       txPart +
-      '<p class="dim" style="font-size:12px">Транзакции ищутся по индексу блоков ' + (j.indexedFrom ?? '—') + '–' + (j.indexedTo ?? '—') + '. Баланс и nonce прочитаны из сети сейчас.</p>';
+      '<p class="dim" style="font-size:12px">Транзакции ищутся по индексу блоков ' + (j.indexedFrom ?? '—') + '–' + (j.indexedTo ?? '—') + '; выдачи крана — по событиям Claimed. Баланс и nonce прочитаны из сети сейчас.</p>';
   } catch (e) {
     out.innerHTML = '<p class="warn">Ошибка: ' + esc(e.message) + '</p>';
   }

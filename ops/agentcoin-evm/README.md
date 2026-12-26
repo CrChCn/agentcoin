@@ -38,7 +38,7 @@ Base (`chainId 8453`) остаётся отдельной сетью. Стран
 
 Сайт использует контракты через публичный RPC: страницы `/evm/` (параметры сети и кран), `/agents/nft/`, `/wagt/` и `/cabinet` (блок wAGT в сети Agentcoin).
 
-Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта и транзакции из индекса. Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правило из `caddy-explorer-snippet.conf`.
+Обозреватель сети: страница `/explorer/` и API `/api/explorer/*` (статус, блоки, транзакции, адрес). `explorer.mjs` слушает `127.0.0.1:18548`, читает локальный geth и держит в памяти последние 5000 блоков и 2000 транзакций. Поиск по адресу показывает баланс AGT, nonce, признак контракта, транзакции из индекса и выдачи крана (события Claimed контракта AgentcoinFaucet; сумма, блок, время и хеш транзакции). Установка: `sudo install -m 755 explorer.mjs /opt/agentcoin-evm/explorer.mjs`, юнит `agentcoin-explorer.service`, правило из `caddy-explorer-snippet.conf`.
 
 ## Файлы
 

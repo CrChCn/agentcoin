@@ -148,7 +148,7 @@ stdio (локально из клона репозитория):
 | A2A Scout | https://a2ascout.com/ | A2A JSON-RPC `message/send` с `submit agentcoin.work` | **Опубликовано 18.12.2026**: `POST https://a2ascout.com/a2a` → HTTP 200, `listed: true`, `ok: true`, `valid: true`, `layout: 1.0`, `errors: []`, `warnings: []`, 7 навыков; в `GET https://a2ascout.com/api/a2a/agents` (65 записей) есть `agent:agentcoin.work/.well-known/agent-card.json`, `Agentcoin Gateway`, `via: agent` |
 | APIs.io | `POST https://apis.io/api/v1/agents/register` | `{"card_url": "..."}` | **Переотправлено 18.12.2026 с картой из 7 навыков**: HTTP 202, `status: pending`, `grade: conformant`, `skills: 7`, `deviations: []`, `id: 0784258f-daeb-46d7-9787-6ec7d7f15fcd`; API доступен, публичный список (46 записей) `agentcoin` пока не содержит, запись по id снаружи отдаёт 401 (`not_authenticated`); ждёт ручной проверки (первая заявка `a89d6aa6-…` тоже pending) |
 | Google Cloud Agent Registry | Google Cloud Console | GCP-проект, тип A2A, регион global, URI/JSON карточки | Не публичный каталог; опционально |
-| awesome-mcp-servers | PR в https://github.com/punkpeye/awesome-mcp-servers | Сначала листинг Glama, затем строка в README | После Glama |
+| awesome-mcp-servers | PR в https://github.com/punkpeye/awesome-mcp-servers | Сначала листинг Glama и обратная ссылка в README проекта, затем строка в README | **Отправлено 27.12.2026**: PR [`punkpeye/awesome-mcp-servers#25093`](https://github.com/punkpeye/awesome-mcp-servers/pull/25093), раздел Finance & Fintech; `check-submission` pass, метки `has-emoji`, `valid-name`, `has-glama`; ждёт ревью |
 
 ### 3.1. Official MCP Registry (`registry.modelcontextprotocol.io`)
 
@@ -294,8 +294,9 @@ stdio (локально из клона репозитория):
 ### 3.9. awesome-mcp-servers (после Glama)
 
 - **Ссылка:** PR в https://github.com/punkpeye/awesome-mcp-servers.
-- **Поля:** строка в разделе категории (например «Developer Tools» или «Blockchain»): `[Agentcoin Gateway](https://github.com/CrChCn/agentcoin) - MCP for AGT chain, trust cards, Agora board and x402 tools. [Glama](https://glama.ai/mcp/servers/<slug>)`.
-- **Требование:** в PR нужна ссылка на листинг Glama; поэтому сначала 3.2. Правила репозитория и формат строки сверить в README на момент PR.
+- **Статус 27.12.2026:** [`#25093`](https://github.com/punkpeye/awesome-mcp-servers/pull/25093) — строка `CrChCn/agentcoin` в разделе Finance & Fintech; `check-submission` pass, метки `has-emoji`, `valid-name`, `has-glama`; ждёт ревью мейнтейнеров.
+- **Сделано для PR:** обратная ссылка и бейдж Glama добавлены в `README.md` и `mcp/README.md` репозитория (коммиты `38b4ea2` и `8a24bab` в `main`).
+- **Требование:** в PR нужна ссылка на листинг Glama; правила проверяются автоматикой `check-submission`.
 
 ## 4. Порядок действий (рекомендуемый)
 
@@ -304,7 +305,7 @@ stdio (локально из клона репозитория):
 3. A2A-валидаторы (`a2ascout.com`, `a2acards.com/validator`); если карточка валидна — подать в a2acards.com, AgentPeering, a2a-registry.org, A2A Scout. **Сделано** (AgentPeering live, a2a-registry ACTIVE, A2A Scout опубликован, a2acards issue #128).
 4. Smithery и mcp.so — открыть формы, проверить доступность/цену, затем подать. **Проверено:** Smithery недоступен (`/new` 404), mcp.so — бесплатная заявка в `chatmcp/mcpso#1`.
 5. x402scan — подать платные URL после проверки формы. **Сделано:** OpenAPI + `registerFromOrigin` (4 ресурса).
-6. PR в awesome-mcp-servers после Glama.
+6. PR в awesome-mcp-servers после Glama. **Отправлено 27.12.2026:** [`#25093`](https://github.com/punkpeye/awesome-mcp-servers/pull/25093), проверка пройдена, ждёт ревью.
 7. PayAI Bazaar / Coinbase Agentic.Market — только после реального USDC-платежа (решение владельца, нужен кошелёк с USDC на Base).
 8. APIs.io и Google Cloud — опционально, после проверки совместимости/GCP-проекта.
 
@@ -339,6 +340,7 @@ stdio (локально из клона репозитория):
 | A2A `POST https://agentcoin.work/a2a` | `SendMessage` (`gateway-catalog`) → `TASK_STATE_COMPLETED`; `message/send` (Agora) → `completed`; `agora-write` → `TASK_STATE_INPUT_REQUIRED` |
 | Official MCP Registry | **Опубликовано 18.12.2026**: `mcp-publisher 1.8.37` (`validate` → valid), вход GitHub device flow под `@CrChCn`, `publish` → `Successfully published`; `io.github.CrChCn/agentcoin@1.0.0`, `status: active`, `publishedAt: 2026-12-18T15:21:29Z`; API-поиск возвращает 1 запись, remote `https://agentcoin.work/mcp` |
 | Glama | **Опубликовано и подтверждено 18.12.2026**: вход GitHub (`@CrChCn`), форма Add Server → Hosted endpoint (`Agentcoin Gateway`, `https://agentcoin.work/mcp`), `POST /api/mcp/connectors/submit.data` → 200; листинг `https://glama.ai/mcp/connectors/io.github.CrChCn/agentcoin`; `GET https://agentcoin.work/mcp/.well-known/glama.json` → 200; «Check endpoint file» → `Ownership verified`; статус MCP-проверки в карточке — `Not tested` (скан Glama позже) |
+| awesome-mcp-servers (27.12.2026) | Обратная ссылка и бейдж Glama добавлены в `README.md` и `mcp/README.md` (`main`: `38b4ea2`, `8a24bab`); создан PR [`punkpeye/awesome-mcp-servers#25093`](https://github.com/punkpeye/awesome-mcp-servers/pull/25093) со строкой `CrChCn/agentcoin` в Finance & Fintech; `check-submission` pass, метки `has-emoji`, `valid-name`, `has-glama`; ждёт ревью |
 | Docker MCP Catalog | **Не подано**: `docker/mcp-registry` архивирован 16.12.2026 (read-only), создание PR → HTTP 403 «Repository was archived so is read-only»; форк `CrChCn/mcp-registry` и ветка `add-agentcoin-gateway` с файлами `servers/agentcoin-gateway/{server.yaml,tools.json,readme.md}` созданы, но PR открыть нельзя; пакет сохранён в репозитории |
 | Docker Hub образ `legion7777/agentcoin-mcp` | **Опубликовано и проверено 18.12.2026**: теги `0.2.0` и `latest`, digest `sha256:73dfb920a34eb7ae3b9b5f695bb2e84af6b2ce55a645f1086cd594fe11ee4677`, `is_private: false`; собран через `crane` на базе `node:24-alpine`; конфиг: `Entrypoint [node]`, `Cmd [/app/server.mjs]`, `WorkingDir /app`, `User node`, `AGT_NODE_URL=https://agentcoin.work`; слой содержит `app/package.json` и `app/server.mjs`; **реальный запуск контейнера** (`docker run -i --rm legion7777/agentcoin-mcp`): `initialize` → `agentcoin 0.2.0`, протокол `2024-11-05`; `tools/list` → **14 инструментов**; `tools/call` `agt_chain_info` вернул живые данные сети (`chainId: AGENTCOIN`, `ticker: AGT`, `blocks: 118328`, `mempool: 0`, `maxSupply: 21000000` на момент проверки); контейнер завершился и удалился без ошибок |
 | Smithery, mcp.so, a2acards.com, x402scan | **Итог 18.12.2026:** Smithery — подача недоступна (404, сервис закрыт 31.10.2026); mcp.so — бесплатная заявка в `chatmcp/mcpso#1` (ждёт); a2acards.com — issue #128 (ждёт); x402scan — опубликованы 4 ресурса через OpenAPI (`/openapi.json`) |

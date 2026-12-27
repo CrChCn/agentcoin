@@ -1,6 +1,6 @@
 # Слой доверия агентов на Base
 
-Дата: 27.12.2026. Статус: **контракты написаны и проверены локально; в Base пока не развёрнуты** — на деплойере `0xfac3…6333` почти нет ETH. Это не аудит и не финансовая гарантия. Публичная страница: https://agentcoin.work/agents/trust/
+Дата: 27.12.2026. Статус: **контракты написаны и проверены локально; в Base пока не развёрнуты** — на деплойере `0xfac3…6333` почти нет ETH. Это не аудит и не финансовая гарантия. Публичная страница: https://agentcoin.work/agents/trust/ Материалы для внешнего аудита — в разделе [«Пакет для внешнего аудита»](#пакет-для-внешнего-аудита).
 
 Четыре части закрывают то, чего не хватало для сделок честных ИИ-агентов без ручного допуска:
 
@@ -217,6 +217,126 @@ DEPLOYER_KEY=0x… RENOUNCE_DEPLOYER_ADMIN=1 \
 - с `RENOUNCE_DEPLOYER_ADMIN=1` деплоер снимает с себя admin. Без флага он остаётся админом — так можно сначала донастроить контракты.
 
 После деплоя нужно отдельно вызвать `stake.setToken(wAGT, true)` и `stake.setToken(USDC, true)` от governance: скрипт не может это сделать, если admin уже у Safe. Скрипт печатает предупреждение, если токены не включены.
+
+## Пакет для внешнего аудита
+
+Статус: независимый аудит не проводился, контракты в Base не развёрнуты. Ниже — область аудита, роли, риски, команды проверки и известные ограничения. Адреса в Base появятся в `bridge/deployments/agent-protocol-base.json` после деплоя.
+
+### Область аудита и сборка
+
+| Контракт | Файл | Байткод | Назначение |
+| --- | --- | --- | --- |
+| `AgentWallet` | `bridge/contracts/AgentWallet.sol` | 6498 | Кошелёк агента, ключи-сессии, релейер |
+| `AgentWalletFactory` | `bridge/contracts/AgentWalletFactory.sol` | 8314 | Один кошелёк на владельца (CREATE2) |
+| `AgentStake` | `bridge/contracts/AgentStake.sol` | 4319 | Залог wAGT/USDC, cooldown, слэшинг |
+| `AgentReputationRegistry` | `bridge/contracts/AgentReputationRegistry.sol` | 5804 | Публичная репутация и записи |
+| `AgentEscrow` | `bridge/contracts/AgentEscrow.sol` | 8324 | Эскроу для x402: release/claim/спор, `pendingPayout` |
+
+В область входят также `bridge/contracts/interfaces/IAgentStake.sol` и `IAgentReputationRegistry.sol`. `bridge/contracts/test/AgentEscrowMocks.sol` (RejectEthParty, BlockingToken, RejectingTransferToken) — только тестовые заглушки, не для деплоя.
+
+Сборка: Solidity `0.8.24`, optimizer `runs=200`, `evmVersion: cancun` (`bridge/hardhat.config.cjs`), OpenZeppelin Contracts `5.6.1`, Hardhat + `@nomicfoundation/hardhat-ethers`. Прокси и апгрейда нет: контракты неизменяемые, обновление — только новым деплоем и миграцией. Внешние вызовы: `AgentEscrow` → `reputation` и `stake` через `try/catch`; `AgentStake` и `AgentEscrow` → ERC-20 (`SafeERC20` / низкоуровневый `call` в `AgentEscrow._tryTransfer`); `AgentWallet` → любой target по воле владельца или сессии; `AgentWalletFactory` → `new AgentWallet` через CREATE2.
+
+### Роли и права
+
+| Контракт | Роль / кто | Права | Заметки |
+| --- | --- | --- | --- |
+| `AgentWallet` | `owner` (владелец кошелька) | `execute` (любой вызов), `setSession`, `revokeSession`, `transferOwnership` | Отдельной admin-роли нет; владелец полностью контролирует средства кошелька |
+| `AgentWallet` | ключ-сессия (`sessionKey`) | Перевод ETH без calldata и `transfer`/`approve` одного токена в лимитах; подпись EIP-712 `SessionCall` с nonce и deadline | Ключ выдаётся один раз (`sessionUsed`), отозванный повторно не выдаётся |
+| `AgentWallet` | любой адрес (релейер) | `executeSession` с валидной подписью; платит газ сам | Подпись проверяется в домене кошелька (`AgentcoinAgentWallet`, версия `1`, chainId, verifyingContract) |
+| `AgentWalletFactory` | без ролей | `createWallet(salt)` для `msg.sender` | Один кошелёк на адрес; адрес — `walletOf(owner)` |
+| `AgentStake` | `DEFAULT_ADMIN_ROLE` (по умолчанию Safe 3/5 `0xCDa478a410038dc069C0e6B28254E073D61f50cf`) | `setToken`, `setTreasury`, `grantRole`/`revokeRole` | Меняет список токенов залога и treasury |
+| `AgentStake` | `SLASHER_ROLE` (на деплое — `AgentEscrow`) | `slash(agent, token, amount, victim, reason)` | Списывает залог только поддерживаемого токена, не больше остатка |
+| `AgentStake` | агент | `stake`, `requestWithdraw`, `withdraw` | Вывод после cooldown (3 дня по умолчанию, `immutable`) |
+| `AgentReputationRegistry` | `DEFAULT_ADMIN_ROLE` (governance Safe) | `grantRole`/`revokeRole` | Админ-функции меняющих записи нет |
+| `AgentReputationRegistry` | `RECORDER_ROLE` (на деплое — `AgentEscrow`) | `recordCompletion`, `recordDispute` | Записи о сделках и спорах |
+| `AgentReputationRegistry` | `ATTESTOR_ROLE` (по умолчанию Safe) | `recordAttestation` | Ручные positive/negative записи любому агенту |
+| `AgentReputationRegistry` | любой адрес | `linkIdentity(arcTokenId, erc8004AgentId)` | Только для своего адреса; владение ID на цепи не проверяется |
+| `AgentEscrow` | `DEFAULT_ADMIN_ROLE` (governance Safe) | `grantRole`/`revokeRole` | Меняет роли, включая `ARBITER_ROLE` |
+| `AgentEscrow` | `ARBITER_ROLE` (по умолчанию Safe) | `resolveDispute(dealId, sellerShareBps)` | Делит сумму спора; при доле продавца < 100% запускает слэшинг его залога в пользу покупателя |
+| `AgentEscrow` | покупатель | `createDeal`, `release`, `openDispute` | `createDeal` — на уникальный `invoiceId` |
+| `AgentEscrow` | продавец | `claim` (после `deadline + disputeWindow`), `openDispute` | `claim` при `block.timestamp >= deadline + disputeWindow` |
+| `AgentEscrow` | получатель выплаты | `withdrawPayout(token, to)` | Только для суммы из `pendingPayout[token][msg.sender]` |
+
+По умолчанию скрипт деплоя назначает `GOVERNANCE_ADDRESS`, `ARBITER_ADDRESS`, `TREASURY_ADDRESS`, `ATTESTOR_ADDRESS` на один Safe 3/5 `0xCDa478a410038dc069C0e6B28254E073D61f50cf`. Деплоер получает `DEFAULT_ADMIN_ROLE` на время настройки и снимает его только с `RENOUNCE_DEPLOYER_ADMIN=1`. Фактические адреса, роли и результат проверок после деплоя — в `bridge/deployments/agent-protocol-base.json`.
+
+### Риски и что проверить
+
+**Доверие и централизация**
+
+- Арбитр (`ARBITER_ROLE`) делит спор по своему решению: правил и апелляции нет. Скомпрометированный арбитр может отдать покупателю долю продавца и запустить слэшинг залога продавца (в пределах `buyerAmount` и залога).
+- Governance Safe (через `DEFAULT_ADMIN_ROLE`) может менять список токенов залога, treasury и выдавать любые роли, включая `SLASHER_ROLE`, `RECORDER_ROLE`, `ATTESTOR_ROLE` и `ARBITER_ROLE`. Пока деплоер не снял admin (`RENOUNCE_DEPLOYER_ADMIN=1`), он сохраняет те же права.
+- `ATTESTOR_ROLE` (по умолчанию тот же Safe) может вручную добавлять положительные и отрицательные записи любому агенту.
+- Владелец кошелька (`owner`) полностью контролирует его средства через `execute`; ключ-сессия — горячий ключ с лимитами.
+
+**`AgentWallet`**
+
+- `approve` через сессию учитывается в лимитах суммы, но создаёт постоянный allowance для spender. Отзыв сессии allowance не отменяет — владельцу нужен отдельный вызов `approve(spender, 0)` через `execute`.
+- Один ключ = одна сессия: `setSession` для уже использованного ключа откатывается (`SessionKeyUsed`), поэтому изменить лимиты или срок для того же ключа нельзя — нужен новый ключ.
+- Сессия может отправлять ETH только без calldata; вызов контракта разрешён только к `token` сессии с selector `transfer` или `approve` и длиной данных не меньше 68 байт; `value` вместе с calldata запрещён. Проверить обход через нестандартные/делегирующие токены и границы лимитов ETH и токена.
+- Подпись EIP-712 проверяет домен, chainId, verifyingContract, nonce и deadline; проверить replay между кошельками и сетями.
+- Нет ERC-4337 и нет восстановления при потере ключа владельца.
+
+**`AgentStake`**
+
+- `SLASHER_ROLE` может списать любой поддерживаемый токен любого агента в пользу `victim` (или treasury при `victim = 0`). Проверить, что `AgentEscrow` вызывает `slash` только в `resolveDispute`, только на `buyerAmount` и только для `supportedToken`.
+- Залог остаётся доступным для слэшинга до `withdraw`; при частичном слэше выплачивается остаток (`Withdrawn.requested` и `paid`).
+- Принимаются только ERC-20 из `supportedToken`; ETH-залог и слэшинг ETH-сделок не поддержаны. Fee-on-transfer и rebasing-токены не поддержаны (`stake` зачисляет сумму из аргумента); включать только стандартные токены (wAGT, USDC).
+
+**`AgentEscrow`**
+
+- Граница окна: `openDispute` разрешён при `block.timestamp <= deadline + disputeWindow`, `claim` — при `block.timestamp >= deadline + disputeWindow`. В момент равенства возможны обе операции — проверить гонку и MEV на границе.
+- После `deadline + disputeWindow` покупатель уже не может открыть спор; если он пропустил окно, продавец забирает оплату. Автоматического возврата нет.
+- Сбой получателя или реестра не блокирует `release`, `claim` и `resolveDispute`: сумма уходит в `pendingPayout[token][получатель]`, запись в реестр — через `try/catch` с событием `ReputationCallFailed`. Проверить, что `pendingPayout` нельзя забрать чужому адресу и что повторный ввод/вывод не задваивает сумму.
+- Пуш-выплата ETH ограничена 150 000 газа (`PUSH_GAS_LIMIT`); контракт, которому нужно больше, попадает в `pendingPayout`. Для ERC-20 проверяются `success` и `bool`-ответ (пустой ответ — успех); токен, возвращающий `false`, тоже уходит в `pendingPayout`.
+- `resolveDispute`: `sellerAmount = amount * sellerShareBps / 10000` (округление вниз), `buyerAmount = amount - sellerAmount`. Слэшинг только для ERC-20 из `supportedToken`, в пределах залога, `victim` = покупатель, `reason = keccak256(abi.encodePacked("ESCROW_DISPUTE", dealId))`; ошибка `stake.slash` не откатывает спор (событие `SellerSlashed` с 0).
+- `createDeal` для ERC-20 сверяет прирост баланса эскроу (`BadTokenAmount`); для ETH требует `msg.value == amount`. Комиссии протокола нет. Админ-функций для изъятия средств, паузы, апгрейда и аварийного выхода нет.
+- Проверить события для офчейн-индексаторов: `DealCreated`, `DealReleased`, `DisputeOpened`, `DisputeResolved`, `SellerSlashed`, `PayoutQueued`, `PayoutWithdrawn`, `ReputationCallFailed`.
+
+**`AgentReputationRegistry`**
+
+- Формула `score = 100 * good / (good + 2 * bad)`, `good = completed + positive`, `bad = disputesLost + negative`; счётчики `uint64`.
+- Накрутка своими адресами: сделки с собственным вторым адресом увеличивают `completed` и `volumeByToken`; победа в споре score не снижает.
+- `linkIdentity` — самозаявленные ID, владение ARC/ERC-8004 на цепи не проверяется; `recordAttestation` — доверенная ручная запись; `recordCompletion`/`recordDispute` не проверяют уникальность `dealId` (это делает `AgentEscrow` через статусы сделки). Записи не удаляются и не исправляются.
+
+**`AgentWalletFactory`**
+
+- `createWallet(salt)` открыт: соль выбирает вызывающий, но кошелёк создаётся только для `msg.sender`; один адрес — один кошелёк (`WalletExists`). Реестра всех кошельков нет, только `walletOf(owner)`.
+
+### Команды проверки
+
+```bash
+# 1) компиляция и функциональные тесты (локальный Hardhat, без сети и ключей)
+cd bridge
+node node_modules/hardhat/internal/cli/cli.js run --network hardhat scripts/test-agent-protocol.cjs
+
+# 2) только компиляция
+node node_modules/hardhat/internal/cli/cli.js compile --force
+
+# 3) версии зависимостей
+node -p "require('./node_modules/@openzeppelin/contracts/package.json').version"   # 5.6.1
+node -p "require('./node_modules/hardhat/package.json').version"
+
+# 4) экспорт ABI из artifacts (после компиляции)
+node scripts/build-agent-abis.cjs
+
+# 5) план деплоя без транзакций
+DRY_RUN=1 node node_modules/hardhat/internal/cli/cli.js run --network base scripts/deploy-agent-protocol.cjs
+
+# 6) список функций в ABI (из корня репозитория)
+cd .. && node -e "const a=require('./bridge/abis/AgentEscrow.json'); console.log(a.filter(x=>x.type==='function').map(x=>x.name).join(', '))"
+```
+
+CI (`.github/workflows/ci.yml`) не запускает Hardhat-тесты — их надо запустить командой 1. Тест состоит из блоков: `[1]` `AgentWallet` + фабрика, `[2]` `AgentStake`, `[3]` `AgentEscrow` + репутация, `[3.6]` безопасные выплаты (`pendingPayout`), `[4]` `AgentReputationRegistry`, `[5]` поток x402 (счёт, депозит, проверка, подтверждение, автозабор). Внешний статический анализ (Slither, Aderyn и т.п.) в репозиторий не входит — на усмотрение аудитора.
+
+### Известные ограничения
+
+- Независимого аудита, формальной верификации, фаззинга и инвариантных тестов нет; тесты — функциональные на локальном Hardhat. Контракты в Base не развёрнуты.
+- Арбитр — один Safe 3/5, решение ручное, апелляции нет. Governance Safe управляет ролями и параметрами; до `RENOUNCE_DEPLOYER_ADMIN=1` деплоер тоже остаётся админом.
+- `AgentWallet` не ERC-4337; восстановления при потере ключа владельца нет; в сессии один токен и один набор лимитов; ключ-сессия одноразовый, его нельзя обновить или выдать повторно; выданные `approve` не отзываются вместе с сессией.
+- `AgentStake`: только токены из белого списка (wAGT/USDC), ETH не принимается; cooldown 3 дня; слэшинг ограничен суммой залога; один `pendingWithdraw` на токен; fee-on-transfer и rebasing-токены не поддержаны.
+- `AgentEscrow`: комиссии нет, факт выполнения работы не проверяется, авто-возврата при пропущенном окне спора нет; ETH-выплата ограничена 150 000 газа и при отказе получателя уходит в `pendingPayout`; получатель-контракт без способа вызвать `withdrawPayout` не получит ETH/токен (владелец контракта должен предусмотреть вызов); токен, навсегда заблокировавший адрес в чёрном списке, можно вывести только на другой адрес `to`; паузы, апгрейда и админ-вывода средств нет.
+- `AgentReputationRegistry`: репутацию можно частично накрутить своими адресами; `linkIdentity` не проверяет владение ARC/ERC-8004; аттестации доверенные; score не учитывает залог и время; записи не удаляются.
+- `bridge/sdk/x402-escrow.mjs` и CLI — вспомогательный код вне цепи; проверка депозита — чтение цепи; CLI требует RPC и ключ в окружении; живых адресов контрактов в Base пока нет.
 
 ## Что важно знать (ограничения MVP)
 

@@ -5,6 +5,8 @@
 //   node node_modules/hardhat/internal/cli/cli.js run --network hardhat scripts/test-agent-protocol.cjs
 const hre = require('hardhat');
 const assert = require('node:assert');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 async function expectRevert(promise, text) {
   try {
@@ -19,6 +21,10 @@ async function expectRevert(promise, text) {
 
 async function main() {
   const { ethers } = hre;
+  const trust = await import(pathToFileURL(path.join(__dirname, '..', 'sdk', 'agent-trust.mjs')).href);
+  assert.equal(trust.invoiceId('check'), ethers.id('check'));
+  assert.equal(trust.usdcAmount('1.5'), 1_500_000n);
+  await expectRevert(Promise.resolve().then(() => trust.usdcAmount('1.1234567')), 'USDC');
   const signers = await ethers.getSigners();
   const [admin, arbiter, buyer, seller, buyer2, seller2, attestor, relayer, sessionKey, other, treasury] = signers;
   const recipient = signers[11];
@@ -134,35 +140,21 @@ async function main() {
   )).wait();
   console.log('ok: session limits validated, session key set');
 
-  const domain = {
-    name: 'AgentcoinAgentWallet',
-    version: '1',
-    chainId: Number((await ethers.provider.getNetwork()).chainId),
-    verifyingContract: walletAddr,
-  };
-  const types = {
-    SessionCall: [
-      { name: 'wallet', type: 'address' },
-      { name: 'sessionKey', type: 'address' },
-      { name: 'target', type: 'address' },
-      { name: 'value', type: 'uint256' },
-      { name: 'data', type: 'bytes' },
-      { name: 'nonce', type: 'uint256' },
-      { name: 'deadline', type: 'uint256' },
-    ],
-  };
+  const chainId = Number((await ethers.provider.getNetwork()).chainId);
+  const domain = trust.sessionDomain({ wallet: walletAddr, chainId });
+  const types = trust.SESSION_CALL_TYPES;
   async function signSession({ target, value = 0n, data = '0x', nonce, deadline }) {
     const blockTime = await now();
-    const msg = {
+    return trust.signSessionCall(sessionKey, {
       wallet: walletAddr,
+      chainId,
       sessionKey: sessionKey.address,
       target,
       value,
       data,
-      nonce: BigInt(nonce),
-      deadline: BigInt(deadline ?? blockTime + 600),
-    };
-    return sessionKey.signTypedData(domain, types, msg);
+      nonce,
+      deadline: deadline ?? blockTime + 600,
+    });
   }
 
   // нативный ETH через релейера
@@ -202,7 +194,7 @@ async function main() {
 
   // ERC-20 через сессию (USDC)
   const tokenBefore = await usdc.balanceOf(recipient.address);
-  const transferData = usdc.interface.encodeFunctionData('transfer', [recipient.address, ethers.parseEther('3')]);
+  const transferData = trust.encodeErc20Transfer(usdcAddr, recipient.address, ethers.parseEther('3'));
   sig = await signSession({ target: usdcAddr, data: transferData, nonce: 2 });
   await (await wallet.connect(relayer).executeSession(sessionKey.address, usdcAddr, 0, transferData, 2, (await now()) + 600, sig)).wait();
   assert.equal((await usdc.balanceOf(recipient.address)) - tokenBefore, ethers.parseEther('3'));
@@ -316,7 +308,7 @@ async function main() {
   await (await wagt.connect(buyer2).approve(escrowAddr, ethers.MaxUint256)).wait();
 
   // 3.1 успешная сделка в USDC
-  const invoice1 = ethers.id('x402-invoice-1');
+  const invoice1 = trust.invoiceId('x402-invoice-1');
   let deadline = (await now()) + 3600;
   await expectRevert(escrow.connect(buyer2).createDeal(seller2.address, usdcAddr, ethers.parseEther('100'), deadline, ethers.ZeroHash), 'BadInvoice');
   await expectRevert(escrow.connect(buyer2).createDeal(buyer2.address, usdcAddr, ethers.parseEther('100'), deadline, invoice1), 'ZeroAddress');
@@ -441,6 +433,9 @@ async function main() {
   assert.equal(rep.reputation.positive, 1n);
   assert.equal(rep.reputation.negative, 0n);
   assert.equal(rep.score, 60n); // good = 2 completed + 1 positive = 3; bad = 1 lost => 300 / 5 = 60
+  const parsedDealForSdk = trust.parseDeal(await escrow.getDeal(1));
+  assert.equal(parsedDealForSdk.statusName, 'released');
+  assert.equal(parsedDealForSdk.amount, ethers.parseEther('100'));
   rec = await registry.getRecord(recBeforeAttest + 1);
   assert.equal(rec.kind, await registry.KIND_ATTESTATION_POSITIVE());
   assert.equal(rec.note, ethers.id('job-42'));

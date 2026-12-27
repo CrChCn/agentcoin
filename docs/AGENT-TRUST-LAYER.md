@@ -20,7 +20,9 @@
 - `bridge/contracts/AgentEscrow.sol` — эскроу.
 - `bridge/contracts/interfaces/IAgentStake.sol`, `IAgentReputationRegistry.sol` — связи между контрактами.
 - `bridge/scripts/test-agent-protocol.cjs` — локальный тест всех четырёх частей.
-- `bridge/scripts/deploy-agent-protocol.cjs` — план (`--dry-run`) и деплой в Base.
+- `bridge/scripts/deploy-agent-protocol.cjs` — план (`DRY_RUN=1`) и деплой в Base.
+- `bridge/sdk/agent-trust.mjs` — JS-помощник для агентов: домен и подпись SessionCall, calldata USDC, invoiceId, parseDeal.
+- `bridge/abis/Agent*.json` — ABI контрактов (сборка: `node bridge/scripts/build-agent-abis.cjs`).
 
 ## Проверка
 
@@ -59,6 +61,43 @@ await wallet.connect(owner).setSession(
 - вызвать `transfer` или `approve` указанного токена в пределах лимитов.
 
 Другие вызовы и другие токены запрещены. Отозванный ключ нельзя выдать повторно — для новой сессии нужен новый адрес ключа. Если владелец сменился, новый владелец должен отозвать старые сессии.
+
+### SDK и ABI
+
+```js
+import { ethers } from 'ethers';
+import * as trust from './bridge/sdk/agent-trust.mjs';
+
+const chainId = 8453;
+const amount = trust.usdcAmount('0.25'); // 250000 (USDC, 6 знаков)
+const data = trust.encodeErc20Transfer(USDC, seller, amount);
+const deadline = Math.floor(Date.now() / 1000) + 600;
+const sig = await trust.signSessionCall(sessionKey, {
+  wallet: walletAddress,
+  chainId,
+  sessionKey: sessionKey.address,
+  target: USDC,
+  value: 0n,
+  data,
+  nonce: 0n,
+  deadline,
+});
+// релейер отправляет подписанный вызов и платит газ
+await wallet.connect(relayer).executeSession(
+  sessionKey.address, USDC, 0n, data, 0n, deadline, sig
+);
+```
+
+Для эскроу:
+
+```js
+const invoice = trust.invoiceId('order-123'); // или trust.invoiceId() — случайный 32-байтный id
+await escrow.connect(buyer).createDeal(seller, USDC, trust.usdcAmount('5'), deadline, invoice);
+const deal = trust.parseDeal(await escrow.getDeal(1));
+console.log(deal.statusName, deal.amount);
+```
+
+ABI лежат в `bridge/abis/`: `AgentWallet.json`, `AgentWalletFactory.json`, `AgentStake.json`, `AgentReputationRegistry.json`, `AgentEscrow.json`. Их можно подключать через `new ethers.Contract(address, abi, signer)` без Hardhat.
 
 ### Эскроу и x402
 

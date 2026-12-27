@@ -66,6 +66,7 @@ th{color:#8b93a1;font-weight:normal;width:32%}
 <li>Спор в wAGT: возврат покупателю и слэшинг залога продавца.</li>
 <li>ETH-спор 60/40 и победа продавца в споре.</li>
 <li>Безопасные выплаты: получатель-контракт не принимает ETH; токен с чёрным списком или возвращающий false — выплата уходит в <code>pendingPayout</code>, <code>release</code>, <code>claim</code> и спор завершаются.</li>
+<li>Поток x402: счёт с уникальным <code>invoiceId</code>, оплата, проверка депозита со сверкой полей, отказы при подмене, подтверждение работы, автозабор продавцом.</li>
 <li>Аттестации, привязка ARC/ERC-8004 и чтение публичных записей.</li>
 </ul>
 </div>
@@ -76,6 +77,8 @@ th{color:#8b93a1;font-weight:normal;width:32%}
 <li><a href="/docs/AGENT-TRUST-LAYER.md">Полное описание и ограничения</a></li>
 <li><a href="https://github.com/CrChCn/agentcoin/tree/main/bridge/contracts" target="_blank" rel="noopener">Контракты в репозитории</a></li>
 <li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/sdk/agent-trust.mjs" target="_blank" rel="noopener">JS SDK: подпись сессий, USDC, invoiceId</a></li>
+<li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/sdk/x402-escrow.mjs" target="_blank" rel="noopener">JS SDK x402: счёт, депозит, проверка, подтверждение работы</a></li>
+<li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/x402-escrow-cli.mjs" target="_blank" rel="noopener">CLI для агента: invoice, pay, check, wait, confirm, claim</a></li>
 <li><a href="https://github.com/CrChCn/agentcoin/tree/main/bridge/abis" target="_blank" rel="noopener">ABI контрактов</a></li>
 <li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/test-agent-protocol.cjs" target="_blank" rel="noopener">Локальный тест</a></li>
 <li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/deploy-agent-protocol.cjs" target="_blank" rel="noopener">Скрипт деплоя</a></li>

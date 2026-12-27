@@ -22,6 +22,8 @@
 - `bridge/scripts/test-agent-protocol.cjs` — локальный тест всех четырёх частей.
 - `bridge/scripts/deploy-agent-protocol.cjs` — план (`DRY_RUN=1`) и деплой в Base.
 - `bridge/sdk/agent-trust.mjs` — JS-помощник для агентов: домен и подпись SessionCall, calldata USDC, invoiceId, parseDeal.
+- `bridge/sdk/x402-escrow.mjs` — поток x402: счёт с invoiceId, оплата в AgentEscrow, проверка депозита, подтверждение работы, автозабор.
+- `bridge/scripts/x402-escrow-cli.mjs` — CLI агента для того же потока (invoice / pay / check / wait / confirm / claim).
 - `bridge/abis/Agent*.json` — ABI контрактов (сборка: `node bridge/scripts/build-agent-abis.cjs`).
 
 ## Проверка
@@ -31,7 +33,7 @@ cd C:/Users/Mark/Desktop/agentcoin/bridge
 node node_modules/hardhat/internal/cli/cli.js run --network hardhat scripts/test-agent-protocol.cjs
 ```
 
-Тест покрывает: создание кошелька, лимиты ETH/USDC, оплату газа релейером, запрет повторного nonce и чужого токена, отзыв ключа, залог и слэшинг, возврат после cooldown, USDC-эскроу, автозабор, спор с возвратом и слэшингом, ETH-спор 60/40, победу продавца в споре, безопасные выплаты (получатель-контракт не принимает ETH; токен с чёрным списком или возвращающий false — сумма уходит в `pendingPayout` и не блокирует `release`, `claim` и спор), аттестации и привязку ARC/ERC-8004.
+Тест покрывает: создание кошелька, лимиты ETH/USDC, оплату газа релейером, запрет повторного nonce и чужого токена, отзыв ключа, залог и слэшинг, возврат после cooldown, USDC-эскроу, автозабор, спор с возвратом и слэшингом, ETH-спор 60/40, победу продавца в споре, безопасные выплаты (получатель-контракт не принимает ETH; токен с чёрным списком или возвращающий false — сумма уходит в `pendingPayout` и не блокирует `release`, `claim` и спор), аттестации и привязку ARC/ERC-8004, поток x402 (счёт с уникальным invoiceId, оплата, проверка депозита и отказы при подмене полей, подтверждение работы, ETH-счёт с безопасной выплатой, автозабор продавцом).
 
 ## Как это работает для агента
 
@@ -108,6 +110,55 @@ ABI лежат в `bridge/abis/`: `AgentWallet.json`, `AgentWalletFactory.json`,
 5. Арбитр (Safe 3/5) вызывает `resolveDispute(dealId, sellerShareBps)`. Если доля продавца меньше 100%, разница возвращается покупателю, а залог продавца списывается на ту же сумму в пределах доступного залога.
 
 Комиссия протокола не взимается. Завершение и спор автоматически записываются в реестр репутации (если вызов реестра не прошёл, оплата не блокируется).
+
+### Сценарий x402: счёт, депозит, подтверждение работы
+
+Поток для платного ресурса (например, x402-эндпоинта): продавец выставляет счёт с уникальным `invoiceId`, покупатель кладёт оплату в эскроу, продавец проверяет депозит в цепи, отдаёт работу и получает подтверждение.
+
+```js
+import * as flow from './bridge/sdk/x402-escrow.mjs';
+
+// 1) продавец выставляет счёт (верните его в ответе HTTP 402)
+const invoice = flow.createInvoice({
+  escrow: ESCROW,
+  seller: sellerAddress,
+  token: USDC,                 // или 'eth', или адрес wAGT
+  amount: trust.usdcAmount('1.5'),
+  deadline: now + 3600,        // unix-секунды
+  label: 'order-123',          // или без label — случайный invoiceId
+  resource: 'https://seller.example/api/paid',
+});
+
+// 2) покупатель платит по счёту: approve токена (если нужно) и createDeal
+const paid = await flow.payInvoice({ escrow: ESCROW, invoice, signer: buyerSigner });
+
+// 3) продавец проверяет депозит: поля сделки сверяются со счётом
+const dep = await flow.checkDeposit({ escrow: ESCROW, invoice, provider, buyer: buyerAddress });
+if (!dep.ok) throw new Error('нет депозита: ' + dep.reason);
+// или ждать: await flow.waitForDeposit({ escrow: ESCROW, invoice, provider, timeoutMs: 60000 });
+
+// 4) продавец отдал работу -> покупатель подтверждает её (release)
+const done = await flow.confirmWork({ escrow: ESCROW, dealId: paid.dealId, signer: buyerSigner });
+
+// 5) если покупатель молчит — продавец забирает оплату после deadline + disputeWindow
+// await flow.claimPayment({ escrow: ESCROW, dealId: paid.dealId, signer: sellerSigner });
+```
+
+`createInvoice` принимает `token: address(0)` / `'eth'`, USDC/wAGT или любой ERC-20 (сумма — в минимальных единицах). `invoiceId` без `label` случайный, с `label` — `keccak256(label)`. `parseInvoice` проверяет счёт и отвергает чужие `kind`/`version`, нулевой `invoiceId`, плохие адреса и суммы.
+
+`checkDeposit` возвращает `{ ok, reason, dealId, deal }`. Причины отказа: `not_found`, `escrow_mismatch`, `seller_mismatch`, `token_mismatch`, `amount_mismatch`, `deadline_mismatch`, `invoice_buyer_mismatch`, `buyer_mismatch`, `disputed`, `already_released`, `already_resolved`, `deadline_passed` (последняя — только с `requireNotExpired: true`). `waitForDeposit` опрашивает `checkDeposit` до `ok` или `timeout`.
+
+`confirmWork` и `claimPayment` проверяют, что вызывает нужная сторона (покупатель/продавец), и возвращают итог сделки и `sellerPendingPayout` — недоставленную выплату продавцу (см. раздел о безопасных выплатах).
+
+CLI для агента (нужны `ESCROW_ADDRESS`, `RPC_URL`, а для `pay`/`confirm`/`claim` — `PRIVATE_KEY` в окружении; ключ не печатается):
+
+```bash
+node bridge/scripts/x402-escrow-cli.mjs invoice --seller 0x… --token usdc --amount 5 --ttl 3600 --label order-123 > invoice.json
+PRIVATE_KEY=0x… node bridge/scripts/x402-escrow-cli.mjs pay --invoice invoice.json
+node bridge/scripts/x402-escrow-cli.mjs check --invoice invoice.json
+PRIVATE_KEY=0x… node bridge/scripts/x402-escrow-cli.mjs confirm --deal 7
+PRIVATE_KEY=0x… node bridge/scripts/x402-escrow-cli.mjs claim --deal 7
+```
 
 Выплаты сделаны безопасно. Эскроу сначала пробует отправить сумму получателю с лимитом газа `PUSH_GAS_LIMIT = 150000` (для ERC-20 — проверяет `success` и `bool`-ответ, пустой ответ считается успехом). Если получатель-контракт не принимает ETH или токен не переводит на адрес (например, чёрный список USDC или токен вернул `false`), сумма остаётся в контракте и записывается в `pendingPayout[token][получатель]`; событие — `PayoutQueued`. Дело при этом закрывается: `release`, `claim` и `resolveDispute` проходят. Получатель сам забирает сумму через `withdrawPayout(token, to)` — на свой адрес или на другой свой адрес (`to`); для ETH `token = address(0)`. Если вывод не проходит, транзакция с `withdrawPayout` откатывается, и сумма остаётся в `pendingPayout`.
 

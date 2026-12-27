@@ -22,6 +22,7 @@ async function expectRevert(promise, text) {
 async function main() {
   const { ethers } = hre;
   const trust = await import(pathToFileURL(path.join(__dirname, '..', 'sdk', 'agent-trust.mjs')).href);
+  const xflow = await import(pathToFileURL(path.join(__dirname, '..', 'sdk', 'x402-escrow.mjs')).href);
   assert.equal(trust.invoiceId('check'), ethers.id('check'));
   assert.equal(trust.usdcAmount('1.5'), 1_500_000n);
   await expectRevert(Promise.resolve().then(() => trust.usdcAmount('1.1234567')), 'USDC');
@@ -654,6 +655,158 @@ async function main() {
   await expectRevert(registry.getRecord(0), 'BadRecord');
   await expectRevert(registry.getRecord(999), 'BadRecord');
   console.log('ok: identity linked, attestor-only feedback, score updated, public records readable');
+
+  // ============================================================
+  // 5. Сценарий x402: счёт с invoiceId, депозит, проверка, подтверждение работы
+  // ============================================================
+  console.log('\n[5] x402 escrow flow');
+  const flowSeller = signers[17];
+  const flowBuyer = signers[18];
+  const flowChainId = Number((await ethers.provider.getNetwork()).chainId);
+  const usdcAmt = trust.usdcAmount('1.5');
+  const flowNow = await now();
+  const invoiceUsdc = xflow.createInvoice({
+    escrow: escrowAddr,
+    seller: flowSeller.address,
+    token: usdcAddr,
+    amount: usdcAmt,
+    deadline: flowNow + 3600,
+    label: 'x402-order-1',
+    chainId: flowChainId,
+    now: flowNow,
+  });
+  assert.equal(invoiceUsdc.invoiceId, ethers.id('x402-order-1'));
+  assert.equal(invoiceUsdc.kind, xflow.INVOICE_KIND);
+  assert.equal(invoiceUsdc.network, 'eip155:' + flowChainId);
+  assert.equal(invoiceUsdc.amount, usdcAmt.toString());
+  const invoiceUsdcParsed = xflow.parseInvoice(xflow.invoiceJson(invoiceUsdc));
+  assert.equal(invoiceUsdcParsed.amount, usdcAmt);
+  assert.equal(invoiceUsdcParsed.deadline, flowNow + 3600);
+  assert.equal(invoiceUsdcParsed.seller, flowSeller.address);
+  assert.equal(invoiceUsdcParsed.escrow, escrowAddr);
+  const invRandA = xflow.createInvoice({ escrow: escrowAddr, seller: flowSeller.address, token: usdcAddr, amount: 1000000n, deadline: flowNow + 3600, chainId: flowChainId, now: flowNow });
+  const invRandB = xflow.createInvoice({ escrow: escrowAddr, seller: flowSeller.address, token: usdcAddr, amount: 1000000n, deadline: flowNow + 3600, chainId: flowChainId, now: flowNow });
+  assert.notEqual(invRandA.invoiceId, invRandB.invoiceId, 'invoiceId без метки должен быть случайным');
+  await expectRevert(Promise.resolve().then(() => xflow.createInvoice({
+    escrow: escrowAddr, seller: flowSeller.address, token: usdcAddr, amount: 0n, deadline: flowNow + 3600, chainId: flowChainId, now: flowNow,
+  })), 'amount');
+  await expectRevert(Promise.resolve().then(() => xflow.createInvoice({
+    escrow: escrowAddr, seller: flowSeller.address, token: usdcAddr, amount: 1n, deadline: flowNow - 1, chainId: flowChainId, now: flowNow,
+  })), 'deadline');
+  let badInvoiceRejected = false;
+  try { xflow.parseInvoice({ ...invoiceUsdc, kind: 'other-kind' }); } catch { badInvoiceRejected = true; }
+  assert(badInvoiceRejected, 'parseInvoice должен отвергать чужой kind');
+  let zeroIdRejected = false;
+  try { xflow.parseInvoice({ ...invoiceUsdc, invoiceId: ethers.ZeroHash }); } catch { zeroIdRejected = true; }
+  assert(zeroIdRejected, 'parseInvoice должен отвергать нулевой invoiceId');
+  console.log('ok: invoice created with unique invoiceId, validated and parsed; bad invoice rejected');
+
+  // до оплаты депозита нет
+  let dep = await xflow.checkDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider });
+  assert.equal(dep.ok, false);
+  assert.equal(dep.reason, 'not_found');
+  const waitNone = await xflow.waitForDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider, timeoutMs: 80, intervalMs: 20 });
+  assert.equal(waitNone.ok, false);
+  assert.equal(waitNone.reason, 'timeout');
+  console.log('ok: deposit check reports not_found, waitForDeposit times out before payment');
+
+  // покупатель платит по счёту (USDC): approve + createDeal
+  await (await usdc.connect(admin).mint(flowBuyer.address, ethers.parseEther('50'))).wait();
+  const paid = await xflow.payInvoice({ escrow: escrowAddr, invoice: invoiceUsdc, signer: flowBuyer });
+  assert(paid.approveTxHash, 'payInvoice должен сделать approve токена');
+  assert(paid.dealId > 0);
+  const paidDeal = await escrow.getDeal(paid.dealId);
+  assert.equal(paidDeal.buyer, flowBuyer.address);
+  assert.equal(paidDeal.seller, flowSeller.address);
+  assert.equal(paidDeal.token, usdcAddr);
+  assert.equal(paidDeal.amount, usdcAmt);
+  assert.equal(paidDeal.invoiceId, invoiceUsdc.invoiceId);
+  assert.equal(paidDeal.status, 1n);
+  assert.equal(await escrow.dealByInvoice(invoiceUsdc.invoiceId), BigInt(paid.dealId));
+  await expectRevert(xflow.payInvoice({ escrow: escrowAddr, invoice: invoiceUsdc, signer: flowBuyer }), 'invoice_already_used');
+  await expectRevert(xflow.payInvoice({ escrow: escrowAddr, invoice: invoiceUsdc, signer: flowSeller }), 'buyer_is_seller');
+  console.log('ok: payInvoice approved token and funded escrow with unique invoiceId; reuse rejected');
+
+  // продавец проверяет депозит: поля сделки сверяются со счётом
+  dep = await xflow.checkDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider, buyer: flowBuyer.address });
+  assert.equal(dep.ok, true);
+  assert.equal(dep.reason, null);
+  assert.equal(dep.dealId, paid.dealId);
+  assert.equal(dep.deal.statusName, 'funded');
+  assert.equal(dep.deal.seller, flowSeller.address);
+  assert.equal(dep.invoiceId, invoiceUsdc.invoiceId);
+  dep = await xflow.checkDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider, buyer: other.address });
+  assert.equal(dep.ok, false);
+  assert.equal(dep.reason, 'buyer_mismatch');
+  const mismatchCases = [
+    [{ ...invoiceUsdc, amount: String(usdcAmt + 1n) }, 'amount_mismatch'],
+    [{ ...invoiceUsdc, seller: other.address }, 'seller_mismatch'],
+    [{ ...invoiceUsdc, token: wagtAddr }, 'token_mismatch'],
+    [{ ...invoiceUsdc, deadline: invoiceUsdc.deadline + 1 }, 'deadline_mismatch'],
+  ];
+  for (const [tampered, reason] of mismatchCases) {
+    dep = await xflow.checkDeposit({ escrow: escrowAddr, invoice: tampered, provider: ethers.provider });
+    assert.equal(dep.ok, false, `ожидал отказ: ${reason}`);
+    assert.equal(dep.reason, reason);
+  }
+  dep = await xflow.checkDeposit({ escrow: stakeAddr, invoice: invoiceUsdc, provider: ethers.provider });
+  assert.equal(dep.ok, false);
+  assert.equal(dep.reason, 'escrow_mismatch');
+  const waited = await xflow.waitForDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider, timeoutMs: 200, intervalMs: 20 });
+  assert.equal(waited.ok, true);
+  assert.equal(waited.dealId, paid.dealId);
+  console.log('ok: deposit check verifies escrow, seller, token, amount, deadline and buyer against invoice');
+
+  // подтверждение работы покупателем (release)
+  await expectRevert(xflow.confirmWork({ escrow: escrowAddr, dealId: paid.dealId, signer: flowSeller }), 'only_buyer');
+  const sellerUsdcFlowBefore = await usdc.balanceOf(flowSeller.address);
+  const confirmed = await xflow.confirmWork({ escrow: escrowAddr, dealId: paid.dealId, signer: flowBuyer });
+  assert.equal(confirmed.status, 3);
+  assert.equal(confirmed.statusName, 'released');
+  assert.equal(confirmed.sellerPendingPayout, 0n);
+  assert.equal((await usdc.balanceOf(flowSeller.address)) - sellerUsdcFlowBefore, usdcAmt);
+  const flowRep = await registry.getReputation(flowSeller.address);
+  assert.equal(flowRep.reputation.completed, 1n);
+  assert.equal(flowRep.score, 100n);
+  await expectRevert(xflow.confirmWork({ escrow: escrowAddr, dealId: paid.dealId, signer: flowBuyer }), 'bad_status');
+  dep = await xflow.checkDeposit({ escrow: escrowAddr, invoice: invoiceUsdc, provider: ethers.provider });
+  assert.equal(dep.ok, false);
+  assert.equal(dep.reason, 'already_released');
+  console.log('ok: confirmWork released payment to seller and recorded reputation; repeat rejected');
+
+  // ETH-счёт: продавец-контракт не принимает ETH -> подтверждение работы проходит, выплата в pendingPayout
+  const invEth = xflow.createInvoice({
+    escrow: escrowAddr, seller: rejectSellerAddr, token: 'eth', amount: ethers.parseEther('0.05'),
+    deadline: (await now()) + 3600, label: 'x402-eth-order', chainId: flowChainId,
+  });
+  assert.equal(invEth.token, ethers.ZeroAddress);
+  const paidEth = await xflow.payInvoice({ escrow: escrowAddr, invoice: invEth, signer: flowBuyer });
+  const depEth = await xflow.checkDeposit({ escrow: escrowAddr, invoice: invEth, provider: ethers.provider });
+  assert.equal(depEth.ok, true);
+  assert.equal(depEth.deal.token, ethers.ZeroAddress);
+  assert.equal(depEth.deal.amount, ethers.parseEther('0.05'));
+  const pendingBeforeEth = await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr);
+  const confirmedEth = await xflow.confirmWork({ escrow: escrowAddr, dealId: paidEth.dealId, signer: flowBuyer });
+  assert.equal(confirmedEth.status, 3);
+  assert.equal(confirmedEth.sellerPendingPayout - pendingBeforeEth, ethers.parseEther('0.05'));
+  assert.equal((await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr)) - pendingBeforeEth, ethers.parseEther('0.05'));
+  console.log('ok: x402 ETH invoice paid and confirmed; rejecting seller got pendingPayout');
+
+  // автозабор продавцом после deadline + disputeWindow
+  const invClaim = xflow.createInvoice({
+    escrow: escrowAddr, seller: flowSeller.address, token: usdcAddr, amount: trust.usdcAmount('2'),
+    deadline: (await now()) + 3600, label: 'x402-claim-order', chainId: flowChainId,
+  });
+  const paidClaim = await xflow.payInvoice({ escrow: escrowAddr, invoice: invClaim, signer: flowBuyer });
+  await expectRevert(xflow.claimPayment({ escrow: escrowAddr, dealId: paidClaim.dealId, signer: flowSeller }), 'dispute_window_closed');
+  await expectRevert(xflow.claimPayment({ escrow: escrowAddr, dealId: paidClaim.dealId, signer: flowBuyer }), 'only_seller');
+  await advance(3600 + 3 * 24 * 3600 + 10);
+  const sellerUsdcClaimBefore = await usdc.balanceOf(flowSeller.address);
+  const claimed = await xflow.claimPayment({ escrow: escrowAddr, dealId: paidClaim.dealId, signer: flowSeller });
+  assert.equal(claimed.status, 3);
+  assert.equal(claimed.statusName, 'released');
+  assert.equal((await usdc.balanceOf(flowSeller.address)) - sellerUsdcClaimBefore, trust.usdcAmount('2'));
+  console.log('ok: seller claimPayment passed only after deadline+window');
 
   console.log('\nALL AGENT TRUST LAYER CHECKS PASSED (' + (await ethers.provider.getNetwork()).chainId + ' local hardhat)');
   void buyer;

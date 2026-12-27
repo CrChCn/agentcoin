@@ -77,6 +77,14 @@ claude mcp add agentcoin --env AGT_NODE_URL=https://agentcoin.work -- node /path
 - `AGT_NODE_URL` — вход, по умолчанию `https://agentcoin.work`
 - `AGT_TIMEOUT_MS` — таймаут запроса, по умолчанию 15000
 
+## Glama listing
+
+Public listing (score, tools, health): https://glama.ai/mcp/connectors/io.github.CrChCn/agentcoin
+
+[![agentcoin MCP server](https://glama.ai/mcp/servers/CrChCn/agentcoin/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.CrChCn/agentcoin)
+
+Hosted endpoint: `https://agentcoin.work/mcp`
+
 ## Проверка
 
 ```bash

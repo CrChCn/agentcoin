@@ -11,6 +11,12 @@
 //      при доле продавца меньше 100% эскроу пытается списать залог продавца
 //      в размере возмещения покупателю и записать спор в реестр репутации.
 //
+// Безопасные выплаты: эскроу сначала пробует отправить ETH/токен получателю.
+// Если получатель-контракт не принимает ETH, а токен не переводит на адрес
+// (например, чёрный список USDC), сумма не теряется и не блокирует release,
+// claim или решение спора: она записывается в pendingPayout[token][получатель].
+// Получатель сам забирает её через withdrawPayout(token, to) на любой свой адрес.
+//
 // Все записи о завершении/споре уходят в AgentReputationRegistry (если вызов не
 // прошёл, оплата не блокируется). Комиссия протокола не взимается.
 pragma solidity ^0.8.24;
@@ -35,6 +41,10 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
 
     uint16 public constant BPS_DENOMINATOR = 10000;
 
+    /// @dev Лимит газа на попытку выплаты при release/claim/споре. Если получатель
+    /// тратит больше или откатывает вызов, сумма уходит в pendingPayout.
+    uint256 public constant PUSH_GAS_LIMIT = 150000;
+
     struct Deal {
         address buyer;
         address seller;
@@ -55,6 +65,9 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
     uint256 public dealCount;
     mapping(uint256 => Deal) private _deals;
     mapping(bytes32 => uint256) public dealByInvoice;
+
+    /// @notice Недоставленные выплаты: pendingPayout[token][получатель]. token = address(0) — ETH.
+    mapping(address => mapping(address => uint256)) public pendingPayout;
 
     event DealCreated(
         uint256 indexed dealId,
@@ -87,6 +100,18 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
         address victim
     );
     event ReputationCallFailed(uint256 indexed dealId, bool dispute);
+    event PayoutQueued(
+        uint256 indexed dealId,
+        address indexed token,
+        address indexed recipient,
+        uint256 amount
+    );
+    event PayoutWithdrawn(
+        address indexed token,
+        address indexed recipient,
+        address indexed to,
+        uint256 amount
+    );
 
     error ZeroAddress();
     error BadAmount();
@@ -102,6 +127,7 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
     error DisputeWindowClosed();
     error BadShare();
     error TransferFailed();
+    error NothingToWithdraw();
     error UnknownDeal();
 
     constructor(
@@ -172,7 +198,7 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
 
         d.status = STATUS_RELEASED;
         uint256 amount = d.amount;
-        _payout(d.token, d.seller, amount);
+        _payout(dealId, d.token, d.seller, amount);
         emit DealReleased(dealId, d.seller, amount, false);
         _recordCompletion(dealId, d);
     }
@@ -186,7 +212,7 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
 
         d.status = STATUS_RELEASED;
         uint256 amount = d.amount;
-        _payout(d.token, d.seller, amount);
+        _payout(dealId, d.token, d.seller, amount);
         emit DealReleased(dealId, d.seller, amount, true);
         _recordCompletion(dealId, d);
     }
@@ -217,8 +243,8 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
         uint256 sellerAmount = (d.amount * uint256(sellerShareBps)) / uint256(BPS_DENOMINATOR);
         uint256 buyerAmount = d.amount - sellerAmount;
 
-        if (sellerAmount > 0) _payout(d.token, d.seller, sellerAmount);
-        if (buyerAmount > 0) _payout(d.token, d.buyer, buyerAmount);
+        if (sellerAmount > 0) _payout(dealId, d.token, d.seller, sellerAmount);
+        if (buyerAmount > 0) _payout(dealId, d.token, d.buyer, buyerAmount);
 
         emit DisputeResolved(dealId, sellerShareBps, sellerAmount, buyerAmount);
         _recordDispute(dealId, d, sellerShareBps == BPS_DENOMINATOR);
@@ -242,6 +268,17 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
         }
     }
 
+    /// @notice Забрать недоставленную выплату (после failed push в release/claim/споре).
+    /// Вызывает только сам получатель; забрать можно на свой другой адрес (to).
+    function withdrawPayout(address token, address to) external nonReentrant {
+        if (to == address(0)) revert ZeroAddress();
+        uint256 amount = pendingPayout[token][msg.sender];
+        if (amount == 0) revert NothingToWithdraw();
+        pendingPayout[token][msg.sender] = 0;
+        if (!_tryTransfer(token, to, amount, 0)) revert TransferFailed();
+        emit PayoutWithdrawn(token, msg.sender, to, amount);
+    }
+
     function getDeal(uint256 dealId) external view returns (Deal memory) {
         return _deal(dealId);
     }
@@ -251,13 +288,40 @@ contract AgentEscrow is AccessControl, ReentrancyGuard {
         if (d.buyer == address(0)) revert UnknownDeal();
     }
 
-    function _payout(address token, address to, uint256 amount) internal {
+    /// @dev Пытается отправить сумму получателю. При неудаче сумма остаётся в контракте
+    /// и записывается в pendingPayout, чтобы не блокировать завершение сделки.
+    function _payout(uint256 dealId, address token, address to, uint256 amount) internal {
+        if (_tryTransfer(token, to, amount, PUSH_GAS_LIMIT)) return;
+        pendingPayout[token][to] += amount;
+        emit PayoutQueued(dealId, token, to, amount);
+    }
+
+    /// @dev Безопасный перевод без revert: ETH — call с лимитом газа, ERC-20 — call
+    /// с проверкой success и bool-ответа (пустой ответ считается успехом). gasLimit = 0 — без лимита.
+    function _tryTransfer(address token, address to, uint256 amount, uint256 gasLimit) internal returns (bool ok) {
         if (token == address(0)) {
-            (bool ok, ) = payable(to).call{value: amount}("");
-            if (!ok) revert TransferFailed();
-        } else {
-            IERC20(token).safeTransfer(to, amount);
+            if (gasLimit == 0) {
+                (ok, ) = payable(to).call{value: amount}("");
+            } else {
+                (ok, ) = payable(to).call{value: amount, gas: gasLimit}("");
+            }
+            return ok;
         }
+        bytes memory data = abi.encodeWithSelector(IERC20.transfer.selector, to, amount);
+        bytes memory ret;
+        if (gasLimit == 0) {
+            (ok, ret) = token.call(data);
+        } else {
+            (ok, ret) = token.call{gas: gasLimit}(data);
+        }
+        if (!ok) return false;
+        if (ret.length == 0) return true;
+        if (ret.length < 32) return false;
+        uint256 word;
+        assembly {
+            word := mload(add(ret, 32))
+        }
+        return word != 0;
     }
 
     function _recordCompletion(uint256 dealId, Deal storage d) internal {

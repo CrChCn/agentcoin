@@ -31,6 +31,8 @@ async function main() {
   const staker = signers[12];
   const ethSeller = signers[13];
   const ethBuyer = signers[14];
+  const blockBuyer = signers[15];
+  const blockSeller = signers[16];
 
   const now = async () => Number((await ethers.provider.getBlock('latest')).timestamp);
   const advance = async (seconds) => {
@@ -415,6 +417,210 @@ async function main() {
   assert.equal(rep.reputation.disputesTotal, 2n);
   assert.equal(rep.reputation.disputesLost, 1n);
   console.log('ok: seller won dispute, paid in full');
+
+  // 3.6 безопасные выплаты: получатель не принимает ETH или токен
+  console.log('\n[3.6] AgentEscrow safe payouts');
+  const RejectParty = await ethers.getContractFactory('RejectEthParty');
+  const rejectSeller = await RejectParty.deploy();
+  await rejectSeller.waitForDeployment();
+  const rejectBuyer = await RejectParty.deploy();
+  await rejectBuyer.waitForDeployment();
+  const rejectSellerAddr = await rejectSeller.getAddress();
+  const rejectBuyerAddr = await rejectBuyer.getAddress();
+
+  async function findEvent(receipt, contract, name) {
+    return receipt.logs
+      .map((l) => { try { return contract.interface.parseLog(l); } catch { return null; } })
+      .find((e) => e && e.name === name);
+  }
+
+  // 3.6.1 release: продавец-контракт не принимает ETH -> выплата в pendingPayout, сделка завершена
+  let inv = ethers.id('reject-eth-release');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(ethBuyer).createDeal(
+    rejectSellerAddr, ethers.ZeroAddress, ethers.parseEther('0.2'), deadline, inv,
+    { value: ethers.parseEther('0.2') }
+  )).wait();
+  const dealRelease = Number(await escrow.dealCount());
+  const releaseReceipt = await (await escrow.connect(ethBuyer).release(dealRelease)).wait();
+  deal = await escrow.getDeal(dealRelease);
+  assert.equal(deal.status, 3n);
+  assert.equal(await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr), ethers.parseEther('0.2'));
+  const queuedEvent = await findEvent(releaseReceipt, escrow, 'PayoutQueued');
+  assert(queuedEvent, 'нет события PayoutQueued');
+  assert.equal(queuedEvent.args.token, ethers.ZeroAddress);
+  assert.equal(queuedEvent.args.recipient, rejectSellerAddr);
+  assert.equal(queuedEvent.args.amount, ethers.parseEther('0.2'));
+  rep = await registry.getReputation(rejectSellerAddr);
+  assert.equal(rep.reputation.completed, 1n);
+  // на себя забрать нельзя (контракт не принимает ETH), сумма остаётся в pendingPayout
+  let pullFailed = false;
+  try {
+    await rejectSeller.pull.staticCall(escrowAddr, ethers.ZeroAddress, rejectSellerAddr);
+  } catch {
+    pullFailed = true;
+  }
+  assert(pullFailed, 'вывод на контракт, не принимающий ETH, должен откатываться');
+  assert.equal(await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr), ethers.parseEther('0.2'));
+  // получить на другой адрес (treasury) можно
+  const treasuryEthBefore = await ethers.provider.getBalance(treasury.address);
+  await (await rejectSeller.pull(escrowAddr, ethers.ZeroAddress, treasury.address)).wait();
+  assert.equal((await ethers.provider.getBalance(treasury.address)) - treasuryEthBefore, ethers.parseEther('0.2'));
+  assert.equal(await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr), 0n);
+  await expectRevert(escrow.connect(blockSeller).withdrawPayout(ethers.ZeroAddress, blockSeller.address), 'NothingToWithdraw');
+  console.log('ok: release to ETH-rejecting seller queued payout, seller pulled it to another address');
+
+  // 3.6.2 claim: продавец-контракт не принимает ETH -> claim проходит, выплата в pendingPayout
+  inv = ethers.id('reject-eth-claim');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(ethBuyer).createDeal(
+    rejectSellerAddr, ethers.ZeroAddress, ethers.parseEther('0.1'), deadline, inv,
+    { value: ethers.parseEther('0.1') }
+  )).wait();
+  const dealClaim = Number(await escrow.dealCount());
+  await advance(3600 + 3 * 24 * 3600 + 10);
+  const sellerPendingBefore = await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr);
+  await (await rejectSeller.claimDeal(escrowAddr, dealClaim)).wait();
+  deal = await escrow.getDeal(dealClaim);
+  assert.equal(deal.status, 3n);
+  assert.equal(
+    (await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr)) - sellerPendingBefore,
+    ethers.parseEther('0.1')
+  );
+  const treasuryEthBefore2 = await ethers.provider.getBalance(treasury.address);
+  await (await rejectSeller.pull(escrowAddr, ethers.ZeroAddress, treasury.address)).wait();
+  assert.equal((await ethers.provider.getBalance(treasury.address)) - treasuryEthBefore2, ethers.parseEther('0.1'));
+  console.log('ok: claim by ETH-rejecting seller passes, payout queued and pulled later');
+
+  // 3.6.3 спор: покупатель-контракт не принимает ETH -> возврат в pendingPayout, спор закрыт
+  inv = ethers.id('reject-eth-dispute-buyer');
+  deadline = (await now()) + 3600;
+  await (await rejectBuyer.createEthDeal(escrowAddr, ethSeller.address, deadline, inv, {
+    value: ethers.parseEther('0.3'),
+  })).wait();
+  const dealDisputeBuyer = Number(await escrow.dealCount());
+  await (await rejectBuyer.openDisputeDeal(escrowAddr, dealDisputeBuyer, ethers.id('reject-refund'))).wait();
+  const sellerEthBefore3 = await ethers.provider.getBalance(ethSeller.address);
+  await (await escrow.connect(arbiter).resolveDispute(dealDisputeBuyer, 4000)).wait();
+  assert.equal((await ethers.provider.getBalance(ethSeller.address)) - sellerEthBefore3, ethers.parseEther('0.12'));
+  assert.equal(await escrow.pendingPayout(ethers.ZeroAddress, rejectBuyerAddr), ethers.parseEther('0.18'));
+  deal = await escrow.getDeal(dealDisputeBuyer);
+  assert.equal(deal.status, 4n);
+  assert.equal(deal.sellerShareBps, 4000n);
+  const treasuryEthBefore3 = await ethers.provider.getBalance(treasury.address);
+  await (await rejectBuyer.pull(escrowAddr, ethers.ZeroAddress, treasury.address)).wait();
+  assert.equal((await ethers.provider.getBalance(treasury.address)) - treasuryEthBefore3, ethers.parseEther('0.18'));
+  console.log('ok: dispute refund to ETH-rejecting buyer queued, seller paid, buyer pulled refund');
+
+  // 3.6.4 спор: продавец-контракт не принимает ETH -> его доля в pendingPayout, покупатель получает сразу
+  inv = ethers.id('reject-eth-dispute-seller');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(ethBuyer).createDeal(
+    rejectSellerAddr, ethers.ZeroAddress, ethers.parseEther('0.2'), deadline, inv,
+    { value: ethers.parseEther('0.2') }
+  )).wait();
+  const dealDisputeSeller = Number(await escrow.dealCount());
+  await (await escrow.connect(ethBuyer).openDispute(dealDisputeSeller, ethers.id('partial-reject'))).wait();
+  const sellerPendingBefore2 = await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr);
+  const buyerEthBefore4 = await ethers.provider.getBalance(ethBuyer.address);
+  const arbTx4 = await escrow.connect(arbiter).resolveDispute(dealDisputeSeller, 5000);
+  const arbReceipt4 = await arbTx4.wait();
+  // газ платит арбитр, поэтому покупатель получает ровно 0.1 ETH
+  assert.equal((await ethers.provider.getBalance(ethBuyer.address)) - buyerEthBefore4, ethers.parseEther('0.1'));
+  assert.equal(
+    (await escrow.pendingPayout(ethers.ZeroAddress, rejectSellerAddr)) - sellerPendingBefore2,
+    ethers.parseEther('0.1')
+  );
+  const resolvedEvent4 = await findEvent(arbReceipt4, escrow, 'DisputeResolved');
+  assert(resolvedEvent4, 'нет события DisputeResolved');
+  assert.equal(resolvedEvent4.args.sellerAmount, ethers.parseEther('0.1'));
+  assert.equal(resolvedEvent4.args.buyerAmount, ethers.parseEther('0.1'));
+  const treasuryEthBefore4 = await ethers.provider.getBalance(treasury.address);
+  await (await rejectSeller.pull(escrowAddr, ethers.ZeroAddress, treasury.address)).wait();
+  assert.equal((await ethers.provider.getBalance(treasury.address)) - treasuryEthBefore4, ethers.parseEther('0.1'));
+  console.log('ok: dispute share to ETH-rejecting seller queued, buyer paid at once, seller pulled share');
+
+  // 3.6.5 токен с чёрным списком (как USDC Circle): получатель заблокирован -> выплата в pendingPayout
+  const BlockingToken = await ethers.getContractFactory('BlockingToken');
+  const blocking = await BlockingToken.deploy();
+  await blocking.waitForDeployment();
+  const blockingAddr = await blocking.getAddress();
+  await (await blocking.mint(blockBuyer.address, ethers.parseEther('100'))).wait();
+  await (await blocking.connect(blockBuyer).approve(escrowAddr, ethers.MaxUint256)).wait();
+  await (await blocking.setBlocked(blockSeller.address, true)).wait();
+  inv = ethers.id('blocked-token-release');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(blockBuyer).createDeal(
+    blockSeller.address, blockingAddr, ethers.parseEther('40'), deadline, inv
+  )).wait();
+  const dealBlockedRelease = Number(await escrow.dealCount());
+  const blockedReleaseReceipt = await (await escrow.connect(blockBuyer).release(dealBlockedRelease)).wait();
+  deal = await escrow.getDeal(dealBlockedRelease);
+  assert.equal(deal.status, 3n);
+  assert.equal(await escrow.pendingPayout(blockingAddr, blockSeller.address), ethers.parseEther('40'));
+  assert.equal(await blocking.balanceOf(escrowAddr), ethers.parseEther('40'));
+  const blockedQueued = await findEvent(blockedReleaseReceipt, escrow, 'PayoutQueued');
+  assert(blockedQueued, 'нет события PayoutQueued для токена');
+  assert.equal(blockedQueued.args.token, blockingAddr);
+  assert.equal(blockedQueued.args.amount, ethers.parseEther('40'));
+  // забрать на заблокированный адрес нельзя
+  let blockedPullFailed = false;
+  try {
+    await escrow.connect(blockSeller).withdrawPayout.staticCall(blockingAddr, blockSeller.address);
+  } catch {
+    blockedPullFailed = true;
+  }
+  assert(blockedPullFailed, 'вывод на заблокированный адрес должен откатываться');
+  assert.equal(await escrow.pendingPayout(blockingAddr, blockSeller.address), ethers.parseEther('40'));
+  const treasuryTokBefore = await blocking.balanceOf(treasury.address);
+  await (await escrow.connect(blockSeller).withdrawPayout(blockingAddr, treasury.address)).wait();
+  assert.equal((await blocking.balanceOf(treasury.address)) - treasuryTokBefore, ethers.parseEther('40'));
+  assert.equal(await escrow.pendingPayout(blockingAddr, blockSeller.address), 0n);
+  console.log('ok: blocked token recipient got pending payout, pulled to another address');
+
+  // 3.6.6 спор в токене: покупатель заблокирован -> возврат в pendingPayout, продавец получает долю сразу
+  await (await blocking.setBlocked(blockSeller.address, false)).wait();
+  await (await blocking.setBlocked(blockBuyer.address, true)).wait();
+  inv = ethers.id('blocked-token-dispute');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(blockBuyer).createDeal(
+    blockSeller.address, blockingAddr, ethers.parseEther('30'), deadline, inv
+  )).wait();
+  const dealBlockedDispute = Number(await escrow.dealCount());
+  await (await escrow.connect(blockBuyer).openDispute(dealBlockedDispute, ethers.id('blocked-refund'))).wait();
+  const sellerTokBefore = await blocking.balanceOf(blockSeller.address);
+  await (await escrow.connect(arbiter).resolveDispute(dealBlockedDispute, 2000)).wait();
+  assert.equal((await blocking.balanceOf(blockSeller.address)) - sellerTokBefore, ethers.parseEther('6'));
+  assert.equal(await escrow.pendingPayout(blockingAddr, blockBuyer.address), ethers.parseEther('24'));
+  deal = await escrow.getDeal(dealBlockedDispute);
+  assert.equal(deal.status, 4n);
+  const treasuryTokBefore2 = await blocking.balanceOf(treasury.address);
+  await (await escrow.connect(blockBuyer).withdrawPayout(blockingAddr, treasury.address)).wait();
+  assert.equal((await blocking.balanceOf(treasury.address)) - treasuryTokBefore2, ethers.parseEther('24'));
+  assert.equal(await escrow.pendingPayout(blockingAddr, blockBuyer.address), 0n);
+  console.log('ok: blocked buyer refund queued in dispute, seller paid, buyer pulled refund');
+
+  // 3.6.7 токен, который возвращает false вместо revert -> выплата тоже в pendingPayout
+  const FalseToken = await ethers.getContractFactory('RejectingTransferToken');
+  const falseTok = await FalseToken.deploy();
+  await falseTok.waitForDeployment();
+  const falseTokAddr = await falseTok.getAddress();
+  await (await falseTok.mint(blockBuyer.address, ethers.parseEther('10'))).wait();
+  await (await falseTok.connect(blockBuyer).approve(escrowAddr, ethers.MaxUint256)).wait();
+  await (await falseTok.setRejecting(blockSeller.address, true)).wait();
+  inv = ethers.id('false-return-token');
+  deadline = (await now()) + 3600;
+  await (await escrow.connect(blockBuyer).createDeal(
+    blockSeller.address, falseTokAddr, ethers.parseEther('10'), deadline, inv
+  )).wait();
+  const dealFalseToken = Number(await escrow.dealCount());
+  await (await escrow.connect(blockBuyer).release(dealFalseToken)).wait();
+  assert.equal(await escrow.pendingPayout(falseTokAddr, blockSeller.address), ethers.parseEther('10'));
+  assert.equal(await falseTok.balanceOf(escrowAddr), ethers.parseEther('10'));
+  const treasuryFalseBefore = await falseTok.balanceOf(treasury.address);
+  await (await escrow.connect(blockSeller).withdrawPayout(falseTokAddr, treasury.address)).wait();
+  assert.equal((await falseTok.balanceOf(treasury.address)) - treasuryFalseBefore, ethers.parseEther('10'));
+  console.log('ok: token returning false on transfer queued payout, release passed, pulled later');
 
   // ============================================================
   // 4. Переносимая репутация: аттестации и привязка ID

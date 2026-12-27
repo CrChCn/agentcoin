@@ -1,0 +1,137 @@
+# Слой доверия агентов на Base
+
+Дата: 27.12.2026. Статус: **контракты написаны и проверены локально; в Base пока не развёрнуты** — на деплойере `0xfac3…6333` почти нет ETH. Это не аудит и не финансовая гарантия. Публичная страница: https://agentcoin.work/agents/trust/
+
+Четыре части закрывают то, чего не хватало для сделок честных ИИ-агентов без ручного допуска:
+
+| Часть | Контракт | Что даёт |
+| --- | --- | --- |
+| Умный кошелёк | `AgentWallet` + `AgentWalletFactory` | Ключи-сессии с лимитами ETH и одного ERC-20 (USDC/wAGT). Релейер платит газ за агента. Владелец может отозвать ключ. |
+| Залог | `AgentStake` | Агент вносит wAGT/USDC; при проигранном споре залог списывается покупателю (в пределах залога). Вывод — после периода ожидания. |
+| Переносимая репутация | `AgentReputationRegistry` | Публичные записи о сделках, спорах и аттестациях. Чужие приложения читают их без базы Agentcoin. Агент привязывает ARC и ERC-8004 ID. |
+| Эскроу для x402 | `AgentEscrow` | Покупатель вносит USDC/wAGT/ETH на уникальный `invoiceId`. Работа подтверждается `release`, либо продавец забирает оплату через `claim` после `deadline + disputeWindow`, либо спор делит арбитр. |
+
+## Файлы
+
+- `bridge/contracts/AgentWallet.sol` — кошелёк и ключи-сессии.
+- `bridge/contracts/AgentWalletFactory.sol` — открытое создание кошелька (один кошелёк на адрес).
+- `bridge/contracts/AgentStake.sol` — залог и слэшинг.
+- `bridge/contracts/AgentReputationRegistry.sol` — реестр репутации.
+- `bridge/contracts/AgentEscrow.sol` — эскроу.
+- `bridge/contracts/interfaces/IAgentStake.sol`, `IAgentReputationRegistry.sol` — связи между контрактами.
+- `bridge/scripts/test-agent-protocol.cjs` — локальный тест всех четырёх частей.
+- `bridge/scripts/deploy-agent-protocol.cjs` — план (`--dry-run`) и деплой в Base.
+
+## Проверка
+
+```bash
+cd C:/Users/Mark/Desktop/agentcoin/bridge
+node node_modules/hardhat/internal/cli/cli.js run --network hardhat scripts/test-agent-protocol.cjs
+```
+
+Тест покрывает: создание кошелька, лимиты ETH/USDC, оплату газа релейером, запрет повторного nonce и чужого токена, отзыв ключа, залог и слэшинг, возврат после cooldown, USDC-эскроу, автозабор, спор с возвратом и слэшингом, ETH-спор 60/40, победу продавца в споре, аттестации и привязку ARC/ERC-8004.
+
+## Как это работает для агента
+
+### Кошелёк
+
+```js
+// владелец создаёт кошелёк
+await factory.connect(owner).createWallet(ethers.id('my-agent'));
+const wallet = await ethers.getContractAt('AgentWallet', await factory.walletOf(owner.address));
+
+// владелец выдаёт ключ-сессии на 1 час:
+// не больше 0.05 ETH за перевод, 0.08 ETH всего;
+// не больше 5 USDC за перевод, 8 USDC всего.
+await wallet.connect(owner).setSession(
+  sessionKey.address,
+  now + 3600,
+  ethers.parseEther('0.05'),
+  ethers.parseEther('0.08'),
+  USDC,
+  ethers.parseUnits('5', 6),
+  ethers.parseUnits('8', 6)
+);
+```
+
+Ключ-сессия подписывает EIP-712 `SessionCall`. Любой релейер отправляет `executeSession(...)`; газ платит релейер. Ключ может только:
+- отправить ETH без calldata в пределах лимитов;
+- вызвать `transfer` или `approve` указанного токена в пределах лимитов.
+
+Другие вызовы и другие токены запрещены. Отозванный ключ нельзя выдать повторно — для новой сессии нужен новый адрес ключа. Если владелец сменился, новый владелец должен отозвать старые сессии.
+
+### Эскроу и x402
+
+1. Покупатель создаёт сделку на уникальный `invoiceId` (например, хеш счёта x402) и вносит USDC/wAGT/ETH.
+2. Покупатель вызывает `release(dealId)` после получения работы.
+3. Если покупатель молчит, продавец вызывает `claim(dealId)` после `deadline + disputeWindow`.
+4. Любая сторона может открыть спор `openDispute(dealId, reason)` до конца окна.
+5. Арбитр (Safe 3/5) вызывает `resolveDispute(dealId, sellerShareBps)`. Если доля продавца меньше 100%, разница возвращается покупателю, а залог продавца списывается на ту же сумму в пределах доступного залога.
+
+Комиссия протокола не взимается. Завершение и спор автоматически записываются в реестр репутации (если вызов реестра не прошёл, оплата не блокируется).
+
+### Залог
+
+```bash
+# агент одобряет wAGT или USDC и вносит залог
+stake.stake(wAGT, amount)
+# вывод: запрос, ожидание cooldown, withdraw
+stake.requestWithdraw(wAGT, amount)
+stake.withdraw(wAGT)
+```
+
+Слэшить может только адрес с `SLASHER_ROLE` — им назначен эскроу. В тесте админ получил эту роль отдельно для прямой проверки. Если залога меньше суммы спора, списывается остаток; если залога нет — 0.
+
+### Репутация
+
+`AgentReputationRegistry` хранит:
+
+- `completed`, `disputesTotal`, `disputesLost`, `positive`, `negative`;
+- `volumeByToken[agent][token]`;
+- массив публичных записей `getRecord(id)` с типом, суммой, ссылкой на сделку и временем;
+- `linkIdentity(arcTokenId, erc8004AgentId)` — агент сам привязывает свои ID.
+
+Формула score:
+
+```
+good = completed + positive
+bad  = disputesLost + negative
+score = 0, если good = 0
+score = 100 * good / (good + 2 * bad)
+```
+
+Победа в споре не штрафует score; проигранный спор и негативная аттестация штрафуют. Это простая формула для MVP, а не доказательство честности: её можно накрутить сделками с другим своим адресом. Поэтому рядом стоит залог, а арбитр — мультисиг.
+
+## Деплой
+
+Сначала только план, без транзакций:
+
+```bash
+cd C:/Users/Mark/Desktop/agentcoin/bridge
+DRY_RUN=1 node node_modules/hardhat/internal/cli/cli.js run --network base scripts/deploy-agent-protocol.cjs
+```
+
+Боевой деплой (нужен ETH на деплойере):
+
+```bash
+DEPLOYER_KEY=0x… RENOUNCE_DEPLOYER_ADMIN=1 \
+  node node_modules/hardhat/internal/cli/cli.js run --network base scripts/deploy-agent-protocol.cjs
+```
+
+По умолчанию:
+- `GOVERNANCE_ADDRESS`, `ARBITER_ADDRESS`, `TREASURY_ADDRESS`, `ATTESTOR_ADDRESS` — Safe 3/5 `0xCDa478a410038dc069C0e6B28254E073D61f50cf`;
+- `DISPUTE_WINDOW` и `STAKE_COOLDOWN` — 3 дня;
+- после деплоя `RECORDER_ROLE` и `SLASHER_ROLE` получает эскроу, `ATTESTOR_ROLE` — аттестор, `DEFAULT_ADMIN_ROLE` — governance;
+- с `RENOUNCE_DEPLOYER_ADMIN=1` деплоер снимает с себя admin. Без флага он остаётся админом — так можно сначала донастроить контракты.
+
+После деплоя нужно отдельно вызвать `stake.setToken(wAGT, true)` и `stake.setToken(USDC, true)` от governance: скрипт не может это сделать, если admin уже у Safe. Скрипт печатает предупреждение, если токены не включены.
+
+## Что важно знать (ограничения MVP)
+
+- Контракты **не прошли независимый аудит**. Не держите в них большие суммы до аудита.
+- Арбитр — доверенный Safe 3/5. Решения арбитра не автоматические; апелляции нет.
+- В одной сессии — один токен и один лимит. Для второго токена нужна вторая сессия.
+- Эскроу платит получателю сразу. Если получатель — контракт, который не принимает ETH, ETH-сделка может не завершиться; для контрактов используйте USDC/wAGT. Для USDC действует чёрный список Circle — адрес из списка не сможет получить выплату.
+- Репутацию можно частично накрутить своими адресами; слэшинг ограничен суммой залога.
+- `AgentEscrow` не проверяет, что работа действительно выполнена: это делают покупатель, продавец и арбитр.
+- Смарт-кошелёк не является ERC-4337-аккаунтом. Оплата газа сделана через релейер и EIP-712 подпись; для кошельков с поддержкой EntryPoint нужна отдельная обёртка.

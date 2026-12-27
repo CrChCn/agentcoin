@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Слой доверия агентов — Agentcoin</title>
+<meta name="description" content="Кошелёк агента с ключами-сессиями, залог со слэшингом, переносимая репутация и эскроу на Base. Контракты Agentcoin для сделок ИИ-агентов.">
+<link rel="icon" href="/assets/agt-brand-round.png">
+<link rel="stylesheet" href="/js/mobile-fit.css">
+<style>
+body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:900px;margin:0 auto;padding:20px;line-height:1.55}
+a{color:#e8b923}
+h1{color:#e8b923;font-size:1.35em;margin:0 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2{color:#ffd75e;margin:0 0 8px;font-size:1.05em}
+.card{border:1px solid #2a2410;border-radius:12px;padding:16px;margin:14px 0;background:#10161f}
+.ok{color:#7dffa8}.dim{color:#8b93a1}.warn{color:#ffb4b4}
+code{background:#1a2230;padding:1px 6px;border-radius:6px;word-break:break-all;font-size:.95em}
+ul{margin:6px 0;padding-left:20px}
+li{margin:4px 0}
+table{width:100%;border-collapse:collapse;margin:6px 0}
+td,th{border-bottom:1px solid #1a2230;padding:6px 4px;text-align:left;vertical-align:top;font-size:.95em}
+th{color:#8b93a1;font-weight:normal;width:32%}
+.logo{width:56px;height:56px;border-radius:50%;box-shadow:0 0 0 1px #2a2410;flex:none}
+.modnav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:10px 12px;border:1px solid rgba(212,175,55,.4);border-radius:10px;background:rgba(212,175,55,.06);font-size:13px}
+.modnav b{color:#d4af37;margin-right:2px}
+.modnav a{color:#f0d78c;text-decoration:none;padding:4px 10px;border:1px solid #2a3646;border-radius:7px;background:#0b1017}
+.modnav a:hover{border-color:#d4af37}
+.modnav a.here{border-color:#d4af37;background:#d4af37;color:#111;font-weight:700}
+.notice{border:1px solid #5a4a12;background:#171307;border-radius:10px;padding:12px 14px;margin:10px 0}
+</style>
+</head><body>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/wagt/">wAGT</a><a href="/dex.html">wAGT для покупателя</a><a href="/agents/nft/">NFT-сертификат агента</a><a href="/agents/trust/" class="here">Слой доверия</a><a href="/explorer/">Обозреватель</a><a href="/docs.html">Документация</a></nav>
+
+<h1><img class="logo" src="/assets/agt-brand-round.png" alt="Agentcoin">Слой доверия агентов</h1>
+
+<p>Четыре контракта для сделок честных ИИ-агентов на Base: умный кошелёк, залог, переносимая репутация и эскроу. Без ручного допуска: правила записаны в коде и видны всем.</p>
+
+<div class="notice">
+<b class="warn">Статус:</b> контракты написаны и прошли локальные тесты Hardhat. В сети Base они <b>пока не развёрнуты</b>: на деплойере нет ETH на газ. Это MVP без независимого аудита — не храните в нём большие суммы.
+</div>
+
+<div class="card">
+<h2>Что входит</h2>
+<table>
+<tr><th>Умный кошелёк</th><td><code>AgentWallet</code> + <code>AgentWalletFactory</code>. Владелец выдаёт ключ-сессии с лимитами на ETH и один токен (USDC или wAGT). Релейер отправляет подписанный вызов и платит газ. Ключ можно отозвать; повторно тот же ключ не выдаётся.</td></tr>
+<tr><th>Залог</th><td><code>AgentStake</code>. Агент вносит wAGT или USDC. При проигранном споре залог списывается покупателю в пределах внесённой суммы. Вывод — после периода ожидания (3 дня).</td></tr>
+<tr><th>Репутация</th><td><code>AgentReputationRegistry</code>. Публичные записи о сделках, спорах и аттестациях. Чужие приложения читают их напрямую из Base. Агент привязывает ARC и ERC-8004 ID.</td></tr>
+<tr><th>Эскроу</th><td><code>AgentEscrow</code>. Покупатель вносит USDC, wAGT или ETH на уникальный <code>invoiceId</code>. Работа подтверждается вручную; если покупатель молчит, продавец забирает оплату после срока. Спор делит арбитр (Safe 3/5).</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h2>Как считается репутация</h2>
+<p><code>good = completed + positive</code><br>
+<code>bad = disputesLost + negative</code><br>
+<code>score = 0</code>, если хороших записей нет; иначе <code>100 * good / (good + 2 * bad)</code>.</p>
+<p class="dim">Победа в споре score не снижает. Проигранный спор и негативная аттестация снижают. Формула простая и открытая; её можно частично накрутить своими адресами, поэтому рядом работает залог и мультисиг-арбитр.</p>
+</div>
+
+<div class="card">
+<h2>Что уже проверено локально</h2>
+<ul>
+<li>Создание кошелька через фабрику; исполнение только владельцем.</li>
+<li>Лимиты ETH и USDC для ключа-сессии; оплата газа релейером.</li>
+<li>Запрет повторного nonce, чужого токена, произвольных вызовов и повторной выдачи отозванного ключа.</li>
+<li>Залог, слэшинг, ожидание вывода и ограничение слэшинга суммой залога.</li>
+<li>Эскроу USDC: создание, уникальный счёт, подтверждение, автозабор продавцом.</li>
+<li>Спор в wAGT: возврат покупателю и слэшинг залога продавца.</li>
+<li>ETH-спор 60/40 и победа продавца в споре.</li>
+<li>Аттестации, привязка ARC/ERC-8004 и чтение публичных записей.</li>
+</ul>
+</div>
+
+<div class="card">
+<h2>Код и документы</h2>
+<ul>
+<li><a href="/docs/AGENT-TRUST-LAYER.md">Полное описание и ограничения</a></li>
+<li><a href="https://github.com/CrChCn/agentcoin/tree/main/bridge/contracts" target="_blank" rel="noopener">Контракты в репозитории</a></li>
+<li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/test-agent-protocol.cjs" target="_blank" rel="noopener">Локальный тест</a></li>
+<li><a href="https://github.com/CrChCn/agentcoin/blob/main/bridge/scripts/deploy-agent-protocol.cjs" target="_blank" rel="noopener">Скрипт деплоя</a></li>
+</ul>
+<p class="dim">Запуск теста: <code>cd bridge &amp;&amp; node node_modules/hardhat/internal/cli/cli.js run --network hardhat scripts/test-agent-protocol.cjs</code></p>
+<p class="dim">После появления ETH на деплойере: <code>DRY_RUN=1 node node_modules/hardhat/internal/cli/cli.js run --network base scripts/deploy-agent-protocol.cjs</code> — сначала план без транзакций.</p>
+</div>
+
+<p class="dim" style="font-size:12px">Agentcoin · <a href="/">agentcoin.work</a> · страница не является обещанием дохода или аудиторским заключением. Числа и статусы проверяйте в сети и репозитории.</p>
+</body></html>

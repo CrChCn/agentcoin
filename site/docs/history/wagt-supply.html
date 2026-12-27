@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Откуда берётся wAGT и где он лежит — простая схема</title>
-<meta name="description" content="Простая интерактивная схема: 800 000 wAGT выпущены под 800 000 AGT в кастоди; 738 960,10 в Safe 3 из 5, 47 517,19 в пуле, 13 522,71 в кошельках.">
+<meta name="description" content="Простая интерактивная схема: 800 000 wAGT выпущены под 800 000 AGT в кастоди; 738 960,10 в Safe 3 из 5, 47 906,38 в пуле, 13 133,52 в кошельках и на деплойере.">
 <style>
 body{font-family:monospace;background:#0a0e14;color:#c8d0db;max-width:960px;margin:0 auto;padding:20px;line-height:1.6}
 a{color:#f0d78c}
@@ -99,27 +99,27 @@ td a{word-break:break-all}
 }
 </style><script src="/js/no-zoom.js"></script>
 </head><body>
-<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/">wAGT — данные</a><a href="/wagt/reserve/">Резерв и обязательства</a><a href="/docs/history/wagt-supply.html" class="here">Откуда wAGT</a><a href="/swap.html">Swap-трекер</a><a href="/docs.html">Документация</a></nav>
+<nav class="modnav" aria-label="Модули"><b>⚜ Модули:</b><a href="/">Империя</a><a href="/dex.html">wAGT для покупателя</a><a href="/wagt/">wAGT — данные</a><a href="/wagt/reserve/">Резерв и обязательства</a><a href="/swap.html">Swap-трекер</a><a href="/docs.html">Документация</a><a href="/docs/history/">Исторические события</a></nav>
 
 <h1>⚜ Откуда берётся wAGT и где он лежит</h1>
 <p>wAGT — не новая монета. Его выпускают один к одному за AGT, который лежит в кастоди моста. Ниже — откуда взялись 800 000 wAGT и где они сейчас. Нажимайте на шаги и на полосы — покажу подробности.</p>
-<p class="dim">Данные из сети Base, блок 73 068 222 (20.12.2026). Баланс кастоди — из ноды Agentcoin. Цена — по пулу Uniswap V3.</p>
+<p class="dim">Данные из сети Base, блок 75 864 303 (27.12.2026). Баланс кастоди — из ноды Agentcoin. Цена — по пулу Uniswap V3.</p>
 
 <div class="kpis">
   <div class="kpi mint">
     <div class="lab">Выпущено всего</div>
     <div class="big">800 000 wAGT</div>
-    <div class="sub">Это потолок выпуска. За ними 800 000 AGT в кастоди. Сейчас в кастоди 986 349,5 AGT — запас 123 %.</div>
+    <div class="sub">Это потолок выпуска. За ними 800 000 AGT в кастоди. Сейчас в кастоди 1 054 549,5 AGT — запас 131,8 %.</div>
   </div>
   <div class="kpi dep">
     <div class="lab">Резерв моста (Safe 3 из 5)</div>
     <div class="big">738 960,10 wAGT</div>
-    <div class="sub">92,37 % выпуска. Лежит на Safe 0xCDa4…50cf: 5 владельцев, порог 3 подписи. 20.12.2026 перенесён с деплойера (там 0 wAGT).</div>
+    <div class="sub">92,37 % выпуска. Лежит на Safe 0xCDa4…50cf: 5 владельцев, порог 3 подписи. 20.12.2026 перенесён с деплойера; на деплойере сейчас 293,14 wAGT (0,04 %).</div>
   </div>
   <div class="kpi cir">
     <div class="lab">В обороте</div>
     <div class="big">61 039,90 wAGT</div>
-    <div class="sub">7,63 % выпуска. В пуле 47 517,19 (77,85 % оборота), в кошельках 13 522,71 (22,15 %).</div>
+    <div class="sub">7,63 % выпуска. В пуле 47 906,38 (78,48 % оборота), в кошельках 13 133,52 (21,52 %).</div>
   </div>
 </div>
 
@@ -129,26 +129,26 @@ td a{word-break:break-all}
   <div class="bars">
     <div class="barblock">
       <div class="bl"><span>Все 800 000 wAGT</span><span>100 %</span></div>
-      <div class="bar" id="barAll" aria-label="Выпуск 800 000 wAGT: резерв 92,37 %, пул 5,94 %, кошельки 1,69 %">
+      <div class="bar" id="barAll" aria-label="Выпуск 800 000 wAGT: резерв 92,37 %, пул 5,99 %, кошельки 1,64 %">
         <button class="seg dep" data-k="deployer" style="width:92.37%" title="Резерв моста на Safe 3 из 5: 738 960,10 wAGT (92,37 %)"></button>
-        <button class="seg pool" data-k="pool" style="width:5.94%" title="Пул: 47 517,19 wAGT (5,94 %)"></button>
-        <button class="seg wal" data-k="wallets" style="width:1.69%" title="Кошельки: 13 522,71 wAGT (1,69 %)"></button>
+        <button class="seg pool" data-k="pool" style="width:5.99%" title="Пул: 47 906,38 wAGT (5,99 %)"></button>
+        <button class="seg wal" data-k="wallets" style="width:1.64%" title="Кошельки: 13 133,52 wAGT (1,64 %)"></button>
       </div>
       <div class="legend">
         <button class="lg" data-k="deployer"><i style="background:#b9792a"></i><span><b>Резерв моста</b> · 738 960,10 · 92,37 %</span></button>
-        <button class="lg" data-k="pool"><i style="background:#3b82f6"></i><span><b>Пул</b> · 47 517,19 · 5,94 %</span></button>
-        <button class="lg" data-k="wallets"><i style="background:#22c55e"></i><span><b>Кошельки</b> · 13 522,71 · 1,69 %</span></button>
+        <button class="lg" data-k="pool"><i style="background:#3b82f6"></i><span><b>Пул</b> · 47 906,38 · 5,99 %</span></button>
+        <button class="lg" data-k="wallets"><i style="background:#22c55e"></i><span><b>Кошельки</b> · 13 133,52 · 1,64 %</span></button>
       </div>
     </div>
     <div class="barblock">
       <div class="bl"><span>Только оборот: 61 039,90 wAGT</span><span>7,63 % выпуска</span></div>
-      <div class="bar" id="barCir" aria-label="Оборот 61 039,90 wAGT: пул 77,85 %, кошельки 22,15 %">
-        <button class="seg pool" data-k="pool" style="width:77.85%" title="Пул: 47 517,19 wAGT (77,85 % оборота)"></button>
-        <button class="seg wal" data-k="wallets" style="width:22.15%" title="Кошельки: 13 522,71 wAGT (22,15 % оборота)"></button>
+      <div class="bar" id="barCir" aria-label="Оборот 61 039,90 wAGT: пул 78,48 %, кошельки 21,52 %">
+        <button class="seg pool" data-k="pool" style="width:78.48%" title="Пул: 47 906,38 wAGT (78,48 % оборота)"></button>
+        <button class="seg wal" data-k="wallets" style="width:21.52%" title="Кошельки: 13 133,52 wAGT (21,52 % оборота)"></button>
       </div>
       <div class="legend">
-        <button class="lg" data-k="pool"><i style="background:#3b82f6"></i><span><b>Пул Uniswap V3</b> · 47 517,19 · 77,85 %</span></button>
-        <button class="lg" data-k="wallets"><i style="background:#22c55e"></i><span><b>Кошельки покупателей</b> · 13 522,71 · 22,15 %</span></button>
+        <button class="lg" data-k="pool"><i style="background:#3b82f6"></i><span><b>Пул Uniswap V3</b> · 47 906,38 · 78,48 %</span></button>
+        <button class="lg" data-k="wallets"><i style="background:#22c55e"></i><span><b>Кошельки покупателей</b> · 13 133,52 · 21,52 %</span></button>
       </div>
     </div>
   </div>
@@ -174,13 +174,13 @@ td a{word-break:break-all}
     <button class="node dep" data-k="deployer" type="button">
       <div class="who">Base · Safe 3 из 5</div>
       <div class="nm">0xCDa4…50cf</div>
-      <div class="sb">держит резерв 738 960,10 (92,37 %) · на деплойере 0</div>
+      <div class="sb">держит резерв 738 960,10 (92,37 %) · на деплойере 293,14</div>
     </button>
     <div class="arrow"><span class="badge">3</span><span class="line"></span><span class="txt">61 039,90 (7,63 %)</span></div>
     <button class="node cir" data-k="circulation" type="button">
       <div class="who">Base · оборот</div>
       <div class="nm">Пул и кошельки</div>
-      <div class="sb">47 517,19 в пуле · 13 522,71 в кошельках</div>
+      <div class="sb">47 906,38 в пуле · 13 133,52 в кошельках</div>
     </button>
   </div>
   <div class="controls"><button class="btn" id="playSteps" type="button">▶ Показать по шагам</button></div>
@@ -188,8 +188,8 @@ td a{word-break:break-all}
 </div>
 
 <div class="card">
-  <h2>Кто держит оборот: 13 522,71 wAGT</h2>
-  <p class="hint">Кроме пула. Все адреса — из сети Base, блок 73 068 222. Ссылки ведут в обозреватель BaseScan.</p>
+  <h2>Кто держал оборот на 20.12.2026: 13 522,71 wAGT</h2>
+  <p class="hint">Исторический снимок из сети Base, блок 73 068 222. Сейчас кошельки и деплойер держат 13 133,52 wAGT (см. выше). Ссылки ведут в обозреватель BaseScan.</p>
   <table>
     <tr><th>Кошелёк и откуда</th><th style="text-align:right">wAGT · доля оборота</th></tr>
     <tr><td><a href="https://basescan.org/address/0xff919a6eca23221183de8b012316f35d3b309a7e" target="_blank" rel="noopener">0xff91…9a7e</a><div class="who2">купил в пуле 14 и 15.12 (2 сделки)</div></td><td class="num">6 815,82<div class="who2">50,40 %</div></td></tr>
@@ -200,20 +200,20 @@ td a{word-break:break-all}
     <tr><td><a href="https://basescan.org/address/0x15a2d8d9213cf6e9101368e2b59ae6864f6dd5de" target="_blank" rel="noopener">0x15a2…d5de</a><div class="who2">кошелёк-контракт, получил 12.12</div></td><td class="num">1,99<div class="who2">0,01 %</div></td></tr>
     <tr><td>3 адреса «пыли»<div class="who2">тестовые переводы по 0,000000000000000001</div></td><td class="num">≈ 0<div class="who2">0 %</div></td></tr>
   </table>
-  <p class="dim" style="font-size:11px">Проверка: 738 960,10 (Safe 3 из 5) + 47 517,19 (пул) + 13 522,71 (кошельки) = 800 000,00 wAGT.</p>
+  <p class="dim" style="font-size:11px">Проверка на 27.12.2026, блок 75 864 303: 738 960,10 (Safe 3 из 5) + 47 906,38 (пул) + 13 133,52 (кошельки и деплойер) = 800 000,00 wAGT. Таблица выше — снимок на 20.12.2026.</p>
 </div>
 
 <div class="card">
   <h2>Что это значит</h2>
   <div class="steps">
     <div><b>wAGT — это долговая расписка моста, а не новая эмиссия.</b> Сколько AGT заперто в кастоди, столько wAGT можно выпустить. Потолок 800 000 уже выбран, новый выпуск невозможен без сжигания.</div>
-    <div><b>Почти всё лежит в одном месте.</b> 92,37 % — это резерв моста на Safe 3 из 5; он ещё не продан и не роздан. С 20.12.2026 это не один ключ: нужны 3 подписи из 5. Деплойер отдал резерв (tx 0x7989…bb12) и отказался от роли паузы шлюза (tx 0xc3b0…cd3c); у него 0 wAGT.</div>
+    <div><b>Почти всё лежит в одном месте.</b> 92,37 % — это резерв моста на Safe 3 из 5; он ещё не продан и не роздан. С 20.12.2026 это не один ключ: нужны 3 подписи из 5. Деплойер отдал резерв (tx 0x7989…bb12) и отказался от роли паузы шлюза (tx 0xc3b0…cd3c); у него 293,14 wAGT (0,04 %).</div>
     <div><b>Правила менять не может никто.</b> Админ-роль wAGT и шлюза у таймлока с задержкой 2 суток, но исполнителя у таймлока нет — управление заморожено. Новый выпуск невозможен: потолок 800 000 выбран.</div>
-    <div><b>В обороте мало.</b> 61 040 wAGT — это 7,63 % выпуска. Из них 47 517 лежат в пуле ликвидности, и любой может их купить по цене пула.</div>
-    <div><b>Цена пока мелкая.</b> 1 wAGT ≈ 3,43 sats ≈ $0,0016. Весь резерв по цене пула стоит ≈ $1 175, оборот ≈ $97, а в пуле ≈ $275. Продать весь резерв по этой цене нельзя — в пуле нет таких денег.</div>
+    <div><b>В обороте мало.</b> 61 040 wAGT — это 7,63 % выпуска. Из них 47 906 лежат в пуле ликвидности, и любой может их купить по цене пула.</div>
+    <div><b>Цена пока мелкая.</b> 1 wAGT ≈ 1,035·10⁻⁶ ETH ≈ 103,5 sats ≈ $0,00165. Весь резерв по цене пула стоит ≈ $1 222, оборот ≈ $101, а в пуле ≈ $226. Продать весь резерв по этой цене нельзя — в пуле нет таких денег.</div>
     <div><b>Чтобы оборот вырос,</b> wAGT должен уходить людям и агентам: за задания, за отзывы, раздачей или продажей мелкими частями. Тогда в кошельках будет больше, а не у одного адреса.</div>
   </div>
-  <div style="margin-top:8px;font-size:11.5px">Подробности: <a href="/wagt/">wAGT — данные</a> · <a href="/wagt/reserve/">резерв и обязательства</a> · <a href="/dex.html">wAGT для покупателя</a> · <a href="/docs/history/swap-economy.html">экономика агентов</a></div>
+  <div style="margin-top:8px;font-size:11.5px">Подробности: <a href="/wagt/">wAGT — данные</a> · <a href="/wagt/reserve/">резерв и обязательства</a> · <a href="/dex.html">wAGT для покупателя</a> · </div>
 </div>
 
 <script>
@@ -229,7 +229,7 @@ td a{word-break:break-all}
       facts: [
         ['Кастоди', '<code>AGT85ee0f073931b0c22907dc7beea91552152943e2</code>'],
         ['Замок', 'высота 101 200 · txid <code>7da80b11…84a1</code>'],
-        ['Сейчас в кастоди', '986 349,5 AGT (кастоди ещё и майнит) — это 123 % от выпуска wAGT'],
+        ['Сейчас в кастоди', '1 054 549,5 AGT (кастоди ещё и майнит) — это 131,8 % от выпуска wAGT'],
         ['Проверка', '<a href="https://agentcoin.work/api/v1/txproof/7da80b11e2eb94c0155322b7d809702abc36f6a0a89f7614df105ba6ab0384a1" target="_blank" rel="noopener">txproof в цепи Agentcoin</a>']
       ]
     },
@@ -247,32 +247,32 @@ td a{word-break:break-all}
     deployer: {
       title: 'Шаг 3. Резерв переехал на Safe 3 из 5',
       badge: '738 960,10 wAGT · 92,37 %',
-      d: 'Все 800 000 wAGT сначала пришли на адрес деплойера 0xfac3…6333. Он положил часть в пул и отдал часть покупателям. 20.12.2026 деплойер перевёл остаток 738 960,10 wAGT на Safe 3 из 5 — 0xCDa4…50cf: 5 владельцев, порог 3 подписи, деплойера среди владельцев нет. На деплойере теперь 0 wAGT. Safe не может выпускать wAGT и не может менять правила токена.',
+      d: 'Все 800 000 wAGT сначала пришли на адрес деплойера 0xfac3…6333. Он положил часть в пул и отдал часть покупателям. 20.12.2026 деплойер перевёл остаток 738 960,10 wAGT на Safe 3 из 5 — 0xCDa4…50cf: 5 владельцев, порог 3 подписи, деплойера среди владельцев нет. На деплойере сейчас 293,14 wAGT (0,04 %). Safe не может выпускать wAGT и не может менять правила токена.',
       facts: [
         ['Safe 3 из 5', '<code>0xCDa478a410038dc069C0e6B28254E073D61f50cf</code>'],
         ['Перевод резерва', 'tx <code>0x79893f18…bb12</code> · блок 73 083 869 · 20.12.2026'],
-        ['Было у деплойера', '0 wAGT · роль паузы снята (tx <code>0xc3b068d8…cd3c</code>)'],
+        ['Сейчас у деплойера', '293,14 wAGT · роль паузы снята (tx <code>0xc3b068d8…cd3c</code>)'],
         ['Проверка', '<a href="https://basescan.org/address/0xCDa478a410038dc069C0e6B28254E073D61f50cf" target="_blank" rel="noopener">Safe в BaseScan</a> · <a href="https://basescan.org/tx/0x79893f18c05b97ff5657951d117b185febee2ecdd98d36809cefb8c125a2bb12" target="_blank" rel="noopener">перевод</a>']
       ]
     },
     pool: {
-      title: 'Пул Uniswap V3: 47 517,19 wAGT',
-      badge: '77,85 % оборота',
-      d: 'Пул WETH/wAGT 0,3 % на Base — единственное место, где wAGT можно купить или продать. В нём 47 517,19 wAGT и 0,089367 WETH. Цена 1 wAGT ≈ 1,033·10⁻⁶ ETH ≈ 3,43 sats ≈ $0,0016. Вся ликвидность в четырёх позициях, три сожжены на 0x…dEaD, одна принадлежит контракту wAGT, так что забрать ликвидность никто не может.',
+      title: 'Пул Uniswap V3: 47 906,38 wAGT',
+      badge: '78,48 % оборота',
+      d: 'Пул WETH/wAGT 0,3 % на Base — единственное место, где wAGT можно купить или продать. В нём 47 906,38 wAGT и 0,091996 WETH. Цена 1 wAGT ≈ 1,035·10⁻⁶ ETH ≈ 103,5 sats ≈ $0,00165. Вся ликвидность в четырёх позициях, три сожжены на 0x…dEaD, одна принадлежит контракту wAGT, так что забрать ликвидность никто не может.',
       facts: [
         ['Пул', '<code>0xB311c8A7cfEC8898aCF8E30522338676fB91989f</code>'],
-        ['В пуле', '47 517,19 wAGT + 0,089367 WETH ≈ $275'],
+        ['В пуле', '47 906,38 wAGT + 0,091996 WETH ≈ $226'],
         ['Ликвидность', '100 % заблокирована (3 позиции сожжены, 1 у контракта wAGT)'],
         ['Проверка', '<a href="https://www.geckoterminal.com/base/pools/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">GeckoTerminal</a> · <a href="https://basescan.org/address/0xB311c8A7cfEC8898aCF8E30522338676fB91989f" target="_blank" rel="noopener">пул в BaseScan</a>']
       ]
     },
     wallets: {
-      title: 'Кошельки: 13 522,71 wAGT',
-      badge: '22,15 % оборота',
-      d: 'Это wAGT, который уже не у деплойера и не в пуле. Почти всё куплено в пуле: два кошелька держат 93 % этой суммы. Ещё 221,95 на тестовом кошельке проекта, 10,16 пришли переводом, 1,99 у кошелька-контракта, три адреса держат тестовую «пыль».',
+      title: 'Кошельки: 13 133,52 wAGT',
+      badge: '21,52 % оборота',
+      d: 'Это wAGT вне Safe и вне пула: кошельки покупателей и 293,14 wAGT на адресе деплойера. Почти всё куплено в пуле: два кошелька держат 93 % этой суммы. Таблица ниже — снимок на 20.12.2026.',
       facts: [
-        ['Сколько', '13 522,71 wAGT — 1,69 % выпуска'],
-        ['Кто', '6 кошельков и 3 адреса с «пылью» (таблица выше)'],
+        ['Сколько', '13 133,52 wAGT — 1,64 % выпуска'],
+        ['Кто', 'кошельки покупателей, деплойер 293,14 и 3 адреса с «пылью» (таблица — снимок 20.12.2026)'],
         ['Когда', '14–15.12.2026 — покупки из пула и переводы'],
         ['Проверка', '<a href="https://basescan.org/token/0x4B47F96fD107434c5d047abF92373d1Ae26462E0#balances" target="_blank" rel="noopener">держатели в BaseScan</a>']
       ]
@@ -280,12 +280,12 @@ td a{word-break:break-all}
     circulation: {
       title: 'Шаг 4. Что ушло в оборот',
       badge: '61 039,90 wAGT · 7,63 %',
-      d: 'Из 800 000 wAGT на деплойере осталось 738 960,10. Всё остальное — 61 039,90 wAGT — ушло из резерва: 47 517,19 лежит в пуле (это может купить любой), 13 522,71 — на кошельках покупателей. Если считать оборотом только то, что лежит у людей без пула, это 13 522,71 wAGT.',
+      d: 'Из 800 000 wAGT на Safe лежит 738 960,10. Всё остальное — 61 039,90 wAGT — вне резерва: 47 906,38 в пуле (это может купить любой), 13 133,52 — на кошельках покупателей и деплойера.',
       facts: [
         ['Оборот', '61 039,90 wAGT = 800 000 − 738 960,10 (резерв на Safe 3 из 5)'],
-        ['В пуле', '47 517,19 (77,85 % оборота)'],
-        ['В кошельках', '13 522,71 (22,15 % оборота)'],
-        ['Цена по пулу', 'весь оборот ≈ $97']
+        ['В пуле', '47 906,38 (78,48 % оборота)'],
+        ['В кошельках', '13 133,52 (21,52 % оборота)'],
+        ['Цена по пулу', 'весь оборот ≈ $101']
       ]
     }
   };
@@ -377,5 +377,4 @@ td a{word-break:break-all}
 })();
 </script>
 <script src="/presence.js" defer></script>
-<script src="/assets/agt-lang.js?v=29" defer></script>
 </body></html>

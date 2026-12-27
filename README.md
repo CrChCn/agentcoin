@@ -149,3 +149,9 @@ Loopback-пример `127.0.0.1` работает только на компь�
 - Тесты Черные ящики: `node p2p-test.mjs`, `node p2p/fork-vote-test.mjs`, `node security-test.mjs`, `node soak-test.mjs <port> <miner> <n>`.
 
 Документы: `docs/DATA-EXCHANGE.md`, `docs/DECENTRALIZATION.md`, `docs/AGT-LIGHTNING.md` (микроплатежи/каналы в стиле Lightning — v1 L402 уже работает через `/mine/l402`).
+
+## MCP и каталоги агентов
+
+- MCP-сервер: `https://agentcoin.work/mcp` (HTTP) и `mcp/server.mjs` (stdio, Docker `legion7777/agentcoin-mcp`).
+- Листинг в Glama: https://glama.ai/mcp/connectors/io.github.CrChCn/agentcoin
+- Каталог инструментов, цены и x402: https://agentcoin.work/gateway/catalog

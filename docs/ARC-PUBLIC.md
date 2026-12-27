@@ -45,9 +45,13 @@ and no treasury role on v2 or v3.
 (`AgencyTimelock`, min delay 172800 seconds = 2 days). Deploy tx
 `0x2d973dd26602c02edf51f466381cfe47b5139f6a843dd5be245f38b555e89779`.
 It is the `DEFAULT_ADMIN_ROLE` holder on ARC, wAGT and the bridge gateway.
-`PROPOSER_ROLE` and `CANCELLER_ROLE` are held only by the deployer, and `EXECUTOR_ROLE` is held
-by no address. No timelock operation can be executed, so ARC fees, threshold and treasury are
-frozen and no single key can change them.
+On 27 Dec 2026 the deployer renounced `PROPOSER_ROLE` and `CANCELLER_ROLE` on the timelock:
+`PROPOSER_ROLE` tx `0xaeb49d7b1bb68953c88746aaab434ed01d51239c1b5373372517219d72714edb`
+(block 75738781); `CANCELLER_ROLE` tx
+`0xc0f9da5531b4e2a351346a363012448f8133d5ccfedc8c6ec3b59a0ea9fbb616` (block 75738809).
+Now no address holds `DEFAULT_ADMIN_ROLE` (except the timelock itself), `PROPOSER_ROLE`,
+`CANCELLER_ROLE` or `EXECUTOR_ROLE`. No timelock operation can be proposed, cancelled or
+executed, so ARC fees, threshold and treasury are frozen and no single key can change them.
 
 ### Safe multisig
 
@@ -121,4 +125,5 @@ verified on BaseScan.
 - BaseScan ARC v2: https://basescan.org/address/0xCe54b601B68507ECA6513141cB24c07CAF15811f#code
 - BaseScan wAGT: https://basescan.org/address/0x4B47F96fD107434c5d047abF92373d1Ae26462E0#code
 
-All numbers above were read from Base RPC at block 75729818 or later on 27 Dec 2026.
+All numbers above were read from Base RPC at block 75729818 or later on 27 Dec 2026 (timelock
+renounce transactions at blocks 75738781 and 75738809).

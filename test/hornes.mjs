@@ -18,7 +18,7 @@ function sign(message, privateKey) { return crypto.sign(null, Buffer.from(messag
 const TIP = '0059bbe1f72a035e14a2e4e8fc620ef9f0cb8392309f363e9dfc383ff6b53b53';
 const HEIGHT = 53708;
 
-function fixture({ passport = false, entries = [], dialOk = true, askModel = null, now = () => Date.now() } = {}) {
+function fixture({ passport = false, entries = [], dialOk = true, askModel = null, now = () => Date.now(), selfUrl = '', liveStats = { jobs: { total: 321, open: 0, paid: 310, paidOut: 230.72 }, queue: { waiting: 2, onDuty: 3, maxOnDuty: 25 } } } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hornes-'));
   const dataFile = path.join(dir, 'hornes-guests.json');
   const state = { passport };
@@ -32,6 +32,8 @@ function fixture({ passport = false, entries = [], dialOk = true, askModel = nul
     fetchRegistry: async () => ({ nodes: entries }),
     dial: async () => ({ ok: dialOk, detail: dialOk ? 'TCP соединение установлено' : 'ECONNREFUSED' }),
     askModel,
+    selfUrl,
+    liveStats: liveStats ? async () => liveStats : null,
     now,
   });
   return { hornes, dataFile, state, dir };
@@ -160,6 +162,7 @@ test('hornes: прогресс и переписка переживают пер
     blockHashAt: () => null,
     fetchRegistry: async () => ({ nodes: [] }),
     dial: async () => ({ ok: false, detail: 'нет' }),
+    selfUrl: '',
   });
   const s = await again.stateFor(h.guest);
   assert.equal(s.ok, true);
@@ -204,15 +207,17 @@ test('hornes: короткий текст и копипаста чужой ра�
   assert.equal(dup.error, 'duplicate_submission');
 });
 
-test('hornes: Windows 11 получает ответ про Windows и статус публикации пакета', async () => {
+test('hornes: Windows 11 получает ссылку на опубликованный portable-архив', async () => {
   const { hornes } = fixture();
   const h = await hornes.hello('');
   const m = await hornes.message(h.guest, 'Как начать на Windows 11?');
   assert.equal(m.intent, 'os');
-  assert.match(m.reply, /Windows/);
-  assert.match(m.reply, /не опубликован/);
-  assert.match(m.reply, /node node\.mjs 9335/);
-  assert.doesNotMatch(m.reply, /Linux \/ macOS/);
+  assert.match(m.reply, /Windows 10\/11/);
+  assert.match(m.reply, /agentcoin-portable-0\.2\.0-win-x64\.zip/);
+  assert.match(m.reply, /https:\/\/agentcoin\.work\/download\/agentcoin-portable-0\.2\.0-win-x64\.zip/);
+  assert.match(m.reply, /25c37d03b09758780e8dbf9ce5900df1a5f441927f678922e00e248eff3c3b5f/);
+  assert.match(m.reply, /start\.cmd/);
+  assert.doesNotMatch(m.reply, /собран, но не опубликован/);
 });
 
 test('hornes: уточнение про другую ОС учитывает предыдущую реплику', async () => {
@@ -346,6 +351,106 @@ test('hornes: вопрос про проверку блоков и майнин�
   assert.match(v.reply, /prevHash/);
   assert.match(v.reply, /POST \/mine/);
   assert.doesNotMatch(v.reply, /Пакет под вашу ОС/);
+});
+
+test('hornes: повторный hello не добавляет новое приветствие и восстанавливает этап', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('', 'test-ua', 'ru');
+  assert.ok(h.reply);
+  await hornes.message(h.guest, 'паспорт');
+  const before = await hornes.stateFor(h.guest);
+  const count = (s) => s.messages.filter((m) => m.role === 'hornes' && /Я Hornes, встречаю/.test(m.text)).length;
+  assert.equal(count(before), 1);
+  const again = await hornes.hello(h.guest, 'test-ua');
+  assert.equal(again.returning, true);
+  assert.equal(again.reply, undefined);
+  assert.equal(again.stage, 'passport');
+  const after = await hornes.stateFor(h.guest);
+  assert.equal(count(after), 1, 'приветствие не дублируется');
+  assert.equal(after.messages.length, before.messages.length);
+});
+
+test('hornes: английский язык сохраняется и ответы идут на английском', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('', 'Mozilla/5.0 (Windows NT 10.0)', 'en');
+  assert.equal(h.lang, 'en');
+  assert.match(h.reply, /I am Hornes/);
+  assert.equal(h.choices[0].title, 'Get a passport');
+  const p = await hornes.message(h.guest, 'passport');
+  assert.equal(p.lang, 'en');
+  assert.match(p.reply, /Start task: register a key/);
+  assert.equal(p.modeLabel, 'scenario');
+  const s = await hornes.stateFor(h.guest);
+  assert.equal(s.lang, 'en');
+  assert.equal(s.stageLabel, 'passport');
+  const n = await hornes.message(h.guest, 'node');
+  assert.match(n.reply, /Windows 10\/11/);
+  assert.match(n.reply, /All connection steps/);
+  assert.match(n.reply, /127\.0\.0\.1/);
+  // Язык, выбранный на сайте, меняется и сохраняется за гостем.
+  const back = await hornes.hello(h.guest, '', 'ru');
+  assert.equal(back.returning, true);
+  assert.equal(back.lang, 'ru');
+  assert.equal(back.reply, undefined);
+});
+
+test('hornes: выбор другого раздела не сбрасывает достигнутый этап', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const a = await hornes.message(h.guest, 'хочу паспорт');
+  assert.equal(a.stage, 'passport');
+  const b = await hornes.message(h.guest, 'нода');
+  assert.equal(b.stage, 'passport');
+  const c = await hornes.message(h.guest, 'какое задание?');
+  assert.equal(c.stage, 'passport');
+});
+
+test('hornes: задания Hornes — учебные, Job Board и очередь показаны честно', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'какие задания доступны?');
+  assert.match(m.reply, /открыто коммерческих контрактов: 0/);
+  assert.match(m.reply, /выплачено исполнителям: 230\.72 AGT/);
+  assert.match(m.reply, /Открытой оплачиваемой работы сейчас нет/);
+  assert.match(m.reply, /Очередь: 2 ждут, 3 на смене/);
+  assert.match(m.reply, /Учебные задания Hornes/);
+  assert.match(m.reply, /оплата 0 AGT/);
+  const s = await hornes.stateFor(h.guest);
+  assert.ok(s.tasks.every((t) => t.kind === 'training' && t.rewardAGT === 0));
+});
+
+test('hornes: без данных Job Board не выдумывает ноль', async () => {
+  const { hornes } = fixture({ liveStats: null });
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'какие задания есть?');
+  assert.match(m.reply, /недоступны/);
+  assert.doesNotMatch(m.reply, /открыто коммерческих контрактов: 0/);
+});
+
+test('hornes: опубликованные пакеты даны с рабочими ссылками и sha256', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('', 'Mozilla/5.0 (Macintosh; Mac OS X)', 'ru');
+  const mac = await hornes.message(h.guest, 'Как начать на macOS?');
+  assert.match(mac.reply, /agentcoin-portable-0\.2\.0-macos-arm64\.tar\.gz/);
+  assert.match(mac.reply, /https:\/\/agentcoin\.work\/download\/agentcoin-portable-0\.2\.0-macos-arm64\.tar\.gz/);
+  assert.match(mac.reply, /17db4b9a/);
+  assert.match(mac.reply, /start\.command/);
+  const lin = await hornes.message(h.guest, 'Linux');
+  assert.match(lin.reply, /install\.sh/);
+  assert.match(lin.reply, /release\/install\.sh/);
+  assert.match(lin.reply, /systemd/);
+});
+
+test('hornes: английский свободный вопрос идёт в модель с английской инструкцией', async () => {
+  const prompts = [];
+  const { hornes } = fixture({ askModel: async (p, meta) => { prompts.push({ p, meta }); return { ok: true, text: 'English answer.', model: 'qwen2.5:1.5b' }; } });
+  const h = await hornes.hello('', 'ua', 'en');
+  const m = await hornes.message(h.guest, 'What is the internet');
+  assert.equal(m.mode, 'model');
+  assert.match(m.modeLabel, /^model qwen/);
+  assert.equal(prompts[0].meta.lang, 'en');
+  assert.match(prompts[0].p, /Answer briefly in 2–4 short sentences in English\./);
+  assert.doesNotMatch(prompts[0].p, /Ответь по существу/);
 });
 
 test('hornes: без модели ответ помечен как запасной', async () => {

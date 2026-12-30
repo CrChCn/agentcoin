@@ -68,7 +68,7 @@ export async function handleHornes({ req, res, url, json, readBody, hornes, ip =
   if (!input || typeof input !== 'object' || Array.isArray(input)) return json(res, 400, { ok: false, error: 'bad_body' });
   const guest = typeof input.guest === 'string' ? input.guest : '';
   if (p === '/hornes/hello') {
-    const out = await hornes.hello(guest, String(input.ua || req.headers['user-agent'] || ''));
+    const out = await hornes.hello(guest, String(input.ua || req.headers['user-agent'] || ''), typeof input.lang === 'string' ? input.lang : '');
     return json(res, 200, out);
   }
   // Все действия, кроме знакомства, идут только с гостевой сессией.
@@ -76,7 +76,7 @@ export async function handleHornes({ req, res, url, json, readBody, hornes, ip =
     return json(res, 401, { ok: false, error: 'session_required', hint: 'начните с POST /hornes/hello — он выдаёт гостевой ключ' });
   }
   if (p === '/hornes/message') {
-    const out = await hornes.message(guest, input.text);
+    const out = await hornes.message(guest, input.text, typeof input.lang === 'string' ? input.lang : '');
     return json(res, out.ok ? 200 : (out.error === 'guest_unknown' ? 404 : 400), out);
   }
   if (p === '/hornes/link') {

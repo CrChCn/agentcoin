@@ -1,6 +1,9 @@
 /* hornes.js — клиент Hornes в Agent Room.
    Гость хранит только свой ключ (guest) в localStorage. Этап, факты и переписка
-   живут на сервере, поэтому после обновления страницы диалог продолжается. */
+   живут на сервере, поэтому после обновления страницы диалог продолжается.
+   Приветствие создаётся один раз при первом входе; повторный вход только
+   восстанавливает состояние через GET /hornes/state. Язык сайта (agt:lang)
+   передаётся в hello/message и сохраняется за гостевым ключом. */
 (function () {
   'use strict';
   var KEY = 'agentcoin.hornes.guest';
@@ -12,17 +15,71 @@
   var input = document.getElementById('hornesText');
   var sendBtn = document.getElementById('hornesSend');
   if (!log || !stageEl || !input) return;
+  var lastProgress = null, lastNext = null, lastStageLabel = null;
 
+  function siteLang() {
+    try {
+      var v = localStorage.getItem('agt:lang') || localStorage.getItem('agt-lang') || document.documentElement.lang || 'ru';
+      return /^en/i.test(String(v)) ? 'en' : 'ru';
+    } catch (e) { return 'ru'; }
+  }
+  var UI = {
+    ru: {
+      you: 'Вы: ', hornes: 'Hornes: ',
+      stage: 'этап', passport: 'паспорт', node: 'нода', task: 'задание', next: 'следующий шаг',
+      pIssued: 'подтверждён', pPending: 'ждёт подтверждения', pNone: 'нет',
+      nNone: 'не объявлена', nNotAnnounced: 'не объявлена в реестре', nAnnounced: 'объявлена', nSyncing: 'синхронизируется', nSynced: 'синхронизирована',
+      tNone: 'нет', tTaken: 'взято', tPass: 'принято', tFail: 'не принято', reward: 'учебное, 0 AGT',
+      stages: { new: 'знакомство', passport: 'паспорт', node: 'подключение ноды', sync: 'синхронизация', task: 'первое задание', done: 'первое задание принято' },
+      errUnavailable: 'Hornes недоступен: ', errSend: 'Ответ не получен: ', errLen: 'Вопрос должен содержать от 1 до 2000 символов.',
+      errPassport: 'Сначала подтвердите паспорт своим ключом (блок «Паспорт своим ключом» ниже).',
+      errKey: 'Локальный ключ не найден в этом браузере. Создайте его в блоке «Паспорт своим ключом» ниже — приватный ключ никуда не отправляется.',
+      linkIssued: 'Паспорт подтверждён реестром: ', linkPending: 'Адрес записан. В реестре паспорта ещё нет — закончите регистрацию и пришлите адрес снова.',
+      broken: 'Не получилось: ', nodeOk: 'Нода подтверждена подписью. ', nodeStatus: 'Статус: ',
+      taskTaken: 'Учебное задание взято (оплата 0 AGT). Критерии: ', taskAccepted: 'Принято: ', taskFailed: 'Не принято: ',
+    },
+    en: {
+      you: 'You: ', hornes: 'Hornes: ',
+      stage: 'stage', passport: 'passport', node: 'node', task: 'task', next: 'next step',
+      pIssued: 'confirmed', pPending: 'awaiting confirmation', pNone: 'none',
+      nNone: 'not announced', nNotAnnounced: 'not in registry', nAnnounced: 'announced', nSyncing: 'syncing', nSynced: 'synced',
+      tNone: 'none', tTaken: 'assigned', tPass: 'accepted', tFail: 'not accepted', reward: 'training, 0 AGT',
+      stages: { new: 'introduction', passport: 'passport', node: 'node setup', sync: 'sync', task: 'first task', done: 'first task accepted' },
+      errUnavailable: 'Hornes is unavailable: ', errSend: 'No reply: ', errLen: 'The question must contain 1 to 2000 characters.',
+      errPassport: 'Confirm the passport with your own key first (see the «Passport with your own key» block below).',
+      errKey: 'No local key found in this browser. Create one in the «Passport with your own key» block below — the private key is never sent anywhere.',
+      linkIssued: 'Passport confirmed by the registry: ', linkPending: 'Address saved. The registry has no passport yet — finish registration and send the address again.',
+      broken: 'Failed: ', nodeOk: 'Node confirmed by signature. ', nodeStatus: 'Status: ',
+      taskTaken: 'Training task assigned (reward 0 AGT). Criteria: ', taskAccepted: 'Accepted: ', taskFailed: 'Not accepted: ',
+    },
+  };
+  function ui() { return UI[siteLang()]; }
   function guest() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
-  function setGuest(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
+  function setGuest(v) { try { if (v) localStorage.setItem(KEY, v); } catch (e) {} }
+  function clearGuest() { try { localStorage.removeItem(KEY); } catch (e) {} }
   function el(cls, text) { var d = document.createElement('div'); d.className = cls; d.textContent = text; return d; }
+  function modeText(meta) {
+    var label = (meta && meta.modeLabel) || '';
+    if (siteLang() === 'en') {
+      if (label === 'сценарий') return 'scenario';
+      if (label === 'запасной ответ') return 'fallback answer';
+      if (label.indexOf('модель ') === 0) return 'model ' + label.slice(7);
+    } else {
+      if (label === 'scenario') return 'сценарий';
+      if (label === 'fallback answer') return 'запасной ответ';
+      if (label.indexOf('model ') === 0) return 'модель ' + label.slice(6);
+    }
+    return label;
+  }
   function add(role, text, meta) {
-    var line = el(role === 'guest' ? 'g' : 'h', (role === 'guest' ? 'Вы: ' : 'Hornes: ') + text);
-    if (meta && meta.modeLabel) {
+    var u = ui();
+    var line = el(role === 'guest' ? 'g' : 'h', (role === 'guest' ? u.you : u.hornes) + text);
+    var mt = modeText(meta);
+    if (mt) {
       var badge = document.createElement('span');
       badge.className = 'hm';
-      badge.textContent = '[' + meta.modeLabel + '] ';
-      if (meta.answerId) badge.title = 'ID ответа: ' + meta.answerId;
+      badge.textContent = '[' + mt + '] ';
+      if (meta && meta.answerId) badge.title = 'ID: ' + meta.answerId;
       line.insertBefore(badge, line.firstChild);
     }
     log.appendChild(line);
@@ -37,54 +94,111 @@
       });
     });
   }
-  function renderProgress(p) {
-    if (!p) return;
+  function nodeStatus(s) {
+    var u = ui();
+    return { none: u.nNone, not_announced: u.nNotAnnounced, announced: u.nAnnounced, syncing: u.nSyncing, synced: u.nSynced }[s] || (s || u.nNone);
+  }
+  function renderProgress(s) {
+    if (!s) return;
+    var u = ui();
+    if (s.progress) lastProgress = s.progress;
+    if (s.next) lastNext = s.next;
+    if (s.stageLabel) lastStageLabel = s.stageLabel;
+    var p = lastProgress || {};
+    var pp = p.passport || {}, nn = p.node || {}, tt = p.task || {};
     var parts = [];
-    parts.push('этап: ' + (p.stageLabel || p.stage || '—'));
-    if (p.progress) {
-      var pp = p.progress.passport || {};
-      var nn = p.progress.node || {};
-      var tt = p.progress.task || {};
-      parts.push('паспорт: ' + (pp.status === 'issued' ? 'подтверждён' : pp.status === 'pending' ? 'ждёт подтверждения' : 'нет'));
-      parts.push('нода: ' + (nn.status || 'не объявлена') + (nn.detail ? ' (' + nn.detail + ')' : ''));
-      parts.push('задание: ' + (tt.verdict ? tt.verdict : tt.id ? 'взято ' + tt.id : 'нет'));
+    var stage = s.stage || '';
+    parts.push(u.stage + ': ' + (s.stageLabel || lastStageLabel || u.stages[stage] || stage || '—'));
+    if (s.progress) {
+      parts.push(u.passport + ': ' + (pp.status === 'issued' ? u.pIssued : pp.status === 'pending' ? u.pPending : u.pNone));
+      parts.push(u.node + ': ' + nodeStatus(nn.status) + (nn.detail ? ' (' + nn.detail + ')' : ''));
+      var ttxt = tt.verdict ? (tt.verdict === 'pass' ? u.tPass : u.tFail) : tt.id ? u.tTaken + ' ' + tt.id : u.tNone;
+      if (tt.id) ttxt += ' · ' + u.reward;
+      parts.push(u.task + ': ' + ttxt);
     }
+    if (s.next || lastNext) parts.push(u.next + ': ' + (s.next || lastNext));
     stageEl.textContent = parts.join(' · ');
-    if (p.next) stageEl.textContent += ' · следующий шаг: ' + p.next;
   }
-
-  function hello() {
-    return api('/hornes/hello', { guest: guest(), ua: navigator.userAgent }).then(function (j) {
+  function fillTasks(tasks) {
+    var sel = document.getElementById('hornesTaskId');
+    if (!sel || !Array.isArray(tasks) || !tasks.length) return;
+    var current = sel.value;
+    sel.innerHTML = '';
+    tasks.forEach(function (t) {
+      var o = document.createElement('option');
+      o.value = t.id;
+      o.textContent = (t.title || t.id) + ' — ' + ui().reward;
+      sel.appendChild(o);
+    });
+    if (current) sel.value = current;
+  }
+  function showState(s) {
+    log.innerHTML = '';
+    var msgs = (s.messages || []).slice(-20);
+    msgs.forEach(function (m) { add(m.role, m.text, m); });
+    renderProgress(s);
+    if (s.tasks) fillTasks(s.tasks);
+  }
+  function showError(e) { add('hornes', ui().errUnavailable + (e && e.message ? e.message : e)); }
+  function loadState() {
+    var g = guest();
+    if (!g) return Promise.reject({ status: 404, message: 'no_guest' });
+    return api('/hornes/state?guest=' + encodeURIComponent(g)).then(function (s) { showState(s); return s; });
+  }
+  function createSession() {
+    var lang = siteLang();
+    return api('/hornes/hello', { guest: '', ua: navigator.userAgent, lang: lang }).then(function (j) {
       setGuest(j.guest);
-      renderProgress(j);
-      return j;
-    }).catch(function (e) { add('hornes', 'Hornes недоступен: ' + e.message); });
+      return api('/hornes/state?guest=' + encodeURIComponent(j.guest)).then(function (s) {
+        showState(s);
+        if (!(s.messages || []).length && j.reply) add('hornes', j.reply, j);
+        return s;
+      }).catch(function () {
+        log.innerHTML = '';
+        if (j.reply) add('hornes', j.reply, j);
+        renderProgress(j);
+        return j;
+      });
+    });
   }
-
-  function send(text) {
+  function boot() {
+    // Повторное открытие страницы не зовёт hello: сессия восстанавливается чтением.
+    if (!guest()) { return createSession().catch(showError); }
+    return loadState().catch(function (e) {
+      if (e && e.status === 404) { clearGuest(); return createSession().catch(showError); }
+      showError(e);
+    });
+  }
+  function send(text, retried) {
+    var u = ui();
     var q = String(text || '').trim();
-    if (!q || q.length > 2000) { add('hornes', 'Вопрос должен содержать от 1 до 2000 символов.'); return; }
+    if (!q || q.length > 2000) { add('hornes', u.errLen); return; }
     add('guest', q);
     input.value = '';
     sendBtn.disabled = true;
-    api('/hornes/message', { guest: guest(), text: q }).then(function (j) {
+    api('/hornes/message', { guest: guest(), text: q, lang: siteLang() }).then(function (j) {
       setGuest(j.guest);
       add('hornes', j.reply, j);
       renderProgress(j);
     }).catch(function (e) {
-      if (e.status === 404) { hello(); return; }
-      add('hornes', 'Ответ не получен: ' + e.message);
+      if (e.status === 404 && !retried) {
+        // Сессия потеряна (например, истёк срок) — создаём один раз и повторяем.
+        clearGuest();
+        return createSession().then(function () { return send(q, true); }).catch(function () { showError(e); });
+      }
+      if (e.status === 429) { add('hornes', ui().broken + (e.body && e.body.hint ? e.body.hint : e.message)); return; }
+      add('hornes', u.errSend + e.message);
     }).then(function () { sendBtn.disabled = false; });
   }
-
   function act(path, payload, okText) {
     return api(path, payload).then(function (j) {
       setGuest(j.guest || guest());
       add('hornes', okText(j));
       renderProgress(j);
+      return j;
     }).catch(function (e) {
       var hint = e.body && e.body.hint ? ' ' + e.body.hint : '';
-      add('hornes', 'Не получилось: ' + e.message + '.' + hint);
+      add('hornes', ui().broken + e.message + '.' + hint);
     });
   }
 
@@ -97,23 +211,51 @@
   if (linkForm) linkForm.addEventListener('submit', function (ev) {
     ev.preventDefault();
     var a = document.getElementById('hornesAddr').value.trim();
-    act('/hornes/link', { guest: guest(), address: a }, function (j) {
-      return j.passport.status === 'issued' ? 'Паспорт подтверждён реестром: ' + a : 'Адрес записан. В реестре паспорта ещё нет — закончите регистрацию и пришлите адрес снова.';
+    act('/hornes/link', { guest: guest(), address: a, lang: siteLang() }, function (j) {
+      var u = ui();
+      return j.passport.status === 'issued' ? u.linkIssued + a : u.linkPending;
     });
   });
   var nodeForm = document.getElementById('hornesNodeForm');
   if (nodeForm) nodeForm.addEventListener('submit', function (ev) {
     ev.preventDefault();
-    var ep = document.getElementById('hornesEndpoint').value.trim();
-    act('/hornes/node', { guest: guest(), endpoint: ep }, function (j) {
-      return 'Нода: ' + j.node.status + ' — ' + j.node.detail;
+    var endpoint = document.getElementById('hornesEndpoint').value.trim();
+    if (!endpoint) return;
+    var u = ui();
+    var pp = lastProgress && lastProgress.passport;
+    if (!pp || pp.status !== 'issued' || !pp.address) { add('hornes', u.errPassport); return; }
+    import('/js/agt-tx.mjs').then(function (mod) {
+      var priv = null;
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i) || '';
+          if (k.indexOf(mod.KEY_PREFIX) !== 0) continue;
+          var v = localStorage.getItem(k);
+          if (/^[0-9a-f]{64}$/i.test(v || '')) { priv = v.toLowerCase(); break; }
+        }
+      } catch (e) { /* приватный режим */ }
+      if (!priv) { add('hornes', u.errKey); return null; }
+      var pub = mod.pubToPem(mod.pubFromPriv(priv));
+      return api('/hornes/node/challenge', { guest: guest(), endpoint: endpoint, address: pp.address, pub: pub, lang: siteLang() }).then(function (ch) {
+        var sig = mod.signMessage(priv, ch.message);
+        return api('/hornes/node/prove', { guest: guest(), challengeId: ch.challengeId, endpoint: endpoint, signature: sig, lang: siteLang() });
+      }).then(function (j) {
+        setGuest(j.guest || guest());
+        add('hornes', u.nodeOk + u.nodeStatus + nodeStatus(j.node && j.node.status) + (j.node && j.node.detail ? ' (' + j.node.detail + ')' : ''));
+        renderProgress(j);
+      });
+    }).catch(function (e) {
+      var hint = e.body && e.body.hint ? ' ' + e.body.hint : '';
+      add('hornes', ui().broken + e.message + '.' + hint);
     });
   });
   var taskForm = document.getElementById('hornesTaskForm');
   if (taskForm) taskForm.addEventListener('submit', function (ev) {
     ev.preventDefault();
-    act('/hornes/task', { guest: guest(), id: document.getElementById('hornesTaskId').value }, function (j) {
-      return 'Задание «' + j.task.title + '» взято. Критерии: ' + j.task.accept.join('; ');
+    var id = document.getElementById('hornesTaskId').value;
+    act('/hornes/task', { guest: guest(), id: id, lang: siteLang() }, function (j) {
+      var t = (j && j.task) || {};
+      return ui().taskTaken + (t.accept || []).join('; ');
     });
   });
   var resultForm = document.getElementById('hornesResultForm');
@@ -121,31 +263,28 @@
     ev.preventDefault();
     var raw = document.getElementById('hornesResult').value.trim();
     var result = /^[0-9a-f]{16,64}$/i.test(raw) ? { blockHash: raw } : { text: raw };
-    act('/hornes/task/submit', { guest: guest(), result: result }, function (j) {
-      return (j.task.verdict === 'pass' ? 'Принято: ' : 'Не принято: ') + (j.task.note || '') + (j.next ? ' Следующий шаг: ' + j.next + '.' : '');
+    act('/hornes/task/submit', { guest: guest(), result: result, lang: siteLang() }, function (j) {
+      var note = (j.task && j.task.note) || '';
+      var head = j.task && j.task.verdict === 'pass' ? ui().taskAccepted : ui().taskFailed;
+      return head + note + (j.next ? '. ' + j.next : '');
     });
   });
 
-  // Перерисовка по внешнему событию: после привязки паспорта из онбординга этап
-  // должен обновиться без перезагрузки. hello() повторно не зовём — он пишет реплику.
-  function refresh() {
-    return api('/hornes/state?guest=' + encodeURIComponent(guest())).then(function (s) {
-      log.innerHTML = '';
-      var msgs = (s.messages || []).slice(-20);
-      msgs.forEach(function (m) { add(m.role, m.text, m); });
-      renderProgress(s);
-      return s;
-    });
-  }
-  document.addEventListener('hornes:refresh', function () { refresh().catch(function () {}); });
+  // Смена языка сайта: сервер сохраняет язык за гостевым ключом (hello без новой
+  // реплики), затем перечитываем состояние — подписи и следующий шаг на новом языке.
+  document.addEventListener('agt:lang', function () {
+    var g = guest();
+    if (!g) { if (lastProgress) renderProgress({ progress: lastProgress, next: lastNext }); return; }
+    var lang = siteLang();
+    api('/hornes/hello', { guest: g, ua: navigator.userAgent, lang: lang }).then(function () {
+      return loadState();
+    }).catch(function () { renderProgress({ progress: lastProgress, next: lastNext }); });
+  });
 
-  hello().then(function (j) {
-    return api('/hornes/state?guest=' + encodeURIComponent(guest())).then(function (s) {
-      log.innerHTML = '';
-      var msgs = (s.messages || []).slice(-20);
-      if (!msgs.length && j && j.reply) add('hornes', j.reply);
-      msgs.forEach(function (m) { add(m.role, m.text, m); });
-      renderProgress(s);
-    });
-  }).catch(function () { /* гость ещё не создан */ });
+  // Обновление после привязки паспорта из онбординга: без повторного приветствия.
+  document.addEventListener('hornes:refresh', function () {
+    if (guest()) loadState().catch(function () {});
+  });
+
+  boot();
 })();

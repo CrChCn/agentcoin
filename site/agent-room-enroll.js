@@ -87,14 +87,18 @@ async function linkHornes(address) {
   let guest = '';
   try { guest = localStorage.getItem(GUEST_KEY) || ''; } catch (e) {}
   if (!/^[0-9a-f]{48}$/.test(guest)) {
-    const h = await call('POST', '/api/v1/hornes/hello', { guest: '', ua: navigator.userAgent });
+    let lang = 'ru';
+    try { lang = /^en/i.test(localStorage.getItem('agt:lang') || '') ? 'en' : 'ru'; } catch (e) {}
+    const h = await call('POST', '/api/v1/hornes/hello', { guest: '', ua: navigator.userAgent, lang });
     if (h.s === 200 && h.d.guest) {
       guest = h.d.guest;
       try { localStorage.setItem(GUEST_KEY, guest); } catch (e) {}
     }
   }
   if (!guest) return null;
-  const r = await call('POST', '/api/v1/hornes/link', { guest, address });
+  let lang = 'ru';
+  try { lang = /^en/i.test(localStorage.getItem('agt:lang') || '') ? 'en' : 'ru'; } catch (e) {}
+  const r = await call('POST', '/api/v1/hornes/link', { guest, address, lang });
   return { s: r.s, d: r.d };
 }
 

@@ -58,7 +58,7 @@ async function call(method, route, body) {
 }
 
 async function hello() {
-  const r = await call('POST', '/hornes/hello', { guest: readGuest(), ua: 'hornes-cli/1' });
+  const r = await call('POST', '/hornes/hello', { guest: readGuest(), ua: 'hornes-cli/1', ...(opt('lang', '') ? { lang: opt('lang', '') } : {}) });
   if (r.status !== 200 || !r.data.guest) {
     fail(`hello: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
   }
@@ -117,10 +117,11 @@ try {
     if (!text) fail('нужен текст: node scripts/hornes-cli.mjs say "..."');
     let guest = readGuest();
     if (!guest) guest = (await hello()).data.guest;
-    let r = await call('POST', '/hornes/message', { guest, text });
+    const lang = opt('lang', '');
+    let r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) });
     if (r.status === 401 || r.status === 404) {
       guest = (await hello()).data.guest;
-      r = await call('POST', '/hornes/message', { guest, text });
+      r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) });
     }
     if (r.status !== 200) fail(`message: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
     writeGuest(r.data.guest);

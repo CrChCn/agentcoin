@@ -788,6 +788,79 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
   return { accepted: true, txid: String(tx.txid).slice(0, 16), mempool: r.mempoolSize };
 }
 
+// --- Gateway x402: безопасная выплата AGT из казны за USDC ---
+// Платёжный компонент не имеет ключей и не может выбирать сумму/адрес произвольно:
+// выплата идёт только с AGT_SALE_ADDRESS, только каноническому AGT-адресу, в пределах
+// действующих лимитов продажи, с уникальным memo/payoutId и проверкой остатка казны
+// с учётом уже отправленных в мемпул исходящих транзакций.
+function gatewaySaleLimits() {
+  const rate = Number(process.env.AGT_SALE_RATE || 500);
+  const maxUsdc = Math.max(1, Math.trunc(Number(process.env.AGT_SALE_MAX_USDC || 10)));
+  return { rate: rate > 0 && Number.isFinite(rate) ? rate : 500, maxAgt: (rate > 0 && Number.isFinite(rate) ? rate : 500) * maxUsdc };
+}
+let gatewaySalePayoutSeq = 0;
+function gatewayFindPayoutTx(memo) {
+  const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
+  if (!saleAddress || !memo) return null;
+  const same = (t) => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase() && String(t.memo || '') === String(memo);
+  try { for (const t of (bc.mempool || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, status: 'mempool', memo: t.memo }; } catch {}
+  try {
+    const chain = bc.chain || [];
+    for (let i = chain.length - 1; i >= Math.max(0, chain.length - 5000); i--) {
+      for (const t of (chain[i].txs || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, status: 'chain', memo: t.memo, height: chain[i].height ?? i };
+    }
+  } catch {}
+  return null;
+}
+async function gatewayFindAgtPayout({ memo } = {}) {
+  return gatewayFindPayoutTx(memo);
+}
+async function gatewaySalePayoutAgt({ to, amount, memo, payoutId } = {}) {
+  const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
+  const e = (code, status, extra = {}) => Object.assign(new Error(code), { code, status, ...extra });
+  if (!saleAddress) throw e('agt_sale_unavailable', 503);
+  if (!isCanonicalAddress(to)) throw e('invalid_address', 400);
+  const amt = Number(amount);
+  const lim = gatewaySaleLimits();
+  if (!Number.isFinite(amt) || amt <= 0 || amt > lim.maxAgt) throw e('bad_agt_amount', 400);
+  if (typeof memo !== 'string' || !memo.startsWith('x402:agt-sale:') || memo.length > 160) throw e('bad_payout_memo', 400);
+  if (payoutId && memo !== 'x402:agt-sale:' + payoutId) throw e('bad_payout_id', 400);
+  const all = loadWallets();
+  const w = all[saleAddress];
+  if (!w || !w.privKey) throw e('sale_wallet_not_found', 503);
+  if (bc.security.isBanned(saleAddress)) throw e('sale_address_banned', 503);
+  const existing = gatewayFindPayoutTx(memo);
+  if (existing) return existing;
+  const bal = Number((bc.balances() || {})[saleAddress] || 0);
+  const pendingOut = (bc.mempool || []).filter(t => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase()).reduce((a, t) => a + (Number(t.amount) || 0), 0);
+  const available = bal - pendingOut;
+  if (!(available >= amt)) throw e('sale_wallet_insufficient', 503, { available: Math.max(0, available) });
+  const nonce = Date.now() * 1000 + (gatewaySalePayoutSeq++ % 1000);
+  const tx = { from: saleAddress, fromPub: w.pub, to, amount: amt, nonce, ts: Math.floor(Date.now() / 1000), memo };
+  tx.txid = txDigest(tx);
+  tx.signature = signTransaction(tx, w.privKey);
+  const r = bc.addTransaction(tx);
+  if (!r.ok) throw e(r.reason || 'tx_rejected', 409, { reason: r.reason || 'tx_rejected' });
+  setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
+  console.log(`[gateway-sale] payout ${String(tx.txid).slice(0, 16)} → ${String(to).slice(0, 12)}… ${amt} AGT (${payoutId || ''})`);
+  return { txid: String(tx.txid), from: saleAddress, to, amount: amt, status: 'sent', payoutId: payoutId || null, memo };
+}
+async function gatewayConfirmAgtPayout(txid) {
+  const want = String(txid || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(want)) return { confirmed: false, confirmations: 0, height: null };
+  try {
+    const chain = bc.chain || [];
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const blk = chain[i];
+      if ((blk.txs || []).some(t => String(t.txid || '').toLowerCase() === want)) {
+        return { confirmed: true, height: blk.height ?? i, blockHash: blk.hash || null, confirmations: Math.max(1, chain.length - i) };
+      }
+    }
+    if ((bc.mempool || []).some(t => String(t.txid || '').toLowerCase() === want)) return { confirmed: false, confirmations: 0, height: null, mempool: true };
+  } catch {}
+  return { confirmed: false, confirmations: 0, height: null };
+}
+
 // Пул: кошелёк пула — AGT_POOL_ADDRESS или локальный кошелёк с label pool/pool-avac.
 function resolvePoolWallet() {
   const all = loadWallets();
@@ -998,12 +1071,16 @@ if (process.env.AGT_SITE_SYNC !== '0') {
 const GATEWAY_PUBLIC_URL = String(process.env.AGT_GATEWAY_PUBLIC_URL || 'https://agentcoin.work').replace(/\/+$/, '');
 const gateway = createGateway({
   dataDir: DATA_DIR, publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`,
+  paymentDir: process.env.AGT_GATEWAY_PAYMENT_DIR || null,
   log: (m) => console.log(m),
+  payoutAgt: gatewaySalePayoutAgt,
+  findAgtPayout: gatewayFindAgtPayout,
+  confirmAgtPayout: gatewayConfirmAgtPayout,
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });
 const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });
 const GATEWAY_PUBLIC_RE = /^[/](?:openapi[.]json|agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats|analytics(?:[.]json)?)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad|buy-agt)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|glama[.]json|x402)|mcp[/][.]well-known[/]glama[.]json)(?:[?].*)?$/;
-const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp', '/a2a']);
+const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/x402/buy-agt', '/mcp', '/a2a']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
 // сервер закрывал сокет, пока клиент ещё считал его живым, и следующий POST /join

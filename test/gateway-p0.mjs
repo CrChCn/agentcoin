@@ -240,7 +240,14 @@ try {
     assert.ok(a.json.paidRequests.total === 0, 'no paid requests yet');
     assert.equal(a.json.payments.successful, 0, 'no invented payments');
     assert.equal(a.json.payments.usdcReceived, 0);
-    assert.equal(a.json.payments.refunds, 0);
+    assert.equal(a.json.payments.refunds, null, 'refunds are unknown (null), not invented zero');
+    assert.equal(a.json.payments.verifiedRefunds, 0);
+    assert.equal(a.json.serviceMetrics.commissionsUsd, null);
+    assert.equal(a.json.serviceMetrics.serviceAvailability, null);
+    assert.equal(a.json.availability.external, null);
+    assert.equal(a.json.serviceMetrics.priceRequests, 0);
+    assert.equal(a.json.serviceMetrics.paymentAttempts, 0);
+    assert.equal(a.json.serviceMetrics.deliveredServices, 0);
     assert.equal(a.json.serviceIncome.usd, 0);
     assert.equal(a.json.agtSales.agtSold, 0, 'AGT sales separate from service income');
     assert.equal(a.json.identifiedAgents.x402Payers, 0, 'anonymous requests are not agents');

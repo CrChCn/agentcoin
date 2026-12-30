@@ -53,6 +53,7 @@ try {
       AGT_PEER_GOSSIP: '0', AGT_A2A_PUBLIC: '0', PUBLIC_URL: 'http://127.0.0.1:' + port,
       AGT_X402_ENABLED: '1', AGT_X402_PAYTO: '0x' + '12'.repeat(20), AGT_X402_NETWORK: 'eip155:8453',
       AGT_X402_FACILITATOR_URL: 'http://127.0.0.1:' + facPort,
+      AGT_SALE_ADDRESS: 'AGT' + '12'.repeat(20),
     },
   });
   const base = 'http://127.0.0.1:' + port;
@@ -162,7 +163,7 @@ try {
   assert.equal(paid.status, 200, paid.text);
   assert.ok(paid.headers.get('payment-response'));
   assert.equal(paid.json.card.address, address);
-  assert.equal(verifyReceipt(paid.json.receipt), true);
+  assert.equal(verifyReceipt(paid.json.receipt, { keys: keys.json.receiptKeys }), true);
   step('x402 trust card на ноде: 402 → verify/settle (mock) → 200 + квитанция');
 
   // x402: платное объявление
@@ -178,6 +179,22 @@ try {
   const ads = await j('GET', '/board/items?kind=ad');
   assert.equal(ads.json.items.length, 1);
   step('x402 объявление на ноде: 402 → 200, запись в ленте');
+
+  // x402: покупка AGT — маршрут публичный, payoutAgt подключён в node.mjs.
+  // Кошелёк казны в этом изолированном тесте не пополнен, поэтому проверка остатка
+  // отклоняет покупку до списания USDC (sold_out); реальные средства не используются.
+  const buyBody = { address, usdc: 1 };
+  const buyUnpaid = await j('POST', '/x402/buy-agt', buyBody);
+  assert.equal(buyUnpaid.status, 402, 'public POST /x402/buy-agt returns x402 challenge (payoutAgt wired): ' + buyUnpaid.text.slice(0, 160));
+  const buyReq = JSON.parse(Buffer.from(buyUnpaid.headers.get('payment-required'), 'base64').toString('utf8')).accepts[0];
+  assert.equal(buyReq.amount, '1000000');
+  const buyPay = { x402Version: 2, accepted: buyReq, payload: { signature: '0x' + '55'.repeat(65), authorization: { from: '0x' + '66'.repeat(20), to: buyReq.payTo, value: buyReq.amount, validAfter: String(ts - 5), validBefore: String(ts + 120), nonce: '0x' + crypto.randomBytes(32).toString('hex') } } };
+  const buyPaid = await j('POST', '/x402/buy-agt', buyBody, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(buyPay)).toString('base64') });
+  assert.equal(buyPaid.status, 503, buyPaid.text);
+  assert.equal(buyPaid.json.error, 'sold_out', 'treasury balance checked before USDC settlement');
+  assert.equal(buyPaid.json.available, 0);
+  assert.ok(!buyPaid.json.payment, 'no USDC settle for rejected sale');
+  step('x402 покупка AGT на ноде: публичный /x402/buy-agt, payoutAgt подключён (пустая казна → 503 sold_out до списания USDC)');
 
   // MCP HTTP
   const init = await j('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });

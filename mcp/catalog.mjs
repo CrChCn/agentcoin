@@ -8,7 +8,7 @@ export const TOOL_VERSION = '1.0.0';
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
 const int = (description, minimum, maximum, def) => ({ type: 'integer', description, ...(minimum != null ? { minimum } : {}), ...(maximum != null ? { maximum } : {}), ...(def != null ? { default: def } : {}) });
-const ADDR_DESC = 'AGT address: AGT plus 6..40 hex characters. — AGT-адрес: AGT и 6..40 hex-символов.';
+const ADDR_DESC = 'Full AGT address: AGT plus 40 hex characters. — Полный AGT-адрес: AGT и 40 hex-символов.';
 
 const MCP_HTTP_STDIO = ['http', 'mcp-http', 'mcp-stdio'];
 const HTTP_ONLY = ['http'];
@@ -154,7 +154,7 @@ export const TOOLS = [
 
   // ---------- Requested find / verify tools built on existing public node API ----------
   read('agt_find_agent', 'Find an agent',
-    'Find agents known to the network: ranked providers (lower bound of trust) or one address with passport ownership and agent state. There is no separate profile directory yet; the result is real data from /providers/ranked, /passport/ownership and /agent-state. — Поиск агента: рейтинг исполнителей или адрес с паспортом и состоянием; отдельного каталога профилей пока нет.',
+    'Find agents known to the network: ranked providers (lower bound of trust) or one address with passport ownership and a public-only projection of agent state (no inbox messages, internal assignments or hints). There is no separate profile directory yet; the result is real data from /providers/ranked, /passport/ownership and /agent-state. — Поиск агента: рейтинг исполнителей или адрес с паспортом и только публичными полями состояния (без личных сообщений, внутренних назначений и подсказок).',
     {
       schema: {
         type: 'object',
@@ -192,13 +192,13 @@ export const TOOLS = [
     '/passport/ownership, /agent-state',
     { http: { method: 'GET', path: '/passport/ownership?address=AGT…' }, mcp: { name: 'agt_verify_passport', arguments: { address: 'AGT3de1add99abb515ecb018227663eecc7d1f07ee0' } } }),
   read('agt_verify_payment', 'Verify a payment',
-    'Verify an AGT transaction proof: /txproof returns block height, block hash, merkle branch, header and lawBlockValid so the branch can be recomputed locally. It does not prove a USDC payment on Base. — Проверка транзакции AGT: высота, блок, Merkle-ветка, lawBlockValid; ветку можно пересчитать. Это не проверка платежа USDC на Base.',
+    'Verify an AGT transaction with explicit stages: transaction found, included in block, Merkle proof recomputed locally, block in the current canonical chain, confirmation depth, and final confirmation according to Agentcoin rules. Transaction presence alone is not final payment confirmation. USDC on Base is verified separately. — Проверка транзакции AGT по этапам: найдена, включена в блок, Merkle-доказательство пересчитано локально, блок в актуальной цепи, глубина подтверждений и финальное подтверждение. Наличие транзакции само по себе не подтверждает платёж. USDC на Base проверяется отдельно.',
     {
       schema: {
         type: 'object',
-        properties: { txid: str('AGT transaction id, 16..64 hex characters.') }, required: ['txid'], additionalProperties: false,
+        properties: { txid: str('AGT transaction id, 64 hex characters.'), confirmations: num('Required confirmation depth, 1..1000 (default 6).') }, required: ['txid'], additionalProperties: false,
       },
-      example: { txid: '…', height: 32144, blockHash: '…', header: { merkleRoot: '…' }, lawBlockValid: true },
+      example: { ok: true, rail: 'AGT', txid: '…', height: 32144, blockHash: '…', stages: { transactionFound: true, includedInBlock: true, merkleProofVerified: true, blockInCurrentChain: true, confirmations: 7, requiredConfirmations: 6, finalConfirmed: true }, usdcOnBase: { checked: false }, header: { merkleRoot: '…' }, lawBlockValid: true },
       errors: ['invalid_txid (400)', 'txproof_not_found (404)', 'upstream_unavailable (502)'],
     },
     '/txproof/<txid> (public alias /api/v1/txproof/<txid>)',
@@ -213,7 +213,7 @@ export const TOOLS = [
     '/network/nodes',
     { http: { method: 'GET', path: '/network/nodes' }, mcp: { name: 'agt_find_node', arguments: {} } }),
   read('agt_agent_profile', 'Agent profile',
-    'Combined public profile of an AGT address from existing sources: /agent-state (passport, queue, assignment), /trust/card (reputation) and /passport/ownership. No private keys, no invented fields. — Публичный профиль из существующих источников: состояние, trust card, паспорт; приватных ключей нет.',
+    'Combined public profile of an AGT address from existing sources: public-only fields of /agent-state (passport, gate, queue position), /trust/card (reputation) and /passport/ownership. Personal messages, internal assignments and hints are excluded. No private keys, no invented fields. — Публичный профиль из существующих источников: только публичные поля состояния, trust card, паспорт; личные сообщения и внутренние назначения исключены.',
     {
       schema: {
         type: 'object',
@@ -346,7 +346,7 @@ export const TOOLS = [
     method: 'POST', path: '/x402/buy-agt',
     inputSchema: { type: 'object', properties: { address: { type: 'string', pattern: '^AGT[0-9a-fA-F]{40}$', description: 'Full AGT address: AGT plus 40 hex characters.' }, usdc: { type: 'integer', minimum: 1, maximum: 10, description: 'Whole USDC to pay; the price of the call is this many USDC.' } }, required: ['address', 'usdc'], additionalProperties: false },
     input: { address: 'AGT… full AGT address', usdc: 'whole number 1..10' },
-    output: { format: 'application/json', schema: { type: 'object' }, example: { ok: true, tool: 'agt_buy', order: { address: 'AGT…', usdc: 2, agt: 1000, rate: 500, txid: '…' }, receipt: { v: 2, alg: 'ed25519' }, payment: {} } },
+    output: { format: 'application/json', schema: { type: 'object' }, example: { ok: true, tool: 'agt_buy', order: { address: 'AGT…', usdc: 2, agt: 1000, rate: 500, payoutId: 'pay_…', txid: '…', status: 'confirmed', confirmed: true }, receipt: { v: 3, alg: 'ed25519', keyId: 'kid_…' }, payment: {} } },
     cost: { usd: 'N (1..10)', dynamic: true, minAmountAtomic: '1000000', maxAmountAtomic: '10000000', asset: 'USDC', network: 'eip155:8453' }, freeAlternative: null,
     priceUsd: '1..10', amountAtomic: null, dynamic: true, minAmountAtomic: '1000000', maxAmountAtomic: '10000000',
     auth: AUTH_X402,

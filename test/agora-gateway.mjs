@@ -228,18 +228,21 @@ try {
     assert.equal(paid.json.card.grade, 'B');
     assert.equal(paid.json.payment.transaction, '0x' + 'ab'.repeat(32));
     assert.ok(paid.headers['payment-response'], 'PAYMENT-RESPONSE header set');
-    assert.equal(verifyReceipt(paid.json.receipt), true, 'signed receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt, { keys: gw.receiptKeys() }), true, 'trusted receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt), false, 'receipt without trusted key registry is not trusted');
     assert.equal(paid.json.receipt.payload.tool, 'agt_trust_card');
-    assert.equal(paid.json.receipt.payload.v, 2, 'receipt v2 binds request and payment');
+    assert.equal(paid.json.receipt.payload.v, 3, 'receipt v3 binds keyId, request and payment');
+    assert.ok(paid.json.receipt.payload.keyId, 'receipt carries keyId');
     assert.equal(paid.json.receipt.payload.payTo, env.AGT_X402_PAYTO, 'receipt includes recipient');
     assert.equal(paid.json.receipt.payload.amountAtomic, '10000', 'receipt includes price');
     assert.ok(paid.json.receipt.payload.resource.endsWith('/x402/trust-card'), 'receipt includes resource');
     assert.ok(paid.json.receipt.payload.requestHash, 'receipt includes request hash');
     assert.equal(paid.json.receipt.payload.nonce, good.payload.authorization.nonce, 'receipt includes payment nonce');
-    assert.equal(paid.json.payment.paymentKey, 'eip155:8453:' + good.payload.authorization.nonce, 'payment key exposed');
-    assert.equal(verifyReceipt({ ...paid.json.receipt, payload: { ...paid.json.receipt.payload, tool: 'other' } }), false, 'tampered receipt rejected');
+    const expKey = [env.AGT_X402_NETWORK, cfg.asset, good.payload.authorization.from, env.AGT_X402_PAYTO, good.payload.authorization.nonce].join(':').toLowerCase();
+    assert.equal(paid.json.payment.paymentKey, expKey, 'payment key includes network, asset, payer, payee, nonce');
+    assert.equal(gw.verifyReceipt({ ...paid.json.receipt, payload: { ...paid.json.receipt.payload, tool: 'other' } }), false, 'tampered receipt rejected');
     assert.equal(totalReq.verify, 1); assert.equal(totalReq.settle, 1);
-    assert.ok(fs.existsSync(path.join(tmp, 'gateway', 'paid-results.jsonl')), 'idempotency result is persisted');
+    assert.ok(fs.existsSync(path.join(tmp, 'gateway', 'payment-journal.jsonl')), 'payment state journal is persisted');
 
     // повторная доставка того же оплаченного запроса: тот же результат, без второго списания
     const replay = await httpJson(appPort, 'GET', p, undefined, { 'PAYMENT-SIGNATURE': payHeader });
@@ -284,7 +287,7 @@ try {
     assert.equal(paid.json.item.kind, 'ad');
     assert.equal(paid.json.item.paid.rail, 'x402');
     assert.ok(paid.json.item.expiresAt, 'ad has expiry');
-    assert.equal(verifyReceipt(paid.json.receipt), true, 'ad receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt, { keys: gw.receiptKeys() }), true, 'ad receipt verifies');
     const feed = await httpJson(appPort, 'GET', '/board/items?kind=ad');
     assert.equal(feed.json.items.length, 1);
     assert.equal(feed.json.items[0].id, paid.json.item.id);

@@ -121,29 +121,20 @@ AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
 
 ## Квитанция
 
-После оплаты в ответе есть `receipt`: `{v:1, alg:"ed25519", pub, payload, message, signature}`.
-`message` — строка
+После оплаты в ответе есть `receipt`: `{v:3, alg:"ed25519", keyId, pub, payload, message, signature}`.
+Подпись — Ed25519 ключом ноды; ключ хранится в `gateway/receipt-key-<keyId>.pem` (`0600`),
+реестр доверенных ключей — `${AGT_DATA_DIR}/gateway/receipt-keys.json`. Публичный список
+ключей с `keyId` и активным ключом — `GET /gateway/keys`.
+`resultHash` — sha256 от стабильной JSON-сериализации результата (ключи отсортированы).
+Проверять квитанцию нужно только по доверенному реестру ключей (`verifyReceipt(receipt,
+{ keys, result })` или `gateway.verifyReceipt(receipt)`); подпись, проверенная по `pub`
+из самой квитанции, не доказывает выдачу Agentcoin. Ротация ключей сохраняет старые
+ключи для проверки исторических квитанций v1/v2/v3.
 
-```
-AGT-GATEWAY-RECEIPT-V1
-agentcoin-gateway
-<tool>
-<payer>
-<network>
-<transaction>
-<amountAtomic>
-<asset>
-<resultHash>
-<issuedAt>
-```
-
-Подпись — Ed25519 ключом ноды (`${AGT_DATA_DIR}/gateway/receipt-key.pem`, `0600`,
-создаётся при первом старте). Публичный ключ — `GET /gateway/keys`. `resultHash` —
-sha256 от стабильной JSON-сериализации результата (ключи отсортированы). Проверка:
-`verifyReceipt()` в `gateway.mjs` или вручную по `receipt.message`.
-
-Журнал платежей: `${AGT_DATA_DIR}/gateway/payments.jsonl` — только инструмент, сеть,
-сумма, актив, адрес плательщика, хеш транзакции, время. Без IP и секретов.
+Авторитетный журнал состояний платежа: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
+(для нескольких нод — общий `AGT_GATEWAY_PAYMENT_DIR`). Состояния: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+`RECONCILIATION_REQUIRED`, `REFUNDED` (только с доказательством возврата).
 
 ## x402-клиент (CLI)
 

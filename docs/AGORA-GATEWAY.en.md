@@ -121,29 +121,20 @@ If `AGT_X402_ENABLED` is not `1` or `payTo` is invalid, paid routes answer 503
 
 ## Receipt
 
-After payment the response contains `receipt`: `{v:1, alg:"ed25519", pub, payload, message, signature}`.
-`message` is the string
+After payment the response contains `receipt`: `{v:3, alg:"ed25519", keyId, pub, payload, message, signature}`.
+The signature uses the node Ed25519 key; the private key is stored in
+`gateway/receipt-key-<keyId>.pem` (`0600`), and the trusted registry is
+`${AGT_DATA_DIR}/gateway/receipt-keys.json`. Public list of trusted keys with `keyId` and
+the active key: `GET /gateway/keys`.
+`resultHash` is sha256 of the stable JSON serialization of the result (sorted keys).
+Verify only against the trusted key registry (`verifyReceipt(receipt, { keys, result })`
+or `gateway.verifyReceipt(receipt)`); a signature checked with `receipt.pub` alone does
+not prove an Agentcoin receipt. Key rotation keeps old keys for historical v1/v2/v3 receipts.
 
-```
-AGT-GATEWAY-RECEIPT-V1
-agentcoin-gateway
-<tool>
-<payer>
-<network>
-<transaction>
-<amountAtomic>
-<asset>
-<resultHash>
-<issuedAt>
-```
-
-Signature is made with the node Ed25519 key (`${AGT_DATA_DIR}/gateway/receipt-key.pem`,
-`0600`, created on first start). Public key: `GET /gateway/keys`. `resultHash` is sha256
-of the stable JSON serialization of the result (sorted keys). Verification:
-`verifyReceipt()` in `gateway.mjs`, or manually against `receipt.message`.
-
-Payment journal: `${AGT_DATA_DIR}/gateway/payments.jsonl` contains only tool, network,
-amount, asset, payer address, transaction hash and time. No IP or secrets.
+Authoritative payment state journal: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
+(for multiple nodes use a shared `AGT_GATEWAY_PAYMENT_DIR`). States: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+`RECONCILIATION_REQUIRED`, `REFUNDED` (only with proof of refund).
 
 ## x402 client (CLI)
 

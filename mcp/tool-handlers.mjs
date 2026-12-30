@@ -1,8 +1,31 @@
 // Общие обработчики read-only инструментов для HTTP MCP и локального stdio MCP.
 // Один код — один результат: HTTP MCP и stdio MCP не могут разойтись в поведении.
 // get(path) возвращает распарсенный JSON; запись и оплата здесь не выполняются.
-const ADDR_RE = /^AGT[0-9a-fA-F]{6,}$/;
-const TXID_RE = /^[0-9a-fA-F]{16,64}$/;
+import crypto from 'node:crypto';
+
+// Канонические форматы протокола Agentcoin: AGT + 40 hex, txid = 64 hex.
+const ADDR_RE = /^AGT[0-9a-fA-F]{40}$/;
+const TXID_RE = /^[0-9a-fA-F]{64}$/;
+
+function sha256d(data) {
+  const h1 = crypto.createHash('sha256').update(String(data)).digest();
+  return crypto.createHash('sha256').update(h1).digest('hex');
+}
+
+// Публичная проекция /agent-state: только разрешённые поля, без личных
+// сообщений (inbox), внутренних назначений и служебных подсказок.
+function publicAgentState(state) {
+  const s = state && typeof state === 'object' && !Array.isArray(state) ? state : {};
+  const out = {
+    address: s.address ?? null,
+    code: s.code ?? null,
+    passport: s.passport ?? null,
+    headHash: s.headHash ?? null,
+    gate: s.gate ?? null,
+  };
+  if (s.queue && typeof s.queue === 'object') out.queue = { position: s.queue.position ?? null, waiting: s.queue.waiting ?? null };
+  return out;
+}
 
 const clamp = (v, min, max, def) => {
   const n = Math.trunc(Number(v ?? def));
@@ -11,7 +34,7 @@ const clamp = (v, min, max, def) => {
 const clean = (v) => String(v ?? '').trim();
 const addr = (v, label = 'address') => {
   const a = clean(v);
-  if (!ADDR_RE.test(a)) throw new Error(`invalid ${label}: expected AGT + 6..40 hex characters`);
+  if (!ADDR_RE.test(a)) throw new Error(`invalid ${label}: expected AGT + 40 hex characters`);
   return a;
 };
 
@@ -66,7 +89,7 @@ export function createReadTools({ get }) {
           get('/agent-state?address=' + encodeURIComponent(address)),
           get('/passport/ownership?address=' + encodeURIComponent(address)),
         ]);
-        return { ok: true, address, state, ownership, source: ['/agent-state', '/passport/ownership'] };
+        return { ok: true, address, state: publicAgentState(state), ownership, source: ['/agent-state', '/passport/ownership'], publicFieldsOnly: true };
       }
       const limit = clamp(a.limit, 1, 100, 20);
       const minJobs = clamp(a.minJobs, 0, 100000, 1);
@@ -101,16 +124,74 @@ export function createReadTools({ get }) {
 
     agt_verify_payment: async (a = {}) => {
       const txid = clean(a.txid).toLowerCase();
-      if (!TXID_RE.test(txid)) throw new Error('invalid txid: expected 16..64 hex characters');
-      const proof = await get('/api/v1/txproof/' + encodeURIComponent(txid));
+      if (!TXID_RE.test(txid)) throw new Error('invalid txid: expected 64 hex characters');
+      const requiredConfirmations = clamp(a.confirmations, 1, 1000, 6);
+      const usdcOnBase = {
+        checked: false, status: null,
+        note: 'USDC on Base is verified separately via the x402 facilitator / Base RPC; this tool checks only an AGT transaction. — USDC на Base проверяется отдельно через x402/Base RPC; этот инструмент проверяет только транзакцию AGT.',
+      };
+      let proof = null;
+      try { proof = await get('/api/v1/txproof/' + encodeURIComponent(txid)); }
+      catch (e) {
+        let inMempool = false;
+        try { const m = await get('/mempool'); inMempool = Array.isArray(m && m.txids) && m.txids.map(x => String(x).toLowerCase()).includes(txid); } catch {}
+        const stages = {
+          transactionFound: false, inMempool, includedInBlock: false, merkleProofVerified: false,
+          blockInCurrentChain: null, confirmations: null, requiredConfirmations, finalConfirmed: false,
+        };
+        return {
+          ok: true, rail: 'AGT', txid, height: null, blockHash: null, includedInBlock: false,
+          paymentConfirmed: false, confirmed: false, lawBlockValid: null, header: null, merkleBranch: null,
+          stages, usdcOnBase,
+          note: 'AGT transaction was not found in the canonical chain; it is not a confirmed payment. — Транзакция AGT не найдена в канонической цепи; это не подтверждённый платёж.',
+        };
+      }
+      const heightNum = Number(proof && proof.height);
+      const height = proof && proof.height !== null && proof.height !== undefined && Number.isFinite(heightNum) ? heightNum : null;
+      const header = proof && proof.header && typeof proof.header === 'object' ? proof.header : {};
+      const branch = Array.isArray(proof && proof.merkleBranch) ? proof.merkleBranch : [];
+      let cur = txid;
+      let branchFormatOk = true;
+      for (const step of branch) {
+        if (!step || typeof step.hash !== 'string' || (step.side !== 'left' && step.side !== 'right')) { branchFormatOk = false; break; }
+        cur = step.side === 'right' ? sha256d(cur + step.hash) : sha256d(step.hash + cur);
+      }
+      const merkleProofVerified = Boolean(branchFormatOk && typeof header.merkleRoot === 'string' && cur === header.merkleRoot);
+      const includedInBlock = Boolean(height !== null && proof && proof.blockHash && String(proof.txid || '').toLowerCase() === txid);
+      let blockInCurrentChain = null;
+      let confirmations = null;
+      try {
+        const h = await get(`/headers?from=${encodeURIComponent(height)}&limit=1`);
+        const chainCount = Number(h && h.height);
+        const row = Array.isArray(h && h.headers) ? h.headers.find(x => Number(x.height) === height) : null;
+        if (row && Number.isFinite(chainCount)) {
+          blockInCurrentChain = String(row.hash || '') === String(proof.blockHash || '') && Number(row.height) === height;
+          const tipHeight = chainCount > 0 ? chainCount - 1 : null;
+          confirmations = tipHeight !== null ? Math.max(0, tipHeight - height + 1) : null;
+        }
+      } catch { blockInCurrentChain = null; confirmations = null; }
+      const finalConfirmed = Boolean(
+        includedInBlock && merkleProofVerified && blockInCurrentChain === true &&
+        proof.lawBlockValid !== false && confirmations !== null && confirmations >= requiredConfirmations
+      );
+      const stages = {
+        transactionFound: true,
+        includedInBlock,
+        merkleProofVerified,
+        blockInCurrentChain,
+        confirmations,
+        requiredConfirmations,
+        finalConfirmed,
+      };
       return {
-        ok: true, txid,
-        height: proof.height ?? null, blockHash: proof.blockHash ?? null,
-        includedInBlock: Number.isFinite(Number(proof.height)) && Number(proof.height) > 0,
+        ok: true, rail: 'AGT', txid,
+        height, blockHash: proof.blockHash ?? null,
+        includedInBlock, merkleProofVerified, blockInCurrentChain, confirmations, requiredConfirmations,
+        paymentConfirmed: finalConfirmed, confirmed: finalConfirmed,
         lawBlockValid: proof.lawBlockValid ?? null,
         header: proof.header ?? null, merkleBranch: proof.merkleBranch ?? null,
-        proof,
-        note: 'Recompute the merkle branch locally; this verifies an AGT transaction, not a USDC payment on Base. — Пересчитайте Merkle-ветку; это проверка транзакции AGT, не платежа USDC.',
+        stages, proof, usdcOnBase,
+        note: 'Stages are checked locally (Merkle root recomputed, current-chain header match, confirmation depth). Transaction presence alone is not a confirmed payment; USDC on Base is checked separately. — Этапы проверены локально (Merkle пересчитан, блок сверен с актуальной цепью, глубина подтверждений). Наличие транзакции само по себе не подтверждает платёж; USDC на Base проверяется отдельно.',
       };
     },
 
@@ -127,7 +208,7 @@ export function createReadTools({ get }) {
         get(`/trust/card?address=${encodeURIComponent(address)}&role=${role}`),
         get('/passport/ownership?address=' + encodeURIComponent(address)),
       ]);
-      return { ok: true, address, state, trust, ownership, source: ['/agent-state', '/trust/card', '/passport/ownership'] };
+      return { ok: true, address, state: publicAgentState(state), trust, ownership, source: ['/agent-state', '/trust/card', '/passport/ownership'], publicFieldsOnly: true };
     },
 
     agt_agent_skills: async (a = {}) => {

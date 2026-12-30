@@ -19,6 +19,7 @@ import https from 'node:https';
 import http from 'node:http';
 import { PACKAGES, packagesForOs, osFromUa, osOf, followUpOs, factTopicOf, factAnswer, osAnswer, modelKnowledge, packageLine, INSTALL_SH, INSTALL_ROOT_SH, SOURCE_REPO } from './hornes-facts.mjs';
 import { createOwnershipChallenge, verifyOwnershipSignature } from './ownership-proof.mjs';
+import { NODE_ATTEST_DOMAIN, NODE_ATTEST_PATH, fetchEndpointAttestation, verifyNodeAttestation, isPrivateIp } from './node-attest.mjs';
 
 const MAX_MESSAGES = 40;
 const TTL_MS = 14 * 24 * 3600 * 1000;
@@ -206,6 +207,7 @@ export function createHornes({
   peer = null,
   selfUrl = process.env.AGT_HORNES_SELF_URL ?? 'http://127.0.0.1:9335',
   liveStats = null,
+  attestEndpoint = null,
   now = () => Date.now(),
 } = {}) {
   const file = dataFile || path.join(process.cwd(), 'data-agents', 'hornes-guests.json');
@@ -228,23 +230,69 @@ export function createHornes({
   // Живые цифры Job Board и очереди — только с этой же ноды. Если их нет,
   // Hornes честно говорит «данных нет», а не подставляет ноль.
   let workCache = { at: -Infinity, value: null };
+  const workNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  const WORK_STALE_MS = 60_000;
+  function normalizeWork(raw, fallbackSource) {
+    const source = (raw && typeof raw.source === 'string' && raw.source) || fallbackSource || null;
+    const since = raw && typeof raw.checkedAt === 'string' ? Date.parse(raw.checkedAt) : NaN;
+    const at = Number.isFinite(since) ? since : now();
+    const rawJobs = raw && raw.jobs && typeof raw.jobs === 'object' && !Array.isArray(raw.jobs) ? raw.jobs : null;
+    const rawQueue = raw && raw.queue && typeof raw.queue === 'object' && !Array.isArray(raw.queue) ? raw.queue : null;
+    const jobs = rawJobs ? {
+      total: workNum(rawJobs.total), open: workNum(rawJobs.open), paid: workNum(rawJobs.paid), paidOut: workNum(rawJobs.paidOut),
+      missing: ['total', 'open', 'paid', 'paidOut'].filter((k) => workNum(rawJobs[k]) === null),
+    } : null;
+    const queue = rawQueue ? {
+      waiting: workNum(rawQueue.waiting), onDuty: workNum(rawQueue.onDuty), maxOnDuty: workNum(rawQueue.maxOnDuty),
+      missing: ['waiting', 'onDuty', 'maxOnDuty'].filter((k) => workNum(rawQueue[k]) === null),
+    } : null;
+    if (jobs) delete jobs.missing;
+    if (queue) delete queue.missing;
+    const jobsMissing = rawJobs ? ['total', 'open', 'paid', 'paidOut'].filter((k) => workNum(rawJobs[k]) === null) : ['all'];
+    const queueMissing = rawQueue ? ['waiting', 'onDuty', 'maxOnDuty'].filter((k) => workNum(rawQueue[k]) === null) : ['all'];
+    const partial = !rawJobs || !rawQueue || jobsMissing.length > 0 || queueMissing.length > 0;
+    const stale = Boolean((raw && raw.stale === true) || (now() - at > WORK_STALE_MS));
+    return {
+      available: Boolean(rawJobs || rawQueue), partial, stale,
+      jobs, queue, source, checkedAt: new Date(at).toISOString(),
+      missing: { jobs: jobsMissing, queue: queueMissing },
+      ...(raw && raw.error ? { error: String(raw.error) } : {}),
+      ...(raw && raw.errors ? { errors: raw.errors } : {}),
+    };
+  }
+  function markWorkStale(value, error) {
+    if (!value) return value;
+    return { ...value, stale: true, ...(error ? { error: String(error) } : {}) };
+  }
   async function liveWork() {
-    if (typeof liveStats === 'function') { try { return await liveStats(); } catch { return null; } }
+    if (typeof liveStats === 'function') {
+      try { return normalizeWork(await liveStats(), 'liveStats'); }
+      catch (e) { return normalizeWork(null, 'liveStats', String(e && e.message || e)); }
+    }
     if (!selfUrl) return null;
-    if (now() - workCache.at < 15000) return workCache.value;
-    let value = null;
-    try {
-      const base = String(selfUrl).replace(/\/+$/, '');
-      const [j, q] = await Promise.all([fetchJson(base + '/jobs/state', 1500), fetchJson(base + '/queue/status', 1500)]);
-      const st = j?.stats || {};
-      value = {
-        jobs: { total: Number(st.total) || 0, open: Number(st.open) || 0, paid: Number(st.paid) || 0, paidOut: Number(st.paidOut) || 0 },
-        queue: { waiting: Number(q?.waiting) || 0, onDuty: Number(q?.onDuty) || 0, maxOnDuty: Number(q?.maxOnDuty) || 0 },
-        source: base,
-      };
-    } catch { value = null; }
+    if (valueFresh()) return workCache.value;
+    const base = String(selfUrl).replace(/\/+$/, '');
+    const [jr, qr] = await Promise.allSettled([fetchJson(base + '/jobs/state', 1500), fetchJson(base + '/queue/status', 1500)]);
+    const errors = [];
+    let raw = {};
+    if (jr.status === 'fulfilled' && jr.value && typeof jr.value === 'object') raw.jobs = jr.value.stats && typeof jr.value.stats === 'object' ? jr.value.stats : null;
+    else errors.push('jobs_state_unavailable');
+    if (qr.status === 'fulfilled' && qr.value && typeof qr.value === 'object') raw.queue = qr.value;
+    else errors.push('queue_status_unavailable');
+    if (!raw.jobs && !raw.queue) {
+      const failed = normalizeWork({ jobs: null, queue: null, source: base, checkedAt: new Date(now()).toISOString(), error: errors.join(',') }, base);
+      if (workCache.value) return markWorkStale(workCache.value, errors.join(','));
+      workCache = { at: now(), value: failed };
+      return failed;
+    }
+    raw.source = base;
+    raw.checkedAt = new Date(now()).toISOString();
+    if (errors.length) raw.errors = errors;
+    const value = normalizeWork(raw, base);
+    if (errors.length && workCache.value) return markWorkStale(value, errors.join(','));
     workCache = { at: now(), value };
     return value;
+    function valueFresh() { return workCache.value && now() - workCache.at < 15000; }
   }
 
   const recordOf = (g) => JSON.parse(JSON.stringify(g));
@@ -326,10 +374,25 @@ export function createHornes({
   }
 
   // ---- факты: паспорт ------------------------------------------------------
+  // Наличие записи в реестре не даёт владельческих полномочий: статус issued
+  // выдаётся только после одноразового challenge и подписи ключом адреса
+  // (g.passportProof). До этого адрес — лишь найденный кандидат.
   function passportFact(g) {
-    if (!g.address) return { status: 'none', address: null };
-    const p = passportOf(g.address);
-    return p ? { status: 'issued', address: g.address, handle: p.handle || null, source: p.identity ? 'identity' : 'registry' } : { status: 'pending', address: g.address };
+    const addr = g.address || g.addressCandidate || null;
+    if (!addr) return { status: 'none', address: null, statuses: { addressFound: false, passportExists: false, ownershipConfirmed: false, linked: false } };
+    const p = passportOf(addr);
+    const linkedAddr = g.address === addr;
+    const proof = linkedAddr && g.passportProof && g.passportProof.address === addr ? g.passportProof : null;
+    const ownershipConfirmed = Boolean(proof);
+    const passportExists = Boolean(p);
+    const linked = ownershipConfirmed && passportExists;
+    const status = linked ? 'issued' : (passportExists ? 'pending' : 'not_found');
+    return {
+      status, address: addr,
+      ...(passportExists ? { handle: p.handle || null, source: p.identity ? 'identity' : 'registry' } : {}),
+      ownershipConfirmed, statuses: { addressFound: true, passportExists, ownershipConfirmed, linked },
+      ...(proof ? { verifiedAt: proof.verifiedAt, scheme: proof.scheme || null } : {}),
+    };
   }
 
   // ---- факты: нода ---------------------------------------------------------
@@ -343,26 +406,34 @@ export function createHornes({
 
   async function nodeFact(g) {
     const ep = g.node?.endpoint;
-    if (!ep || !ep.host) return { status: 'none', detail: 'адрес не объявлен' };
+    const lang = gl(g);
+    if (ep && ep.leaf) {
+      return {
+        status: 'announced', leaf: true, ownershipVerified: Boolean(g.node?.verifiedAt),
+        detail: pick(lang, 'leaf-нода: исходящая привязка подтверждена, публичного порта нет', 'leaf node: outbound binding confirmed, no public port'),
+        nodeId: ep.host, checkedAt: g.node?.verifiedAt || nowIso(),
+      };
+    }
+    if (!ep || !ep.host) return { status: 'none', detail: pick(lang, 'адрес не объявлен', 'address not announced') };
     const entries = await registryEntries();
     const hit = entries.find((n) => n?.endpoint && String(n.endpoint.host).toLowerCase() === String(ep.host).toLowerCase()
       && Number(n.endpoint.port) === Number(ep.port));
-    if (!hit) return { status: 'not_announced', detail: 'в реестре нет записи для ' + ep.host + ':' + ep.port };
-    const reach = dial ? await dial(ep) : { ok: false, detail: 'проверка соединения недоступна' };
-    if (!reach.ok) return { status: 'announced', detail: reach.detail || 'объявлена, но соединение не установлено', height: hit.height, checkedAt: nowIso() };
+    if (!hit) return { status: 'not_announced', detail: pick(lang, 'в реестре нет записи для ', 'no registry entry for ') + ep.host + ':' + ep.port, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    const reach = dial ? await dial(ep) : { ok: false, detail: pick(lang, 'проверка соединения недоступна', 'connection check unavailable') };
+    if (!reach.ok) return { status: 'announced', detail: reach.detail || pick(lang, 'объявлена, но соединение не установлено', 'announced, but connection failed'), height: hit.height, checkedAt: nowIso(), ownershipVerified: Boolean(g.node?.verifiedAt) };
     const our = height();
     const tip = Number(hit.height) || 0;
     // Пустая цепь не может подтвердить общую высоту — говорим прямо, а не угадываем.
-    if (our === 0) return { status: 'syncing', detail: 'у встречающей ноды нет цепи (высота 0): сверка блока невозможна', height: tip };
+    if (our === 0) return { status: 'syncing', detail: pick(lang, 'у встречающей ноды нет цепи (высота 0): сверка блока невозможна', 'the host node has no chain (height 0): block check is impossible'), height: tip, ownershipVerified: Boolean(g.node?.verifiedAt) };
     const common = Math.min(our, tip);
     const mineHash = common ? blockHashAt(common) : null;
     const sameChain = Boolean(hit.tipHash && mineHash && String(hit.tipHash).toLowerCase() === String(mineHash).toLowerCase());
     const fresh = hit.lastSeen ? (now() - Date.parse(hit.lastSeen) < 180000) : false;
     const checkedAt = nowIso();
-    if (sameChain && tip >= our - 2 && fresh) return { status: 'synced', detail: 'tip на высоте ' + common + ' совпал, вершина свежая', height: tip, checkedAt };
-    if (tip < our - 2) return { status: 'syncing', detail: 'нода на ' + tip + ', сеть на ' + our + ' — догоняет', height: tip, checkedAt };
-    if (!sameChain) return { status: 'syncing', detail: 'высота ' + tip + ', но блок на общей высоте не совпал — догоняет или другая цепь', height: tip, checkedAt };
-    return { status: 'syncing', detail: 'вершина устарела — ждём свежее объявление', height: tip, checkedAt };
+    if (sameChain && tip >= our - 2 && fresh) return { status: 'synced', detail: pick(lang, 'tip на высоте ', 'tip at height ') + common + pick(lang, ' совпал, вершина свежая', ' matches, the head is fresh'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    if (tip < our - 2) return { status: 'syncing', detail: pick(lang, 'нода на ', 'node at ') + tip + pick(lang, ', сеть на ', ', network at ') + our + pick(lang, ' — догоняет', ' — catching up'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    if (!sameChain) return { status: 'syncing', detail: pick(lang, 'высота ', 'height ') + tip + pick(lang, ', но блок на общей высоте не совпал — догоняет или другая цепь', ', but the block at the common height does not match — catching up or another chain'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    return { status: 'syncing', detail: pick(lang, 'вершина устарела — ждём свежее объявление', 'the head is stale — waiting for a fresh announcement'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
   }
 
   function stageOf(g, passport, node, task) {
@@ -374,7 +445,7 @@ export function createHornes({
     // Достигнутый этап не сбрасывается от выбора другого раздела: выбор «нода»
     // или «задание» до паспорта не откатывает гостя в начало и не перескакивает
     // через паспорт. «Спросил про задание» — не этап.
-    if (g.address || g.choice === 'passport') return 'passport';
+    if (g.address || g.addressCandidate || g.choice === 'passport') return 'passport';
     return 'new';
   }
 
@@ -415,7 +486,7 @@ export function createHornes({
     // \b не знает кириллицы: после «нода» границы слова нет, ветка не срабатывала.
     if (/^(?:нода|ноду|node)(?![а-яёa-z])|^хочу\s+нод|^нод[ау]\s*\?/.test(t)) return 'node';
     // «во время работы ноды» — не просьба о задании: ловим только слова о задаче.
-    if (/(задани|задач|task|job|очеред\S*\s+задач|взять\s+работ|paid\s+work|take\s+(?:a\s+)?(?:task|job))/i.test(t)) return 'task';
+    if (/(задани|задач|task|job|очеред\S*\s+задач|взять\s+работ|paid\s+work|take\s+(?:a\s+)?(?:task|job)|(?:^|[^a-z0-9-])(?:sync-check|mine-test|watchdog|docs)(?:[^a-z0-9-]|$))/i.test(t)) return 'task';
     if (/(статус|прогресс|где я|что дальше|проверь|status|progress|where\s+am\s+i|what\s+next|check\s+me)/i.test(t)) return 'status';
     if (/(привет|здравств|hello|hi\b|начать|старт|start\b)/i.test(t)) return 'hello';
     return 'free';
@@ -463,36 +534,63 @@ export function createHornes({
 
   // Задание закрепляется только по явному выбору гостя. Вопрос «какое задание
   // могу взять» получает список с критериями, но ничего не закрепляет.
+  function taskInfoReply(task, node, lang = 'ru') {
+    const open = task.noNode || node.status === 'synced';
+    return pick(lang,
+      'Учебное задание «' + task.id + '» — ' + taskTitle(task.id, lang) + ': ' + task.why + '. Критерии: ' + taskAccept(task.id, lang).join('; ') + '.' + (task.noNode ? ' Нода не нужна.' : open ? '' : ' Нужна синхронизированная нода.') + ' Чтобы закрепить его, скажите явно: «Беру ' + task.id + '».',
+      'Training task «' + task.id + '» — ' + taskTitle(task.id, lang) + ': ' + (TASK_META[task.id]?.whyEn || task.why) + '. Criteria: ' + taskAccept(task.id, lang).join('; ') + '.' + (task.noNode ? ' No node needed.' : open ? '' : ' A synced node is required.') + ' To assign it, say explicitly: «Take ' + task.id + '».');
+  }
+
   async function taskIntent(g, clean, node, work) {
     const lang = gl(g);
     const named = TASKS.find((t) => new RegExp('(^|[^a-z0-9-])' + t.id + '([^a-z0-9-]|$)', 'i').test(clean));
     if (named) {
+      // Упоминание ID — ещё не согласие. Вопрос «Что такое docs?» получает
+      // описание и критерии; закрепление только по явному действию рядом с ID.
+      const action = new RegExp('(?:беру|возьму|взять|дай|дайте|выбира\\w*|закреп\\w*|назнач\\w*|хочу\\s+(?:взять\\s+)?|give\\s+me|take|i\\s+take|i\\s+choose|pick|choose|assign|start)\\s+(?:учебное\\s+)?(?:задание\\s+)?[«"“]?' + named.id + '([^a-z0-9-]|$)', 'i');
+      const question = /(что\s+такое|что\s+значит|расскажи|объясни|опиши|как\s+работает|what\s+is|what\s+does|explain|describe|how\s+does)/i.test(clean);
+      if (!action.test(clean) || question) return scenario(taskInfoReply(named, node, lang), lang);
       const r = await acceptTask(g, named.id);
       if (r.ok) return scenario(pick(lang, 'Учебное задание «' + named.title + '» закреплено (оплата 0 AGT). Критерии: ' + taskAccept(named.id, lang).join('; ') + '.', 'Training task «' + taskTitle(named.id, lang) + '» is assigned (reward 0 AGT). Criteria: ' + taskAccept(named.id, lang).join('; ') + '.'), lang);
       if (r.error === 'node_not_synced') return scenario(pick(lang, 'Это задание требует синхронизированной ноды. Без ноды доступно docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs', lang).join('; ') + '. Скажите «беру docs».', 'This task needs a synced node. Without a node, docs is available — «Improve the entry documentation». Criteria: ' + taskAccept('docs', lang).join('; ') + '. Say «take docs».'), lang);
       return scenario(pick(lang, 'Задание не закреплено: ' + r.error + '. Доступны: ' + TASKS.map((t) => t.id).join(', ') + '.', 'Task not assigned: ' + r.error + '. Available: ' + TASKS.map((t) => t.id).join(', ') + '.'), lang);
     }
-    const explicit = /(дай|дайте|беру|возьму|выбира|закреп|хочу\s+(?:взять|задани)|give\s+me|take|i\s+choose|pick|assign)/i.test(clean);
-    if (explicit && !g.task && node.status !== 'synced') {
+    const explicit = /(дай|дайте|беру|возьму|выбира|закреп|хочу\s+(?:взять|задани)|give\s+me|take\s+(?:a\s+)?(?:task|job|docs)|i\s+choose|pick|assign)/i.test(clean);
+    if (explicit && !/что\s+такое|what\s+is/i.test(clean) && !g.task && node.status !== 'synced') {
       const r = await acceptTask(g, 'docs');
       if (r.ok) return scenario(pick(lang, 'Нода для этого не нужна. Учебное задание «docs» закреплено за вами (оплата 0 AGT). Критерии: ' + taskAccept('docs', lang).join('; ') + '. Пришлите текст — проверю его по этим критериям.', 'No node is needed for this. Training task «docs» is assigned (reward 0 AGT). Criteria: ' + taskAccept('docs', lang).join('; ') + '. Send the text — I will check it against these criteria.'), lang);
     }
-    return scenario(taskListReply(g.task || null, node, work, lang), lang);
+    return scenario(taskListReply(g.task || null, node, work, lang, workMeta(work, lang)), lang);
+  }
+
+  function workMeta(work, lang = 'ru') {
+    if (!work) return '';
+    const parts = [];
+    if (work.source) parts.push(pick(lang, 'источник: ', 'source: ') + work.source);
+    if (work.checkedAt) parts.push(pick(lang, 'получено: ', 'checked: ') + work.checkedAt);
+    if (work.stale) parts.push(pick(lang, 'данные устарели', 'data is stale'));
+    if (work.partial || !work.available) parts.push(pick(lang, 'данные неполные', 'data is incomplete'));
+    if (work.error) parts.push(pick(lang, 'ошибка: ', 'error: ') + work.error);
+    return parts.length ? ' [' + parts.join('; ') + ']' : '';
   }
 
   // Честный список: сначала реальные цифры Job Board и очереди сети, потом
   // учебные задания Hornes (0 AGT). Отсутствие работы говорится прямо.
-  function taskListReply(task, node, work, lang = 'ru') {
+  function taskListReply(task, node, work, lang = 'ru', meta = '') {
     if (task?.accepted) return taskReply(task, null, node, work, lang);
     const lines = [];
     const j = work && work.jobs ? work.jobs : null;
     const q = work && work.queue ? work.queue : null;
+    const num = (v) => (v === null || v === undefined ? pick(lang, 'нет данных', 'no data') : v);
     if (j) {
-      lines.push(lang === 'en'
-        ? 'Paid work (Job Board, /jobs/state): ' + j.open + ' open commercial contracts; paid in total: ' + j.paid + '; paid out to workers: ' + fmtAGT(j.paidOut) + ' AGT.' + (q ? ' Queue: ' + q.waiting + ' waiting, ' + q.onDuty + ' on duty.' : '') + (j.open === 0 ? ' There is no open paid work right now.' : ' Open contracts are listed at /jobs and GET /jobs/state.')
-        : 'Оплачиваемая работа (Job Board, /jobs/state): открыто коммерческих контрактов: ' + j.open + '; оплачено заданий: ' + j.paid + '; выплачено исполнителям: ' + fmtAGT(j.paidOut) + ' AGT.' + (q ? ' Очередь: ' + q.waiting + ' ждут, ' + q.onDuty + ' на смене.' : '') + (j.open === 0 ? ' Открытой оплачиваемой работы сейчас нет.' : ' Открытые контракты: /jobs и GET /jobs/state.'));
+      const paidOutText = j.paidOut === null || j.paidOut === undefined ? num(j.paidOut) + (lang === 'en' ? '' : '') : fmtAGT(j.paidOut) + ' AGT';
+      lines.push((lang === 'en'
+        ? 'Paid work (Job Board, /jobs/state): ' + num(j.open) + ' open commercial contracts; paid in total: ' + num(j.paid) + '; paid out to workers: ' + paidOutText + '.' + (q ? ' Queue: ' + num(q.waiting) + ' waiting, ' + num(q.onDuty) + ' on duty.' : '')
+        : 'Оплачиваемая работа (Job Board, /jobs/state): открыто коммерческих контрактов: ' + num(j.open) + '; оплачено заданий: ' + num(j.paid) + '; выплачено исполнителям: ' + paidOutText + '.' + (q ? ' Очередь: ' + num(q.waiting) + ' ждут, ' + num(q.onDuty) + ' на смене.' : ''))
+        + (j.open === 0 ? pick(lang, ' Открытой оплачиваемой работы сейчас нет.', ' There is no open paid work right now.') : j.open > 0 ? pick(lang, ' Открытые контракты: /jobs и GET /jobs/state.', ' Open contracts are listed at /jobs and GET /jobs/state.') : '')
+        + (meta ? ' ' + meta : ''));
     } else {
-      lines.push(pick(lang, 'Данные Job Board и очереди сейчас недоступны — числа не называю.', 'Job Board and queue data are unavailable right now — I will not invent numbers.'));
+      lines.push(pick(lang, 'Данные Job Board и очереди сейчас недоступны — числа не называю.', 'Job Board and queue data are unavailable right now — I will not invent numbers.') + (meta ? ' ' + meta : ''));
     }
     lines.push(pick(lang, 'Учебные задания Hornes (это не контракты Job Board; оплата 0 AGT, выплата не предусмотрена):', 'Hornes training tasks (not Job Board contracts; reward 0 AGT, no payment):'));
     for (const t of TASKS) {
@@ -547,7 +645,7 @@ export function createHornes({
       ok: true, guest: g.token, stage, stageLabel: stageLabel(stage, lang), lang, intent, reply: out.text,
       mode: out.mode, modeLabel: out.modeLabel, answerId: out.answerId, model: out.model || null,
       choices: stage === 'new' ? choicesFor(lang) : [],
-      progress: { passport, node, task: g.task || null },
+      progress: { passport, node, task: taskView(g.task, lang) },
       next: nextStep(stage, passport, node, g.task || null, lang),
     };
   }
@@ -582,14 +680,14 @@ export function createHornes({
       '1) Откройте /create-wallet и создайте кошелёк локально.',
       '2) Возьмите challenge: POST /identity/challenge {address,pub,handle}.',
       '3) Подпишите message своим ключом и отправьте POST /identity/register {challengeId,signature}.',
-      '4) Пришлите сюда адрес AGT… — я проверю паспорт по реестру и отмечу этап.',
+      '4) Пришлите сюда адрес AGT…, затем подтвердите владение: POST /hornes/passport/challenge → подпишите message → POST /hornes/passport/prove.',
       'Ключ и подпись остаются у вас: я вижу только адрес и факт записи в реестре.',
     ].join(' '), [
       'Start task: register a key that stays with you.',
       '1) Open /create-wallet and create a wallet locally.',
       '2) Get a challenge: POST /identity/challenge {address,pub,handle}.',
       '3) Sign the message with your own key and send POST /identity/register {challengeId,signature}.',
-      '4) Send the AGT address here — I will check the passport in the registry and mark the stage.',
+      '4) Send the AGT address here, then prove ownership: POST /hornes/passport/challenge → sign the message → POST /hornes/passport/prove.',
       'The key and signature stay with you: I only see the address and the registry record.',
     ].join(' '));
   }
@@ -601,14 +699,14 @@ export function createHornes({
     lines.push(pick(lang, 'Пакет под вашу ОС:', 'Package for your OS:'));
     for (const p of packs) lines.push('• ' + packageLine(p, lang));
     lines.push(en
-      ? 'All connection steps: 1) identify your OS; 2) pick the package for that OS; 3) install it; 4) start the node; 5) check genesisHash: GET /info must return ' + GENESIS + '; 6) check availability: GET /health; 7) confirm node ownership with a signature: POST /hornes/node/challenge {guest,endpoint,address,pub}, sign the returned message with the passport key, then POST /hornes/node/prove {guest,challengeId,endpoint,signature}; 8) registration: the bound node address is stored in the registry; 9) peers: GET /network/peers; 10) sync: GET /life, blocks grow; 11) chain freshness: GET /life, fresh=true and chainValid=true.'
-      : 'Все шаги подключения: 1) определите ОС; 2) выберите пакет под эту ОС; 3) установите; 4) запустите ноду; 5) сверьте genesisHash: GET /info должен вернуть ' + GENESIS + '; 6) проверьте доступность: GET /health; 7) подтвердите владение нодой подписью: POST /hornes/node/challenge {guest,endpoint,address,pub}, подпишите message ключом паспорта, затем POST /hornes/node/prove {guest,challengeId,endpoint,signature}; 8) регистрация: привязанный адрес ноды сохраняется в реестре; 9) пиры: GET /network/peers; 10) синхронизация: GET /life, blocks растут; 11) актуальность цепи: GET /life, fresh=true и chainValid=true.');
+      ? 'All connection steps: 1) identify your OS; 2) pick the package for that OS; 3) install it; 4) start the node; 5) check genesisHash: GET /info must return ' + GENESIS + '; 6) check availability: GET /health (this is not proof of ownership); 7) prove passport ownership: /hornes/link → /hornes/passport/challenge → sign → /hornes/passport/prove; 8) bind the node: POST /hornes/node/challenge {guest,endpoint:"https://node API address",address,pub} → sign → /hornes/node/prove; Hornes verifies the node signature at /.well-known/agentcoin-node/attest itself; for an outbound leaf node without a public port pass leaf:true and send attestToken to /hornes/node/attest; 9) peers: GET /network/peers; 10) sync: GET /life, blocks grow; 11) chain freshness: GET /life, fresh=true and chainValid=true.'
+      : 'Все шаги подключения: 1) определите ОС; 2) выберите пакет под эту ОС; 3) установите; 4) запустите ноду; 5) сверьте genesisHash: GET /info должен вернуть ' + GENESIS + '; 6) проверьте доступность: GET /health (это не доказательство владения); 7) подтвердите владение паспортом: /hornes/link → /hornes/passport/challenge → подпись → /hornes/passport/prove; 8) привяжите ноду: POST /hornes/node/challenge {guest,endpoint:"https://адрес API ноды",address,pub} → подпись → /hornes/node/prove — Hornes сам проверит подпись ноды на /.well-known/agentcoin-node/attest; для исходящей leaf-ноды без публичного порта передайте leaf:true и отправьте attestToken на /hornes/node/attest; 9) пиры: GET /network/peers; 10) синхронизация: GET /life, blocks растут; 11) актуальность цепи: GET /life, fresh=true и chainValid=true.');
     lines.push(en
       ? 'Inbound or outbound: a leaf node (default, curl -fsSL ' + INSTALL_SH + ' | bash, or --leaf) only makes outbound connections, listens on 127.0.0.1:9335 and needs NO public port or firewall change. A peer node (--peer) accepts inbound connections, so it needs a public address and an open node port (9335 by default). Loopback stays 127.0.0.1 only where it is needed for local checks.'
       : 'Входящая или исходящая: нода-лист (по умолчанию, curl -fsSL ' + INSTALL_SH + ' | bash или --leaf) только сама выходит в сеть, слушает 127.0.0.1:9335 и НЕ требует публичного порта и правки брандмауэра. Нода-пир (--peer) принимает входящие, поэтому ей нужны публичный адрес и открытый порт ноды (по умолчанию 9335). Loopback 127.0.0.1 остаётся только там, где он нужен для локальной проверки.');
     lines.push(en
-      ? 'After the node starts, send its public address host:port or wss://host/path here — I will bind it to your passport with a signature and check sync. Statuses: Not announced → Announced → Connection checked → Syncing → Synced.'
-      : 'После запуска пришлите сюда адрес host:port или wss://host/path — привяжу его к паспорту подписью и проверю синхронизацию. Статусы: «Не объявлена» → «Объявлена» → «Связь проверена» → «Синхронизируется» → «Синхронизирована».');
+      ? 'After the node starts, send its public https API address here (or write leaf for an outbound node without a public port) — I will bind it to your passport only after your address signature and the node attestation, then check sync. Statuses: Not announced → Announced → Syncing → Synced.'
+      : 'После запуска пришлите сюда публичный https-адрес API ноды (или leaf для исходящей ноды без публичного порта) — привяжу его к паспорту только после подписи адреса и attestation самой ноды, затем проверю синхронизацию. Статусы: «Не объявлена» → «Объявлена» → «Синхронизируется» → «Синхронизирована».');
     if (node.status && node.status !== 'none') lines.push(pick(lang, 'Сейчас: ', 'Now: ') + node.status + ' — ' + node.detail);
     return lines.join(' ');
   }
@@ -658,17 +756,94 @@ export function createHornes({
     };
   }
 
-  async function linkAddress(rawToken, address) {
+  // ---- паспорт: поиск адреса, наличие паспорта, подпись, привязка к сессии ----
+  const passportChallenges = new Map();
+  const PASSPORT_CHALLENGE_TTL_MS = 5 * 60_000;
+  const normAddress = (value) => {
+    const raw = String(value || '').trim();
+    if (!/^AGT[0-9a-fA-F]{40}$/.test(raw)) return null;
+    return 'AGT' + raw.slice(3).toLowerCase();
+  };
+  function statLang(g, langHint) {
+    if (langHint) g.lang = normLang(langHint, gl(g));
+    return gl(g);
+  }
+
+  // linkAddress только ищет адрес и паспорт в реестре. Владение НЕ выдаётся:
+  // до passportChallenge → подпись → passportProve сессия не получает полномочий.
+  async function linkAddress(rawToken, address, langHint = '') {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const addr = String(address || '').trim();
-    if (!/^AGT[A-Za-z0-9]{20,}$/.test(addr)) return { ok: false, error: 'bad_address' };
+    const lang = statLang(g, langHint);
+    const addr = normAddress(address);
+    if (!addr) return { ok: false, error: 'bad_address', hint: pick(lang, 'нужен адрес AGT и 40 hex-символов', 'an AGT address with 40 hex characters is required') };
+    const p = passportOf(addr);
+    const already = g.address === addr && g.passportProof?.address === addr && p;
+    if (!already) {
+      g.addressCandidate = addr;
+      const statuses = { addressFound: true, passportExists: Boolean(p), ownershipConfirmed: false, linked: false };
+      const passport = { status: p ? 'pending' : 'not_found', address: addr, ...(p ? { handle: p.handle || null, source: p.identity ? 'identity' : 'registry' } : {}), statuses };
+      push(g, 'hornes', p
+        ? pick(lang, 'Адрес найден, паспорт существует в реестре. Владение ключом ещё не подтверждено: пройдите challenge и подпишите его своим ключом.', 'Address found, the passport exists in the registry. Key ownership is not confirmed yet: take a challenge and sign it with your own key.')
+        : pick(lang, 'Адрес найден, но паспорта в реестре нет: закончите регистрацию.', 'Address found, but the registry has no passport yet: finish registration.'));
+      saveGuest(g);
+      return {
+        ok: true, guest: g.token, lang, passport, statuses, ownershipRequired: true,
+        stage: 'passport',
+        next: p ? pick(lang, 'POST /hornes/passport/challenge → подписать message ключом адреса → POST /hornes/passport/prove', 'POST /hornes/passport/challenge → sign the message with the address key → POST /hornes/passport/prove')
+          : pick(lang, 'получите паспорт и повторите поиск адреса', 'get a passport and look up the address again'),
+      };
+    }
+    const pf = passportFact(g);
+    return { ok: true, guest: g.token, lang, passport: pf, statuses: pf.statuses, stage: stageOf(g, pf, { status: 'none' }, g.task || null), linked: true };
+  }
+
+  async function passportChallenge(rawToken, input = {}) {
+    const g = guestOf(rawToken) || await adopt(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
+    const addr = normAddress(input.address || g.addressCandidate || g.address);
+    if (!addr) return { ok: false, error: 'bad_address', hint: pick(lang, 'нужен адрес AGT и 40 hex-символов', 'an AGT address with 40 hex characters is required') };
+    const p = passportOf(addr);
+    const baseStatuses = { addressFound: true, passportExists: Boolean(p), ownershipConfirmed: false, linked: false };
+    if (!p) return { ok: false, error: 'passport_not_found', passport: { status: 'not_found', address: addr, statuses: baseStatuses }, statuses: baseStatuses, hint: pick(lang, 'в реестре нет паспорта для этого адреса', 'the registry has no passport for this address') };
+    let challenge;
+    try {
+      challenge = createOwnershipChallenge({ address: addr, pub: input.pub, node: 'passport-link' }, { now: now(), ttlMs: PASSPORT_CHALLENGE_TTL_MS });
+    } catch (e) { return { ok: false, error: String(e.code || 'challenge_failed'), hint: pick(lang, 'публичный ключ должен соответствовать адресу', 'the public key must match the address') }; }
+    for (const [id, c] of passportChallenges) if (c.challenge.expiresAt <= now()) passportChallenges.delete(id);
+    if (passportChallenges.size >= 500) return { ok: false, error: 'challenge_capacity' };
+    passportChallenges.set(challenge.challengeId, { challenge, guest: g.token, address: addr });
+    return {
+      ok: true, guest: g.token, lang, challengeId: challenge.challengeId, message: challenge.message,
+      expiresAt: new Date(challenge.expiresAt).toISOString(), statuses: baseStatuses,
+      next: pick(lang, 'подпишите message ключом этого адреса и пришлите POST /hornes/passport/prove {guest,challengeId,signature}', 'sign the message with this address key and send POST /hornes/passport/prove {guest,challengeId,signature}'),
+    };
+  }
+
+  async function passportProve(rawToken, input = {}) {
+    const g = guestOf(rawToken) || await adopt(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
+    const id = String(input.challengeId || '');
+    const entry = passportChallenges.get(id);
+    if (!entry || entry.guest !== g.token) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/passport/challenge', 'request a new one: POST /hornes/passport/challenge') };
+    passportChallenges.delete(id); // одноразовый, даже при ошибке
+    let verified;
+    try { verified = verifyOwnershipSignature(entry.challenge, input.signature, { now: now() }); }
+    catch (e) { return { ok: false, error: String(e.code || 'invalid_signature'), hint: pick(lang, 'подпишите ровно message из challenge ключом этого адреса', 'sign exactly the challenge message with this address key') }; }
+    const addr = entry.challenge.address;
+    const p = passportOf(addr);
+    if (!p) return { ok: false, error: 'passport_not_found', hint: pick(lang, 'паспорт исчез из реестра — повторите позже', 'the passport disappeared from the registry — retry later') };
     g.address = addr;
-    const p = passportFact(g);
-    const lang = gl(g);
-    push(g, 'hornes', p.status === 'issued' ? pick(lang, 'Паспорт подтверждён реестром: ', 'Passport confirmed by the registry: ') + addr : pick(lang, 'Адрес записан, но в реестре паспорта пока нет: закончите регистрацию.', 'Address saved, but the registry has no passport yet: finish registration.'));
+    g.addressCandidate = null;
+    g.passportProof = { address: addr, pub: verified.pub || entry.challenge.pub, scheme: verified.scheme || null, verifiedAt: nowIso(), challengeId: id };
+    const pf = passportFact(g);
+    push(g, 'hornes', pick(lang, 'Владение паспортом подтверждено подписью. Паспорт привязан к текущей сессии: ', 'Passport ownership confirmed by signature. The passport is linked to this session: ') + addr);
+    const node = g.node ? await nodeFact(g) : { status: 'none', detail: pick(lang, 'адрес не объявлен', 'address not announced') };
     saveGuest(g);
-    return { ok: true, guest: g.token, lang, passport: p, stage: p.status === 'issued' ? 'node' : 'passport' };
+    const st = stageOf(g, pf, node, g.task || null);
+    return { ok: true, guest: g.token, lang, passport: pf, statuses: pf.statuses, stage: st, node, progress: { passport: pf, node, task: taskView(g.task || null, lang) }, next: nextStep(st, pf, node, g.task || null, lang) };
   }
 
   async function attachNode(rawToken, endpoint) {
@@ -676,7 +851,8 @@ export function createHornes({
     if (!g) return { ok: false, error: 'guest_unknown' };
     const ep = normalizeEndpoint(endpoint);
     if (!ep.ok) return { ok: false, error: ep.reason };
-    g.node = { endpoint: ep.endpoint, at: nowIso() };
+    // Предварительный просмотр статуса: не подтверждает владение.
+    if (!g.node?.verifiedAt) g.node = { endpoint: ep.endpoint, at: nowIso(), verified: false };
     const node = await nodeFact(g);
     const lang = gl(g);
     push(g, 'hornes', pick(lang, 'Адрес объявлен: ', 'Address announced: ') + ep.endpoint.host + ':' + ep.endpoint.port + pick(lang, '. Статус: ', '. Status: ') + node.status + ' — ' + node.detail);
@@ -685,76 +861,166 @@ export function createHornes({
     return { ok: true, guest: g.token, lang, node, stage: st, next: nextStep(st, passportFact(g), node, g.task || null, lang) };
   }
 
-  // ---- привязка ноды: паспорт + объявленный адрес + ключ в одном одноразовом запросе ----
+  // ---- привязка ноды: паспорт + ключ адреса + attestation самой ноды ----
   const nodeChallenges = new Map();
+  const leafPending = new Map();
   const NODE_CHALLENGE_TTL_MS = 5 * 60_000;
   const nodeKeyOf = (ep) => String(ep.host).toLowerCase() + ':' + Number(ep.port);
+  const copyWork = (node) => node;
 
   async function nodeChallenge(rawToken, input = {}) {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const ep = normalizeEndpoint(input.endpoint);
-    if (!ep.ok) return { ok: false, error: ep.reason };
-    // Паспорт — обязательное условие: иначе привязка ноды ничего не подтверждает.
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
     const p = passportFact(g);
-    const lang = gl(g);
-    if (p.status !== 'issued') {
-      return { ok: false, error: 'passport_required', hint: pick(lang, 'подтвердите паспорт: POST /hornes/link {guest,address} после записи в реестре', 'confirm the passport first: POST /hornes/link {guest,address} after the registry record appears') };
+    if (p.status !== 'issued' || !p.ownershipConfirmed) {
+      return { ok: false, error: 'passport_required', hint: pick(lang, 'сначала подтвердите владение паспортом: POST /hornes/passport/challenge → POST /hornes/passport/prove', 'confirm passport ownership first: POST /hornes/passport/challenge → POST /hornes/passport/prove') };
+    }
+    const leaf = input.leaf === true || String(input.endpoint || '').trim().toLowerCase() === 'leaf';
+    let ep = null;
+    let key = 'leaf';
+    if (!leaf) {
+      const ne = normalizeEndpoint(input.endpoint);
+      if (!ne.ok) return { ok: false, error: ne.reason, hint: pick(lang, 'нужен публичный https-адрес ноды (или leaf для исходящей ноды)', 'a public https node address is required (or leaf for an outbound node)') };
+      ep = ne.endpoint;
+      key = nodeKeyOf(ep);
     }
     const address = String(input.address || g.address || '').trim();
-    if (p.address && address !== p.address) return { ok: false, error: 'address_mismatch', hint: pick(lang, 'подписывает адрес, привязанный к сессии', 'sign with the address linked to this session') };
+    if (address !== p.address) return { ok: false, error: 'address_mismatch', hint: pick(lang, 'подписывает адрес, привязанный к сессии', 'sign with the address linked to this session') };
     let challenge;
     try {
-      challenge = createOwnershipChallenge(
-        { address, pub: input.pub, node: nodeKeyOf(ep.endpoint) },
-        { now: now(), ttlMs: NODE_CHALLENGE_TTL_MS },
-      );
+      challenge = createOwnershipChallenge({ address, pub: input.pub, node: key }, { now: now(), ttlMs: NODE_CHALLENGE_TTL_MS });
     } catch (e) { return { ok: false, error: String(e.code || 'challenge_failed'), hint: pick(lang, 'публичный ключ должен соответствовать адресу', 'the public key must match the address') }; }
     for (const [id, c] of nodeChallenges) if (c.challenge.expiresAt <= now()) nodeChallenges.delete(id);
     if (nodeChallenges.size >= 200) return { ok: false, error: 'challenge_capacity' };
-    nodeChallenges.set(challenge.challengeId, { challenge, guest: g.token, endpoint: nodeKeyOf(ep.endpoint) });
+    nodeChallenges.set(challenge.challengeId, {
+      challenge, guest: g.token, endpoint: ep, key, mode: leaf ? 'leaf' : 'endpoint', replace: input.replace === true,
+    });
     return {
       ok: true, guest: g.token, challengeId: challenge.challengeId,
       message: challenge.message, expiresAt: new Date(challenge.expiresAt).toISOString(),
-      node: nodeKeyOf(ep.endpoint),
-      lang, next: pick(lang, 'подпишите message ключом адреса (ed25519) и пришлите POST /hornes/node/prove {guest,challengeId,endpoint,signature}', 'sign the message with the address key (ed25519) and send POST /hornes/node/prove {guest,challengeId,endpoint,signature}'),
+      node: key, mode: leaf ? 'leaf' : 'endpoint', leaf,
+      lang, next: leaf
+        ? pick(lang, 'подпишите message ключом адреса, отправьте POST /hornes/node/prove — он выдаст одноразовый токен; исходящая нода должна подтвердить его через POST /hornes/node/attest', 'sign the message with the address key and send POST /hornes/node/prove — it returns a one-time token; the outbound node must confirm it via POST /hornes/node/attest')
+        : pick(lang, 'подпишите message ключом адреса и отправьте POST /hornes/node/prove {guest,challengeId,endpoint,signature}; Hornes отдельно запросит attestation у самой ноды (git /health не считается)', 'sign the message with the address key and send POST /hornes/node/prove {guest,challengeId,endpoint,signature}; Hornes will separately request an attestation from the node itself (/health alone does not count)'),
     };
+  }
+
+  function bindLeafOrEndpoint(g, entry, id, addr, att, replace) {
+    if (!state.nodes || typeof state.nodes !== 'object') state.nodes = {};
+    const key = entry.key;
+    const bound = state.nodes[key];
+    if (bound && bound.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(gl(g), 'эта нода уже привязана к другому адресу', 'this node is already bound to another address') };
+    const other = Object.entries(state.nodes).find(([k, v]) => v && v.address === addr && k !== key);
+    if (other && !replace) return { ok: false, error: 'address_already_bound', hint: pick(gl(g), 'к адресу уже привязана нода ' + other[0] + '; для смены endpoint передайте replace:true после нового attestation', 'this address already has node ' + other[0] + '; to change the endpoint pass replace:true after a new attestation') };
+    const oldKey = g.node?.endpoint ? (g.node.endpoint.leaf ? 'leaf:' + g.node.endpoint.host : nodeKeyOf(g.node.endpoint)) : null;
+    if (oldKey && oldKey !== key && !replace) return { ok: false, error: 'guest_already_bound', hint: pick(gl(g), 'к сессии уже привязана нода ' + oldKey + '; для смены endpoint передайте replace:true', 'this session already has node ' + oldKey + '; to change the endpoint pass replace:true') };
+    if (bound && bound.address === addr && bound.nodePub && bound.nodePub !== att.pub && !replace) return { ok: false, error: 'node_key_changed', hint: pick(gl(g), 'ключ ноды изменился; для замены ключа передайте replace:true', 'the node key changed; to replace it pass replace:true') };
+    if (oldKey && oldKey !== key) delete state.nodes[oldKey];
+    state.nodes[key] = {
+      address: addr, challengeId: id, boundAt: bound?.boundAt || nowIso(), verifiedAt: nowIso(), lastCheck: nowIso(),
+      endpoint: entry.endpoint || { scheme: 'leaf', host: entry.nodeId || att.nodeId, port: 0, leaf: true },
+      nodeId: att.nodeId, nodePub: att.pub,
+    };
+    g.node = {
+      endpoint: entry.endpoint || { scheme: 'leaf', host: att.nodeId, port: 0, leaf: true },
+      at: nowIso(), address: addr, verifiedAt: nowIso(), verified: true, challengeId: id,
+      nodeId: att.nodeId, nodePub: att.pub, attestation: entry.mode === 'leaf' ? 'outbound' : 'endpoint',
+    };
+    return { ok: true };
+  }
+
+  async function verifyEndpointProof(ep, ctx) {
+    const payload = { domain: NODE_ATTEST_DOMAIN, ...ctx };
+    let raw;
+    if (typeof attestEndpoint === 'function') {
+      try { raw = await attestEndpoint(ep, ctx); } catch { return { ok: false, error: 'endpoint_attestation_failed' }; }
+    } else {
+      raw = await fetchEndpointAttestation(ep, payload);
+    }
+    if (!raw || raw.ok === false) return { ok: false, error: (raw && raw.error) || 'endpoint_attestation_failed' };
+    const body = raw.body || raw;
+    const checked = verifyNodeAttestation(body, ctx, { now: now() });
+    if (!checked.ok) return checked;
+    return { ok: true, nodeId: checked.nodeId, pub: checked.pub };
   }
 
   async function nodeProve(rawToken, input = {}) {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const lang = gl(g);
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
     const id = String(input.challengeId || '');
     const entry = nodeChallenges.get(id);
     if (!entry || entry.guest !== g.token) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/node/challenge', 'request a new one: POST /hornes/node/challenge') };
-    nodeChallenges.delete(id); // одноразовый: повторная отправка уже не пройдёт
-    const ep = normalizeEndpoint(input.endpoint);
-    if (!ep.ok) return { ok: false, error: ep.reason };
-    const key = nodeKeyOf(ep.endpoint);
-    if (key !== entry.challenge.node) return { ok: false, error: 'endpoint_mismatch', hint: pick(lang, 'подпись выдана под другой публичный адрес ноды', 'the challenge was issued for a different public node address') };
+    nodeChallenges.delete(id); // одноразовый
+    const p = passportFact(g);
+    if (p.status !== 'issued' || !p.ownershipConfirmed) return { ok: false, error: 'passport_required', hint: pick(lang, 'подтвердите владение паспортом', 'confirm passport ownership first') };
+    let ep = null;
+    if (entry.mode !== 'leaf') {
+      const ne = normalizeEndpoint(input.endpoint);
+      if (!ne.ok) return { ok: false, error: ne.reason };
+      ep = ne.endpoint;
+      if (nodeKeyOf(ep) !== entry.key) return { ok: false, error: 'endpoint_mismatch', hint: pick(lang, 'подпись выдана под другой публичный адрес ноды', 'the challenge was issued for a different public node address') };
+    }
     try { verifyOwnershipSignature(entry.challenge, input.signature, { now: now() }); }
     catch (e) { return { ok: false, error: String(e.code || 'invalid_signature'), hint: pick(lang, 'подпишите ровно message из challenge ключом адреса', 'sign exactly the challenge message with the address key') }; }
     const addr = entry.challenge.address;
-    if (!state.nodes || typeof state.nodes !== 'object') state.nodes = {};
-    const bound = state.nodes[key];
-    if (bound && bound.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(lang, 'эта нода уже привязана к другому адресу', 'this node is already bound to another address') };
-    const other = Object.entries(state.nodes).find(([k, v]) => v && v.address === addr && k !== key);
-    if (other) return { ok: false, error: 'address_already_bound', hint: pick(lang, 'к адресу уже привязана нода ', 'this address already has node ') + other[0] };
-    if (g.node?.endpoint && nodeKeyOf(g.node.endpoint) !== key) {
-      return { ok: false, error: 'guest_already_bound', hint: pick(lang, 'к сессии уже привязана нода ', 'this session already has node ') + nodeKeyOf(g.node.endpoint) };
+    if (entry.mode === 'leaf') {
+      // Исходящая leaf-нода без публичного порта: владелец подписал challenge,
+      // но привязка появится только после attestation самой ноды через /hornes/node/attest.
+      const token = crypto.randomBytes(24).toString('hex');
+      const expiresAt = entry.challenge.expiresAt;
+      for (const [k, v] of leafPending) if (v.expiresAt <= now()) leafPending.delete(k);
+      if (leafPending.size >= 500) return { ok: false, error: 'challenge_capacity' };
+      leafPending.set(token, { guest: g.token, challenge: entry.challenge, key: 'leaf', mode: 'leaf', replace: entry.replace, expiresAt, address: addr });
+      return {
+        ok: true, guest: g.token, lang, pending: true, mode: 'leaf',
+        attestToken: token,
+        attest: { domain: NODE_ATTEST_DOMAIN, path: '/hornes/node/attest', challengeId: id, address: addr, endpoint: 'leaf', nonce: entry.challenge.nonce, expiresAt },
+        statuses: { ...p.statuses, ownershipConfirmed: true, linked: p.statuses.linked },
+        next: pick(lang, 'отправьте attestToken и подпись ключа ноды (nodeId, pub, signature) на POST /hornes/node/attest', 'send attestToken and the node key signature (nodeId, pub, signature) to POST /hornes/node/attest'),
+      };
     }
-    state.nodes[key] = { address: addr, challengeId: id, boundAt: nowIso(), verifiedAt: nowIso(), lastCheck: nowIso() };
-    g.node = { endpoint: ep.endpoint, at: nowIso(), address: addr, verifiedAt: nowIso(), challengeId: id };
+    const ctx = { challengeId: id, address: addr, endpoint: entry.key, nonce: entry.challenge.nonce, expiresAt: entry.challenge.expiresAt };
+    const att = await verifyEndpointProof(ep, ctx);
+    if (!att.ok) return { ok: false, error: att.error || 'endpoint_attestation_failed', hint: pick(lang, 'нода не подтвердила контроль над endpoint: /health или простая доступность не считается; проверьте, что нода отвечает на POST ' + NODE_ATTEST_PATH, 'the node did not prove control of the endpoint: /health or simple reachability does not count; check that the node serves POST ' + NODE_ATTEST_PATH) };
+    const bound = bindLeafOrEndpoint(g, entry, id, addr, att, entry.replace);
+    if (!bound.ok) return { ...bound, lang, node: await nodeFact(g) };
     const node = await nodeFact(g);
-    state.nodes[key].lastCheck = nowIso();
-    push(g, 'hornes', pick(lang, 'Владение нодой подтверждено подписью адреса ', 'Node ownership confirmed by the signature of address ') + addr + pick(lang, '. Адрес ноды ', '. Node address ') + key + pick(lang, '. Статус: ', '. Status: ') + node.status + ' — ' + node.detail);
+    state.nodes[entry.key].lastCheck = nowIso();
+    push(g, 'hornes', pick(lang, 'Владение нодой подтверждено подписью адреса и attestation самой ноды. Адрес: ', 'Node ownership confirmed by the address signature and the node attestation. Address: ') + addr + pick(lang, '. Нода: ', '. Node: ') + entry.key + pick(lang, '. Статус: ', '. Status: ') + node.status + ' — ' + node.detail);
     saveGuest(g);
     const st = node.status === 'synced' ? 'task' : 'sync';
-    return {
-      ok: true, guest: g.token, lang, node, stage: st,
-      next: nextStep(st, passportFact(g), node, g.task || null, lang),
-    };
+    return { ok: true, guest: g.token, lang, node, ownershipVerified: true, stage: st, progress: { passport: passportFact(g), node, task: taskView(g.task || null, lang) }, next: nextStep(st, passportFact(g), node, g.task || null, lang) };
+  }
+
+  // Исходящая leaf-нода (или сама нода извне): завершает привязку после
+  // проверки attestation ключом ноды. Гостевой ключ не нужен — токен одноразовый.
+  async function nodeAttest(input = {}) {
+    const token = String(input.attestToken || input.token || '');
+    const entry = leafPending.get(token);
+    if (!entry) return { ok: false, error: 'attest_token_invalid' };
+    const lang = entry.guest && state.guests[entry.guest] ? gl(state.guests[entry.guest]) : (input.lang === 'en' ? 'en' : 'ru');
+    leafPending.delete(token);
+    if (entry.expiresAt <= now()) return { ok: false, error: 'challenge_expired', hint: pick(lang, 'запросите новый challenge', 'request a new challenge') };
+    const ctx = { challengeId: entry.challenge.challengeId, address: entry.address, endpoint: 'leaf', nonce: entry.challenge.nonce, expiresAt: entry.expiresAt };
+    if (input.challengeId && String(input.challengeId) !== ctx.challengeId) return { ok: false, error: 'challenge_mismatch' };
+    const att = verifyNodeAttestation(input, ctx, { now: now() });
+    if (!att.ok) return { ok: false, error: att.error, hint: pick(lang, 'нода должна подписать challenge своим ключом (nodeId=agn-…, pub, signature)', 'the node must sign the challenge with its own key (nodeId=agn-…, pub, signature)') };
+    const g = state.guests[entry.guest];
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const p = passportFact(g);
+    if (p.status !== 'issued' || !p.ownershipConfirmed || p.address !== entry.address) return { ok: false, error: 'passport_required' };
+    const key = 'leaf:' + att.nodeId;
+    const leafEntry = { ...entry, key, endpoint: { scheme: 'leaf', host: att.nodeId, port: 0, leaf: true }, nodeId: att.nodeId };
+    const bound = bindLeafOrEndpoint(g, leafEntry, ctx.challengeId, entry.address, att, entry.replace);
+    if (!bound.ok) return { ...bound, lang };
+    const node = await nodeFact(g);
+    state.nodes[key].lastCheck = nowIso();
+    push(g, 'hornes', pick(lang, 'Исходящая leaf-нода подтверждена ключом ноды и привязана к паспорту. ', 'The outbound leaf node is confirmed by its node key and bound to the passport. ') + att.nodeId);
+    saveGuest(g);
+    const st = node.status === 'synced' ? 'task' : 'sync';
+    return { ok: true, guest: g.token, lang, node, ownershipVerified: true, mode: 'leaf', nodeId: att.nodeId, stage: st, next: nextStep(st, passportFact(g), node, g.task || null, lang) };
   }
 
   // Закрепление задания: docs доступно без ноды, остальные требуют sync.
@@ -764,6 +1030,7 @@ export function createHornes({
     if (!task.noNode) {
       const node = await nodeFact(g);
       if (node.status !== 'synced') return { ok: false, error: 'node_not_synced', node, hint: pick(gl(g), 'сначала доведи ноду до «Синхронизирована»', 'bring the node to the «Synced» status first') };
+      if (!g.node?.verifiedAt) return { ok: false, error: 'node_ownership_required', node, hint: pick(gl(g), 'нода должна быть привязана через challenge, подпись адреса и attestation ноды', 'the node must be bound via challenge, address signature and node attestation') };
     }
     // jobId — одна заявка на выбранное задание. Повторный выбор не создаёт новую,
     // а сдача с чужим jobId отклоняется: по нему видно, что именно принято.
@@ -779,21 +1046,21 @@ export function createHornes({
     return { ok: true, task };
   }
 
-  async function takeTask(rawToken, id) {
+  async function takeTask(rawToken, id, langHint = '') {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
+    const lang = statLang(g, typeof langHint === 'string' ? langHint : '');
     const r = await acceptTask(g, id);
     if (!r.ok) return r;
-    const lang = gl(g);
-    push(g, 'hornes', pick(lang, 'Учебное задание «' + r.task.title + '» закреплено (оплата 0 AGT), заявка ' + g.task.jobId + '. Критерии: ' + r.task.accept.join('; ') + '.', 'Training task «' + taskTitle(r.task.id, lang) + '» is assigned (reward 0 AGT), request ' + g.task.jobId + '. Criteria: ' + taskAccept(r.task.id, lang).join('; ') + '.'), { mode: 'scenario', modeLabel: pick(lang, 'сценарий', 'scenario') });
+    push(g, 'hornes', pick(lang, 'Учебное задание «' + taskTitle(r.task.id, lang) + '» закреплено (оплата 0 AGT), заявка ' + g.task.jobId + '. Критерии: ' + taskAccept(r.task.id, lang).join('; ') + '.', 'Training task «' + taskTitle(r.task.id, lang) + '» is assigned (reward 0 AGT), request ' + g.task.jobId + '. Criteria: ' + taskAccept(r.task.id, lang).join('; ') + '.'), { mode: 'scenario', modeLabel: pick(lang, 'сценарий', 'scenario') });
     saveGuest(g);
     return { ok: true, guest: g.token, lang, task: taskView(g.task, lang), jobId: g.task.jobId, stage: 'task', mode: 'scenario', modeLabel: pick(lang, 'сценарий', 'scenario') };
   }
 
-  async function submitTask(rawToken, result) {
+  async function submitTask(rawToken, result, langHint = '') {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const lang = gl(g);
+    const lang = statLang(g, typeof langHint === 'string' ? langHint : '');
     if (!g.task?.accepted) return { ok: false, error: 'task_not_taken' };
     if (result && result.jobId && g.task.jobId && String(result.jobId) !== String(g.task.jobId)) {
       return { ok: false, error: 'job_mismatch', jobId: g.task.jobId, hint: pick(lang, 'сдавайте по той заявке, которая закреплена за сессией', 'submit against the request assigned to this session') };
@@ -828,7 +1095,7 @@ export function createHornes({
     const def = TASKS.find((x) => x.id === t.id);
     return {
       id: t.id, jobId: t.jobId || null, kind: 'training', rewardAGT: 0,
-      title: def?.title || t.id, accept: def?.accept || [], noNode: Boolean(def?.noNode),
+      title: taskTitle(t.id, lang), accept: taskAccept(t.id, lang), noNode: Boolean(def?.noNode),
       verdict: t.verdict || null, note: t.note ? localizeNote(t.note, lang) : null, result: t.result || null,
     };
   }
@@ -843,10 +1110,11 @@ export function createHornes({
     return lang === 'en' ? (TASK_META[t.id]?.acceptEn || t.accept) : t.accept;
   }
 
-  async function stateFor(rawToken) {
+  async function stateFor(rawToken, langHint = '') {
     const g = guestOf(rawToken) || await adopt(rawToken);
     if (!g) return { ok: false, error: 'guest_unknown' };
-    const lang = gl(g);
+    const lang = statLang(g, typeof langHint === 'string' ? langHint : '');
+    if (langHint) saveGuest(g);
     const passport = passportFact(g);
     const node = await nodeFact(g);
     const stage = stageOf(g, passport, node, g.task || null);
@@ -864,7 +1132,7 @@ export function createHornes({
   }
 
   return {
-    hello, message, stateFor, linkAddress, attachNode, nodeChallenge, nodeProve, takeTask, submitTask,
+    hello, message, stateFor, linkAddress, passportChallenge, passportProve, attachNode, nodeChallenge, nodeProve, nodeAttest, takeTask, submitTask,
     importGuest, peerRecord, TASKS, CHOICES, _file: file,
   };
 }
@@ -874,23 +1142,26 @@ export function normalizeEndpoint(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
   if (!raw || raw.length > 200) return { ok: false, reason: 'endpoint_empty' };
   let scheme = 'tcp'; let rest = raw; let pathPart = null;
-  const m = raw.match(/^(tcp|ws|wss):\/\//i);
+  const m = raw.match(/^(tcp|ws|wss|https?):\/\//i);
   if (m) { scheme = m[1].toLowerCase(); rest = raw.slice(m[0].length); }
   const slash = rest.indexOf('/');
   if (slash >= 0) { pathPart = rest.slice(slash); rest = rest.slice(0, slash); }
   const [host, portRaw] = rest.split(':');
-  const port = Number(portRaw || (scheme === 'wss' ? 443 : scheme === 'ws' ? 80 : 19444));
+  const defaultPort = scheme === 'https' || scheme === 'wss' ? 443 : (scheme === 'http' || scheme === 'ws') ? 80 : 19444;
+  const port = Number(portRaw || defaultPort);
   if (!host || !/^[A-Za-z0-9.-]{3,253}$/.test(host)) return { ok: false, reason: 'endpoint_bad_host' };
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, reason: 'endpoint_bad_port' };
   if (isPrivateHost(host)) return { ok: false, reason: 'endpoint_private' };
-  return { ok: true, endpoint: { host, port, scheme, path: scheme === 'tcp' ? null : (pathPart || '/p2p') } };
+  const defaultPath = scheme === 'http' || scheme === 'https' ? '/' : '/p2p';
+  return { ok: true, endpoint: { host, port, scheme, path: scheme === 'tcp' ? null : (pathPart || defaultPath) } };
 }
 
 export function isPrivateHost(host) {
-  const h = String(host || '').toLowerCase();
-  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.)/.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^(::1|fc|fd|fe80)/.test(h)) return true;
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (/^(localhost|\.localhost|\.local|\.internal)$/.test(h) || /\.(localhost|local|internal)$/.test(h)) return true;
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return true; // decimal/hex IP forms
+  if (/^[0-9.]+$/.test(h) || h.includes(':')) return isPrivateIp(h);
   return false;
 }
 

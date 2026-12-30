@@ -91,6 +91,7 @@ import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
 import { createHornesModel } from './hornes-model.mjs';
 import { createHornesPeer } from './hornes-peer.mjs';
+import { attestIdentityFromPem, createNodeAttestHandler, NODE_ATTEST_DOMAIN, NODE_ATTEST_PATH, NODE_IDENTITY_PATH } from './node-attest.mjs';
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -910,6 +911,10 @@ const SITE_PAGE_CONTENT_TYPE = (page) =>
 // Hornes: серверная память гостя + проверки паспорта, реестра и цепи.
 // Один экземпляр на процесс; данные — data/hornes-guests.json.
 let hornesInstance = null;
+// Постоянный ed25519-ключ ноды для attestation endpoint (файл только для чтения владельцем).
+// Один ed25519-ключ ноды из peer-identity.json (mode 0600) для attestation.
+const nodeAttestIdentity = attestIdentityFromPem((peerIdentity || loadOrCreateNodeIdentity(DATA_DIR)).privateKeyPem);
+const nodeAttestHandler = createNodeAttestHandler({ identity: nodeAttestIdentity });
 function getHornes() {
   if (!hornesInstance) {
     const passportOf = (address) => {
@@ -1038,6 +1043,16 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 66_0
       ip: clientIp(req) || req.socket?.remoteAddress || '',
       peerKey: process.env.HORNES_PEER_KEY || '',
     });
+  }
+  // Attestation ноды: публичный ключ и подпись одноразового challenge.
+  if (p === NODE_IDENTITY_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
+    return json(res, 200, { ok: true, domain: NODE_ATTEST_DOMAIN, nodeId: nodeAttestIdentity.nodeId, pub: nodeAttestIdentity.pub });
+  }
+  if (p === NODE_ATTEST_PATH && req.method === 'POST') {
+    let attestInput;
+    try { attestInput = await body(req); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+    const out = await nodeAttestHandler(attestInput);
+    return json(res, out.ok ? 200 : 400, out);
   }
   // За прокси (Caddy/Cloudflare) все посетители приходят с одного socket-IP —
   // ключ rate-limit считаем через clientIp()/ipBucket() из ip-budget.mjs

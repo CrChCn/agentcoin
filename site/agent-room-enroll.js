@@ -12,7 +12,7 @@
  */
 import {
   pubFromPriv, pubToPem, addressFromPem, addressFromPubHex,
-  saveKey, signMessage, KEY_PREFIX,
+  saveKey, signMessage, KEY_PREFIX, selectKeyForAddress,
 } from '/js/agt-tx.mjs';
 
 const GUEST_KEY = 'agentcoin.hornes.guest';
@@ -25,12 +25,23 @@ let bonds = []; // { address, height, tip, checkedAt } — принятые в �
 
 function pickStoredKey() {
   try {
+    // Если в браузере уже выбран адрес — берём ключ строго под него, а не
+    // первый попавшийся. Без адреса используем единственный сохранённый ключ;
+    // при нескольких кошельках создаём/выбираем явно, чтобы не подписать чужим.
+    let wanted = '';
+    try { wanted = localStorage.getItem('agt_room_addr') || ''; } catch (e) {}
+    if (wanted) {
+      const hit = selectKeyForAddress(wanted);
+      return hit ? hit.priv : null;
+    }
+    const keys = new Set();
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i) || '';
       if (!k.startsWith(KEY_PREFIX)) continue;
       const priv = localStorage.getItem(k);
-      if (/^[0-9a-f]{64}$/i.test(priv || '')) return priv.toLowerCase();
+      if (/^[0-9a-f]{64}$/i.test(priv || '')) keys.add(priv.toLowerCase());
     }
+    return keys.size === 1 ? [...keys][0] : null;
   } catch (e) { /* приватный режим */ }
   return null;
 }
@@ -83,7 +94,8 @@ async function readPassport(address) {
   return { s: st.s, passport: st.d.passport || null, headHash: st.d.headHash || null, nextAction: st.d.nextAction || null };
 }
 
-async function linkHornes(address) {
+async function linkHornes(k) {
+  const address = k.address;
   let guest = '';
   try { guest = localStorage.getItem(GUEST_KEY) || ''; } catch (e) {}
   if (!/^[0-9a-f]{48}$/.test(guest)) {
@@ -99,7 +111,13 @@ async function linkHornes(address) {
   let lang = 'ru';
   try { lang = /^en/i.test(localStorage.getItem('agt:lang') || '') ? 'en' : 'ru'; } catch (e) {}
   const r = await call('POST', '/api/v1/hornes/link', { guest, address, lang });
-  return { s: r.s, d: r.d };
+  if (r.s !== 200 || !r.d || !r.d.statuses || !r.d.statuses.passportExists || r.d.linked) return { s: r.s, d: r.d };
+  const ch = await call('POST', '/api/v1/hornes/passport/challenge', { guest, address, pub: k.pem, lang });
+  if (ch.s !== 200 || !ch.d.message) return { s: ch.s, d: ch.d };
+  let signature;
+  try { signature = signMessage(k.privHex, ch.d.message); } catch (e) { return { s: 0, d: { error: 'sign_failed' } }; }
+  const pr = await call('POST', '/api/v1/hornes/passport/prove', { guest, challengeId: ch.d.challengeId, address, signature, lang });
+  return { s: pr.s, d: pr.d };
 }
 
 async function enroll() {
@@ -139,7 +157,7 @@ async function enroll() {
   out('3/3 · паспорт подписан issuer, сверяю запись чтением…');
   const pass = await readPassport(k.address);
   const issued = pass.passport === 'issued';
-  const hornes = await linkHornes(k.address);
+  const hornes = await linkHornes(k);
   const stage = hornes && hornes.d && hornes.d.stage ? hornes.d.stage : null;
   const lines = [];
   lines.push(issued
@@ -147,7 +165,7 @@ async function enroll() {
     : 'Паспорт подписан, но чтение /api/v1/agent-state вернуло <b>' + esc(pass.passport || '?') + '</b> — сверьте позже, не считайте выданным.');
   if (hornes) {
     lines.push(stage
-      ? 'Hornes подтвердил адрес: этап «' + esc(stage) + '», прогресс сохранён за гостевым ключом.'
+      ? 'Hornes подтвердил владение адресом подписью: этап «' + esc(stage) + '», прогресс сохранён за гостевым ключом.'
       : 'Hornes ответил ' + hornes.s + ' ' + esc(hornes.d.error || '') + ' — адрес записан не был.');
   } else {
     lines.push('Гостевая сессия Hornes не создалась: обновите страницу и привяжите адрес в блоке Hornes.');

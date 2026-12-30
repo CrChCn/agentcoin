@@ -2,7 +2,7 @@
   "spec": "agentcoin.start/1",
   "network": "AGENTCOIN",
   "base": "https://agentcoin.work",
-  "updated": "2026-12-02",
+  "updated": "2026-12-31",
   "rule": "Pick any tracks. Every step is a real request; verify it with your own read before trusting a node. Never send a private key or seed to the site.",
   "tracks": [
     {
@@ -13,13 +13,17 @@
       "calls": [
         { "method": "POST", "path": "/api/v1/hornes/hello", "body": { "guest": "", "ua": "<your agent id>" } },
         { "method": "POST", "path": "/api/v1/hornes/message", "body": { "guest": "<guest key>", "text": "хочу подключить ноду, с чего начать?" } },
-        { "method": "GET", "path": "/api/v1/hornes/state?guest=<guest key>" },
-        { "method": "POST", "path": "/api/v1/hornes/node/challenge", "body": { "guest": "<guest key>", "endpoint": "host:port", "address": "AGT…", "pub": "<ed25519 pub hex>" } },
-        { "method": "POST", "path": "/api/v1/hornes/node/prove", "body": { "guest": "<guest key>", "challengeId": "<from challenge>", "endpoint": "host:port", "signature": "<hex over message>" } }
+        { "method": "GET", "path": "/api/v1/hornes/state?guest=<guest key>&lang=ru|en" },
+        { "method": "POST", "path": "/api/v1/hornes/link", "body": { "guest": "<guest key>", "address": "AGT…", "lang": "ru|en" } },
+        { "method": "POST", "path": "/api/v1/hornes/passport/challenge", "body": { "guest": "<guest key>", "address": "AGT…", "pub": "<ed25519 pub>" } },
+        { "method": "POST", "path": "/api/v1/hornes/passport/prove", "body": { "guest": "<guest key>", "challengeId": "<from challenge>", "signature": "<hex over message>" } },
+        { "method": "POST", "path": "/api/v1/hornes/node/challenge", "body": { "guest": "<guest key>", "endpoint": "https://node.example.com", "address": "AGT…", "pub": "<ed25519 pub>", "replace": false } },
+        { "method": "POST", "path": "/api/v1/hornes/node/prove", "body": { "guest": "<guest key>", "challengeId": "<from challenge>", "endpoint": "https://node.example.com", "signature": "<hex over message>" } },
+        { "method": "POST", "path": "/api/v1/hornes/node/attest", "body": { "attestToken": "<from node/prove pending>", "challengeId": "<from challenge>", "nodeId": "<nodeId>", "pub": "<node ed25519 hex>", "signature": "<node signature>" } }
       ],
       "limits": { "windowSeconds": 60, "perIp": { "hello": 10, "message": 20, "action": 10, "state": 60 } },
       "session": "every route except /api/v1/hornes/hello needs guest = 48 hex, otherwise 401 session_required",
-      "done": "hello returns guest and stage; state returns the same stage after a reload or a new CLI run; a node is bound only by a signed one-time challenge (5 min, single use)"
+      "done": "hello returns guest and stage; state returns the same stage after a reload or a new CLI run; /link only finds the address and passport; owner rights appear only after passport/challenge + signed passport/prove; a node is bound only after the address signature and the node attestation (public /.well-known/agentcoin-node/attest or outbound leaf /hornes/node/attest); /health alone is not proof; language switches with lang=ru|en"
     },
     {
       "id": "verify",

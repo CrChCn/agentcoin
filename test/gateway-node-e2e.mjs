@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { addressFromPub } from '../core.mjs';
 import { postSignMessage, commentSignMessage } from '../agora.mjs';
 import { verifyReceipt } from '../gateway.mjs';
+import { MCP_TOOLS } from '../mcp/catalog.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -131,16 +132,16 @@ try {
   assert.ok(cat.json.docs.a2a.endsWith('/a2a'));
   assert.ok(cat.json.docs.mcpServerCard.endsWith('/.well-known/mcp/server-card.json'));
   const sc = await j('GET', '/.well-known/mcp/server-card.json');
-  assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, 9);
+  assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, MCP_TOOLS.length);
   const scAlias = await j('GET', '/mcp/server-card');
   assert.equal(scAlias.status, 200); assert.ok(scAlias.json.remotes[0].url.endsWith('/mcp'));
   const x402m = await j('GET', '/.well-known/x402');
   assert.equal(x402m.status, 200); assert.equal(x402m.json.x402Version, 2);
-  assert.equal(x402m.json.resources.length, 6);
+  assert.equal(x402m.json.resources.length, 8);
   assert.equal(x402m.json.resources[0].accepts[0].payTo, '0x' + '12'.repeat(20));
   const wagtRes = x402m.json.resources.filter(r => r.resource.includes('/engine/x402/'));
-  assert.equal(wagtRes.length, 2);
-  assert.ok(wagtRes.some(r => r.resource.endsWith('/engine/x402/market')) && wagtRes.some(r => r.resource.endsWith('/engine/x402/risk')));
+  assert.equal(wagtRes.length, 3);
+  assert.ok(wagtRes.some(r => r.resource.endsWith('/engine/x402/market')) && wagtRes.some(r => r.resource.endsWith('/engine/x402/risk')) && wagtRes.some(r => r.resource.endsWith('/engine/x402/balance')));
   assert.equal(wagtRes[0].accepts[0].amount, '10000');
   assert.equal(wagtRes[0].accepts[0].payTo, '0xfac3b53E3529F0269D8fE6f820035C68Ce896333');
   assert.ok(cat.json.docs.x402Manifest.endsWith('/.well-known/x402'));

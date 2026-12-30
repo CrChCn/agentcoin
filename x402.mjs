@@ -99,8 +99,9 @@ function sanitizeReason(value) {
   return String(value || 'payment_invalid').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 80);
 }
 
-export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = null } = {}) {
+export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = null, onPaymentFail = null } = {}) {
   const cfg = config || loadX402Config({});
+  const inFlight = new Set(); // защита от параллельной двойной обработки одного nonce
 
   async function facilitatorPost(pathname, body) {
     const res = await fetchFn(`${cfg.facilitatorUrl}${pathname}`, {
@@ -118,8 +119,9 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
   /* charge(): 402 → (клиент подписал) → verify → prepare → settle → commit → 200.
      prepare() не должен менять состояние: он проверяет вход и считает результат.
      commit() вызывается только после успешного расчёта в сети. */
-  async function charge({ req, res, tool, amountAtomic, resource, bazaar, prepare, commit, abort, sendJson, extraHeaders }) {
+  async function charge({ req, res, tool, amountAtomic, resource, bazaar, prepare, commit, abort, sendJson, extraHeaders, lookupPayment, savePayment }) {
     const runAbort = async (prepared) => { try { if (typeof abort === 'function') await abort(prepared); } catch {} };
+    const noteFail = (stage, reason) => { try { if (typeof onPaymentFail === 'function') onPaymentFail({ tool, stage, reason: sanitizeReason(reason || stage), at: new Date(now()).toISOString() }); } catch {} };
     const baseHeaders = { 'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE', ...(extraHeaders || {}) };
     const send402 = (error, reason) => {
       const requirement = buildRequirement(cfg, { amountAtomic, resourceUrl: resource && resource.url });
@@ -135,54 +137,97 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
     const headerVal = req.headers['payment-signature'] || req.headers['x-payment'];
     if (!headerVal || typeof headerVal !== 'string') return send402('PAYMENT-SIGNATURE header is required');
     const paymentPayload = decodeHeader(headerVal);
-    if (!paymentPayload) return send402('invalid PAYMENT-SIGNATURE header');
+    if (!paymentPayload) { noteFail('invalid_header', 'invalid_header'); return send402('invalid PAYMENT-SIGNATURE header'); }
     const shape = validatePaymentPayload(paymentPayload, requirement, Math.floor(now() / 1000));
-    if (!shape.ok) return send402(`invalid payment: ${shape.reason}`, shape.reason);
+    if (!shape.ok) { noteFail('invalid_payload', shape.reason); return send402(`invalid payment: ${shape.reason}`, shape.reason); }
 
-    const verifyReq = { x402Version: 2, paymentPayload, paymentRequirements: requirement };
-    let vr;
-    try { vr = await facilitatorPost('/verify', verifyReq); }
-    catch (e) { return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', detail: String(e.message || e).slice(0, 160) }, baseHeaders); }
-    if (!vr.ok) {
-      if (vr.status >= 400 && vr.status < 500) return send402(`payment rejected: ${(vr.json && (vr.json.invalidReason || vr.json.error)) || 'invalid'}`, vr.json && (vr.json.invalidReason || vr.json.error));
-      return sendJson(res, 502, { ok: false, error: 'facilitator_verify_failed', upstreamStatus: vr.status }, baseHeaders);
+    const auth = paymentPayload.payload.authorization;
+    const paymentKey = String(paymentPayload.accepted.network).toLowerCase() + ':' + String(auth.nonce).toLowerCase();
+    // Повторная доставка уже оплаченного запроса: возвращаем сохранённый результат
+    // с тем же PAYMENT-RESPONSE и не списываем деньги второй раз.
+    if (typeof lookupPayment === 'function') {
+      let stored = null;
+      try { stored = await lookupPayment(paymentKey); } catch { stored = null; }
+      if (stored) {
+        if (stored.tool !== tool || String(stored.amountAtomic) !== String(amountAtomic)) {
+          return sendJson(res, 409, { ok: false, error: 'payment_already_used', hint: 'This payment nonce is already bound to another tool or amount. — Этот nonce уже привязан к другому инструменту или сумме.' }, baseHeaders);
+        }
+        const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(stored.settleResponse || { success: true, transaction: stored.payment && stored.payment.transaction, network: cfg.network })).toString('base64'), 'X-Idempotent-Replay': '1' };
+        return sendJson(res, 200, stored.body, headers);
+      }
     }
-    if (!vr.json || vr.json.isValid !== true) {
-      const reason = vr.json && (vr.json.invalidReason || vr.json.errorReason || vr.json.error);
-      return send402(`payment invalid: ${reason || 'rejected'}`, reason);
+    if (inFlight.has(paymentKey)) {
+      return sendJson(res, 409, { ok: false, error: 'payment_in_progress', hint: 'The same payment is being processed; retry with the same PAYMENT-SIGNATURE. — Тот же платёж уже обрабатывается.' }, baseHeaders);
     }
-    let prepared;
+    inFlight.add(paymentKey);
     try {
-      prepared = await prepare({ paymentPayload, requirement });
-    } catch (e) {
-      const status = Number(e && e.status) || 400;
-      return sendJson(res, status, { ok: false, error: (e && e.code) || 'bad_request', ...(e && e.max ? { max: e.max } : {}), ...(e && e.scope ? { scope: e.scope } : {}), ...(e && e.retryAfterSec ? { retryAfterSec: e.retryAfterSec } : {}) }, baseHeaders);
+      const verifyReq = { x402Version: 2, paymentPayload, paymentRequirements: requirement };
+      let vr;
+      try { vr = await facilitatorPost('/verify', verifyReq); }
+      catch (e) { noteFail('verify_unavailable', e.message); return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', detail: String(e.message || e).slice(0, 160) }, baseHeaders); }
+      if (!vr.ok) {
+        if (vr.status >= 400 && vr.status < 500) {
+          const reason = (vr.json && (vr.json.invalidReason || vr.json.error)) || 'invalid';
+          noteFail('verify_rejected', reason);
+          return send402(`payment rejected: ${reason}`, reason);
+        }
+        noteFail('verify_failed', 'upstream_' + vr.status);
+        return sendJson(res, 502, { ok: false, error: 'facilitator_verify_failed', upstreamStatus: vr.status }, baseHeaders);
+      }
+      if (!vr.json || vr.json.isValid !== true) {
+        const reason = vr.json && (vr.json.invalidReason || vr.json.errorReason || vr.json.error);
+        noteFail('verify_invalid', reason || 'rejected');
+        return send402(`payment invalid: ${reason || 'rejected'}`, reason);
+      }
+      let prepared;
+      try {
+        prepared = await prepare({ paymentPayload, requirement });
+      } catch (e) {
+        const status = Number(e && e.status) || 400;
+        return sendJson(res, status, { ok: false, error: (e && e.code) || 'bad_request', ...(e && e.max ? { max: e.max } : {}), ...(e && e.scope ? { scope: e.scope } : {}), ...(e && e.retryAfterSec ? { retryAfterSec: e.retryAfterSec } : {}) }, baseHeaders);
+      }
+      let sr;
+      try { sr = await facilitatorPost('/settle', verifyReq); }
+      catch (e) { await runAbort(prepared); noteFail('settle_unavailable', e.message); return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'settle', detail: String(e.message || e).slice(0, 160) }, baseHeaders); }
+      const settled = sr.json;
+      if (!sr.ok || !settled || settled.success !== true || !settled.transaction) {
+        await runAbort(prepared);
+        const reason = (settled && (settled.errorReason || settled.errorMessage || settled.error)) || (`upstream_${sr.status}`);
+        noteFail('settle_failed', reason);
+        return send402(`settlement failed: ${reason}`, reason);
+      }
+      const payment = {
+        rail: 'x402', network: settled.network || cfg.network,
+        transaction: String(settled.transaction), payer: settled.payer || auth.from,
+        amount: String(amountAtomic), asset: cfg.asset, payTo: cfg.payTo,
+        nonce: String(auth.nonce).toLowerCase(),
+        resource: resource && resource.url ? String(resource.url) : '',
+        requestHash: (resource && resource.requestHash) || '',
+        paymentKey,
+      };
+      let final;
+      try { final = commit ? await commit(prepared, payment) : prepared; }
+      catch (e) {
+        // Платёж уже прошёл в сети — сообщаем об ошибке честно, с хешем транзакции.
+        return sendJson(res, 500, { ok: false, error: (e && e.code) || 'commit_failed', payment }, baseHeaders);
+      }
+      try { if (typeof onPaid === 'function') onPaid({ tool, ...payment, at: new Date(now()).toISOString() }); } catch {}
+      const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
+      const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(settleResponse)).toString('base64') };
+      const result = final && typeof final === 'object' && !Array.isArray(final) ? final : { result: final };
+      const body = { ok: true, tool, ...result, payment };
+      if (typeof savePayment === 'function') {
+        try {
+          await savePayment(paymentKey, {
+            tool, amountAtomic: String(amountAtomic), payTo: cfg.payTo, network: cfg.network,
+            payment, settleResponse, body, savedAt: new Date(now()).toISOString(),
+          });
+        } catch { /* потеря idempotency-записи не отменяет уже прошедший платёж */ }
+      }
+      return sendJson(res, 200, body, headers);
+    } finally {
+      inFlight.delete(paymentKey);
     }
-    let sr;
-    try { sr = await facilitatorPost('/settle', verifyReq); }
-    catch (e) { await runAbort(prepared); return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'settle', detail: String(e.message || e).slice(0, 160) }, baseHeaders); }
-    const settled = sr.json;
-    if (!sr.ok || !settled || settled.success !== true || !settled.transaction) {
-      await runAbort(prepared);
-      const reason = (settled && (settled.errorReason || settled.errorMessage || settled.error)) || (`upstream_${sr.status}`);
-      return send402(`settlement failed: ${reason}`, reason);
-    }
-    const payment = {
-      rail: 'x402', network: settled.network || cfg.network,
-      transaction: String(settled.transaction), payer: settled.payer || paymentPayload.payload.authorization.from,
-      amount: String(amountAtomic), asset: cfg.asset, payTo: cfg.payTo,
-    };
-    let final;
-    try { final = commit ? await commit(prepared, payment) : prepared; }
-    catch (e) {
-      // Платёж уже прошёл в сети — сообщаем об ошибке честно, с хешем транзакции.
-      return sendJson(res, 500, { ok: false, error: (e && e.code) || 'commit_failed', payment }, baseHeaders);
-    }
-    try { if (typeof onPaid === 'function') onPaid({ tool, ...payment, at: new Date(now()).toISOString() }); } catch {}
-    const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
-    const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(settleResponse)).toString('base64') };
-    const result = final && typeof final === 'object' && !Array.isArray(final) ? final : { result: final };
-    return sendJson(res, 200, { ok: true, tool, ...result, payment }, headers);
   }
 
   return { config: cfg, charge, buildRequirement, buildPaymentRequired };

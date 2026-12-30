@@ -54,7 +54,11 @@
   SETTLEMENT_PENDING → SETTLED → DELIVERY_PENDING → DELIVERED`, а также `FAILED`,
   `RECONCILIATION_REQUIRED` и `REFUNDED` (только при доказанном возврате).
   Состояние пишется до и после необратимых действий; после перезапуска
-  незавершённые операции сверяются (`reconcilePending`) и не требуют повторной оплаты.
+  незавершённые операции сверяются (`reconcilePending`) автоматически после перезапуска
+  и при повторе: идемпотентный `/settle` с той же авторизацией, затем Base RPC
+  (`authorizationState`, `AuthorizationUsed`, `Transfer` на сумму и `payTo`). Если
+  состояние не доказано — `RECONCILIATION_REQUIRED`, повторного списания нет.
+  Повторная оплата не требуется.
 - `paymentKey` = `network:asset:payer:payTo:nonce`. Отдельно сохраняются инструмент,
   цена, `requestHash`, `authorizationId`, `paymentId` и хэш подписанной авторизации.
   Nonce сам по себе не считается доказательством оплаты.
@@ -98,6 +102,8 @@
 - `mcp/catalog.mjs` (новый) — единый каталог.
 - `mcp/tool-handlers.mjs` (новый) — общие read-only обработчики.
 - `gateway-payments.mjs` (новый) — устойчивый журнал состояний и блокировки.
+- `gateway-reconcile.mjs` (новый) — штатная сверка USDC-платежа (идемпотентный settle + Base RPC).
+- `tools/keccak256.mjs`, `tools/gateway-benchmark.mjs` — вспомогательные утилиты (keccak для RPC-тем и замер).
 - `gateway-metrics.mjs` — счётчики.
 - `gateway.mjs` — проекция каталога, квитанция v3/реестр ключей, повтор, продажа AGT, аналитика.
 - `x402.mjs` — журнал состояний, повтор платежа, защита от гонки, привязка квитанции, учёт отказов.

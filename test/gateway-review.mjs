@@ -11,6 +11,7 @@ import { createGateway, verifyReceipt, verifyReceiptDetailed, receiptResultHash 
 import { createPaymentJournal } from '../gateway-payments.mjs';
 import { createGatewayMetrics } from '../gateway-metrics.mjs';
 import { createReadTools } from '../mcp/tool-handlers.mjs';
+import { keccak256 } from '../tools/keccak256.mjs';
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const A = 'AGT' + 'a'.repeat(40);
@@ -21,6 +22,9 @@ const PAYER = '0x' + '22'.repeat(20);
 const PAYTO = '0x' + '12'.repeat(20);
 const TRUST_PATH = `/x402/trust-card?address=${A}&role=provider`;
 const BUY_PATH = '/x402/buy-agt';
+const padAddr = (addr) => '0x' + '0'.repeat(24) + addr.toLowerCase().slice(2);
+const AUTH_USED_TOPIC = '0x' + keccak256('AuthorizationUsed(address,bytes32)');
+const TRANSFER_TOPIC = '0x' + keccak256('Transfer(address,address,uint256)');
 const sha256d = (data) => {
   const h1 = crypto.createHash('sha256').update(String(data)).digest();
   return crypto.createHash('sha256').update(h1).digest('hex');
@@ -85,7 +89,7 @@ function receiptMessageV3(p) {
   return ['AGT-GATEWAY-RECEIPT-V3', p.keyId || '', p.issuer, p.receiptId, p.tool, p.payer || '', p.network, p.transaction, p.amountAtomic, p.asset, p.payTo || '', p.resource || '', p.requestHash || '', p.nonce || '', p.paymentKey || '', p.resultHash, p.issuedAt].join('\n');
 }
 
-async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decrementOnPayout = true } = {}) {
+async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decrementOnPayout = true, rpc = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-review-'));
   const backend = { treasuryBalance, treasuryDown: false, cabinetCalls: 0 };
   const mockServer = http.createServer((req, res) => {
@@ -122,13 +126,60 @@ async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decre
       if (!auth) return send({ success: false, errorReason: 'bad', transaction: '', network: 'eip155:8453' });
       if (fac.failNextSettle) { fac.failNextSettle = false; return send({ success: false, errorReason: 'insufficient_funds', transaction: '', network: 'eip155:8453' }); }
       const transaction = '0x' + crypto.createHash('sha256').update('tx|' + auth.nonce).digest('hex');
-      fac.settled.set(auth.nonce.toLowerCase(), { transaction, payer: auth.from });
+      fac.settled.set(auth.nonce.toLowerCase(), { transaction, payer: auth.from, to: auth.to, amount: auth.value });
       if (fac.dropNextSettleResponse) { fac.dropNextSettleResponse = false; try { req.socket.destroy(); } catch {} return; }
       return send({ success: true, payer: auth.from, transaction, network: 'eip155:8453' });
     }
     send({}, 404);
   });
   const facPort = await listen(facServer);
+
+  // Локальный JSON-RPC Base для проверки фактического состояния USDC-авторизации в сети.
+  let rpcServer = null, rpcUrl = null;
+  if (rpc) {
+    const blockHash = '0x' + 'ab'.repeat(32);
+    const blockNumber = '0x64';
+    const sendRpc = (res, result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result })); };
+    rpcServer = http.createServer(async (req, res) => {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+      const method = body.method, params = body.params || [];
+      if (method === 'eth_chainId') return sendRpc(res, '0x2105');
+      if (method === 'eth_call') {
+        const data = String(params[0] && params[0].data || '').toLowerCase();
+        const nonce = '0x' + data.slice(-64);
+        const s = fac.settled.get(nonce);
+        return sendRpc(res, '0x' + (s ? '1' : '0').padStart(64, '0'));
+      }
+      if (method === 'eth_getBlockByNumber') {
+        const latest = params[0] === 'latest';
+        return sendRpc(res, { number: blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16), ...(latest ? {} : {}) });
+      }
+      if (method === 'eth_getLogs') {
+        const f = (params[0] && params[0].topics) || [];
+        const nonce = String(f[2] || '').toLowerCase();
+        const s = fac.settled.get(nonce);
+        if (!s) return sendRpc(res, []);
+        return sendRpc(res, [{ address: f && params[0].address, topics: [AUTH_USED_TOPIC, padAddr(s.payer), nonce], transactionHash: s.transaction, blockNumber, blockHash }]);
+      }
+      if (method === 'eth_getTransactionReceipt') {
+        const tx = String(params[0] || '').toLowerCase();
+        let s = null, nonce = null;
+        for (const [n, v] of fac.settled) if (v.transaction.toLowerCase() === tx) { s = v; nonce = n; break; }
+        if (!s) return sendRpc(res, null);
+        const value = '0x' + BigInt(s.amount).toString(16).padStart(64, '0');
+        return sendRpc(res, {
+          status: '0x1', blockNumber, blockHash, transactionHash: s.transaction,
+          logs: [
+            { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', topics: [AUTH_USED_TOPIC, padAddr(s.payer), nonce], data: '0x' },
+            { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', topics: [TRANSFER_TOPIC, padAddr(s.payer), padAddr(s.to)], data: value },
+          ],
+        });
+      }
+      return sendRpc(res, null);
+    });
+    rpcUrl = `http://127.0.0.1:${await listen(rpcServer)}`;
+  }
 
   const payout = {
     calls: 0, confirmCalls: 0, failNext: false, failCode: 'agt_payout_failed', txByMemo: new Map(), payouts: [], decrementBalance: decrementOnPayout,
@@ -180,9 +231,10 @@ async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decre
     for (const g of gateways) await g.stop();
     await closeServer(mockServer);
     await closeServer(facServer);
+    if (rpcServer) await closeServer(rpcServer);
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   }
-  return { dir, env, backend, fac, payout, reconcilePayment, gw1, startGateway, close };
+  return { dir, env, backend, fac, payout, reconcilePayment, gw1, startGateway, rpcUrl, close };
 }
 
 async function testJournalAndReceipt() {
@@ -345,6 +397,40 @@ async function testFacilitatorLossAndRecovery() {
       rec = h.gw1.gw.payments.list()[0];
       assert.equal(rec.state, 'DELIVERED');
       console.log('ok review 2: потеря ответа фасилитатора — SETTLEMENT_PENDING и восстановление без повторного списания');
+    } finally { await h.close(); }
+  }
+
+  // Штатная сверка без внедрённого колбэка: после перезапуска фактическое состояние
+  // проверяется через Base RPC (authorizationState + AuthorizationUsed + Transfer).
+  {
+    const h = await createHarness({ rpc: true });
+    try {
+      h.env.AGT_X402_RPC_URL = h.rpcUrl;
+      const gwA = await h.startGateway({ reconcilePayment: null });
+      const q = await getRequirement(gwA.port, 'GET', TRUST_PATH);
+      const payload = buildPayload(q.requirement);
+      h.fac.dropNextSettleResponse = true;
+      const first = await pay(gwA.port, 'GET', TRUST_PATH, undefined, payload);
+      assert.equal(first.status, 502, first.text);
+      assert.equal(first.json.state, 'SETTLEMENT_PENDING');
+      assert.equal(h.fac.settle, 1);
+      // Перезапуск Gateway: новая нода видит незавершённую операцию и сверяет её с сетью.
+      const gwB = await h.startGateway({ reconcilePayment: null });
+      let rec = null;
+      for (let i = 0; i < 80; i++) {
+        rec = gwB.gw.payments.list().find(r => r.key);
+        if (rec && rec.state === 'SETTLED') break;
+        await sleep(25);
+      }
+      assert.equal(rec && rec.state, 'SETTLED', 'startup reconciliation confirms on-chain settlement');
+      const expectedTx = h.fac.settled.get(payload.payload.authorization.nonce.toLowerCase()).transaction;
+      assert.equal(rec.transaction, expectedTx);
+      assert.equal(h.fac.settle, 1, 'on-chain reconciliation does not call settle again');
+      const second = await pay(gwB.port, 'GET', TRUST_PATH, undefined, payload);
+      assert.equal(second.status, 200, second.text);
+      assert.equal(second.json.payment.transaction, expectedTx);
+      assert.equal(h.fac.settle, 1, 'recovered service needs no second payment');
+      console.log('ok review 2b: перезапуск и штатная сверка через Base RPC — оплата подтверждена без второго settle');
     } finally { await h.close(); }
   }
 

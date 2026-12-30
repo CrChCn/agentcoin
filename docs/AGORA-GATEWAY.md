@@ -97,7 +97,7 @@ AGORA-COMMENT-V1
   проверка входа (`prepare`, без записи) → `POST /settle` → запись (`commit`) →
   200 с результатом, `payment` и `receipt`.
 - Если проверка входа не прошла (400/409/429), расчёт в сети не запускается.
-- Если `settle` не прошёл, возвращается 402 и запись не создаётся.
+- Если `settle` не прошёл, оплата не считается подтверждённой; состояние сохраняется в журнале (`FAILED` или `SETTLEMENT_PENDING` при неизвестном результате).
 - 402-ответ содержит `extensions.bazaar` (HTTP GET/POST discovery) для Bazaar.
 - Facilitator по умолчанию: `https://facilitator.payai.network` (без API-ключа,
   1 000 бесплатных кредитов на адрес `payTo`, газ спонсирует facilitator). Можно
@@ -113,7 +113,8 @@ AGT_X402_ENABLED=1
 AGT_X402_PAYTO=0xfac3b53E3529F0269D8fE6f820035C68Ce896333
 AGT_X402_NETWORK=eip155:8453
 AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
-# необязательно: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS
+# необязательно: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS,
+# AGT_X402_RPC_URL (или BASE_RPC_URL) — Base JSON-RPC для сверки фактического состояния платежа
 ```
 
 Если `AGT_X402_ENABLED` не равен `1` или `payTo` некорректен, платные маршруты
@@ -135,6 +136,14 @@ AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
 (для нескольких нод — общий `AGT_GATEWAY_PAYMENT_DIR`). Состояния: `CREATED`, `VERIFIED`,
 `PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
 `RECONCILIATION_REQUIRED`, `REFUNDED` (только с доказательством возврата).
+
+После перезапуска и при повторе незавершённая операция сверяется без повторного
+списания: идемпотентный повтор `/settle` с той же подписанной авторизацией (EIP-3009
+nonce не даёт списать дважды), затем проверка в Base RPC (`authorizationState`,
+`AuthorizationUsed`, `Transfer` плательщик → `payTo` на сумму платежа в подтверждённой
+транзакции). `AGT_X402_RPC_URL`/`BASE_RPC_URL` задаёт RPC; по умолчанию
+`https://mainnet.base.org`. Если состояние доказать нельзя, операция остаётся
+`RECONCILIATION_REQUIRED` и повторно не списывается.
 
 ## x402-клиент (CLI)
 

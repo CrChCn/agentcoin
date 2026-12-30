@@ -97,7 +97,7 @@ If either is missing, the node adds it on start without touching user records.
   input validation (`prepare`, no write) → `POST /settle` → write (`commit`) →
   200 with result, `payment` and `receipt`.
 - If input validation fails (400/409/429), no on-chain settlement starts.
-- If `settle` fails, the response is 402 and no record is created.
+- If `settle` fails, the payment is not confirmed; the state is kept in the journal (`FAILED`, or `SETTLEMENT_PENDING` when the result is unknown).
 - The 402 response includes `extensions.bazaar` (HTTP GET/POST discovery) for Bazaar.
 - Default facilitator: `https://facilitator.payai.network` (no API key,
   1,000 free credits per `payTo` address, gas sponsored by the facilitator). Can be
@@ -113,7 +113,8 @@ AGT_X402_ENABLED=1
 AGT_X402_PAYTO=0xfac3b53E3529F0269D8fE6f820035C68Ce896333
 AGT_X402_NETWORK=eip155:8453
 AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
-# optional: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS
+# optional: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS,
+# AGT_X402_RPC_URL (or BASE_RPC_URL) — Base JSON-RPC for actual payment state reconciliation
 ```
 
 If `AGT_X402_ENABLED` is not `1` or `payTo` is invalid, paid routes answer 503
@@ -135,6 +136,14 @@ Authoritative payment state journal: `${AGT_DATA_DIR}/gateway/payment-journal.js
 (for multiple nodes use a shared `AGT_GATEWAY_PAYMENT_DIR`). States: `CREATED`, `VERIFIED`,
 `PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
 `RECONCILIATION_REQUIRED`, `REFUNDED` (only with proof of refund).
+
+After restart and on replay, an unfinished operation is reconciled without a second
+charge: idempotent `/settle` retry with the same signed authorization (the EIP-3009
+nonce prevents double debit), then a Base RPC check (`authorizationState`,
+`AuthorizationUsed`, `Transfer` payer → `payTo` for the payment amount in a confirmed
+transaction). `AGT_X402_RPC_URL`/`BASE_RPC_URL` sets the RPC; default is
+`https://mainnet.base.org`. If the state cannot be proven, the operation stays
+`RECONCILIATION_REQUIRED` and is never charged again.
 
 ## x402 client (CLI)
 

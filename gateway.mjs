@@ -10,6 +10,7 @@ import { AgoraBoard, AGORA_LIMITS, AGORA_VERSION, postSignMessage, commentSignMe
 import { createX402, loadX402Config, buildRequirement, X402_DEFAULTS } from './x402.mjs';
 import { createGatewayMetrics } from './gateway-metrics.mjs';
 import { createPaymentJournal } from './gateway-payments.mjs';
+import { createX402Reconciler } from './gateway-reconcile.mjs';
 import {
   CATALOG_VERSION, TOOLS as CATALOG_TOOLS, FREE_TOOLS as CATALOG_FREE_TOOLS, PAID_TOOLS as CATALOG_PAID_TOOLS,
   MCP_TOOLS, A2A_SKILLS, PENDING_TOOLS, toolByName, publicTool as publicCatalogTool,
@@ -577,8 +578,15 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   };
   if (!(sale.rate > 0) || !Number.isFinite(sale.rate)) sale.rate = 500;
   if (sale.maxUsdc < sale.minUsdc) sale.maxUsdc = sale.minUsdc;
+  // Штатная сверка: идемпотентный повтор settle + проверка авторизации/транзакции USDC в Base RPC.
+  const resolvedReconcile = typeof reconcilePayment === 'function' ? reconcilePayment : createX402Reconciler({
+    facilitatorUrl: x402Config.facilitatorUrl,
+    rpcUrl: String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || 'https://mainnet.base.org').trim(),
+    preferChain: Boolean(String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || '').trim()),
+    fetchFn, timeoutMs: x402Config.timeoutMs, now, log,
+  });
   const x402 = createX402({
-    config: x402Config, fetchFn, now, store, reconcilePayment,
+    config: x402Config, fetchFn, now, store, reconcilePayment: resolvedReconcile,
     onPaid(rec) {
       const fresh = addPaymentRecord(rec);
       if (!fresh) return;
@@ -598,7 +606,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     let checked = 0, settled = 0;
     for (const rec of payments.listPending()) {
       if (!['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED'].includes(rec.state)) continue;
-      if (typeof reconcilePayment !== 'function') continue;
+      if (typeof resolvedReconcile !== 'function') continue;
       const lock = payments.acquire(rec.key);
       if (!lock) continue;
       try {
@@ -606,7 +614,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         const fresh = payments.get(rec.key) || rec;
         if (!['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED'].includes(fresh.state)) continue;
         let rr = null;
-        try { rr = await reconcilePayment({ record: fresh, reconcile: true, schedules }); } catch { rr = null; }
+        try { rr = await resolvedReconcile({ record: fresh, reconcile: true, schedules }); } catch { rr = null; }
         if (rr && rr.settled === true && rr.transaction) {
           const payment = fresh.payment ? { ...fresh.payment, transaction: String(rr.transaction), payer: rr.payer || fresh.payer } : {
             rail: 'x402', network: fresh.network, transaction: String(rr.transaction), payer: rr.payer || fresh.payer,

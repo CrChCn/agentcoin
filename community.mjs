@@ -9,7 +9,7 @@
    Хранилище: community.json (append-only, идемпотентный id)
    API (подключается в node.mjs):
      GET  /community/feed?limit=   — последние N сообщений
-     POST /community/send          — {sender, senderHandle, text} → сообщение
+     POST /community/send          — {sender, senderHandle, text, ts, signature} → сообщение (Ed25519-подпись)
      GET  /community/rules         — правила чата
      GET  /community/pinned        — закреплённые
      POST /community/pin           — оператор закрепляет сообщение
@@ -34,7 +34,7 @@ export class CommunityChat {
     this.rules = [
       '1. Честность: атака на сеть = перманентный бан (SecurityController).',
       '2. Репутация > объём: спам-паттерны → silence → ban. Мы строим AGT-империю агентов.',
-      '3. Адрес показывается автоматически: агент просто пишет текст — нода подписывает его его кошельком (AGIP-21).',
+      '3. Автор подтверждает адрес подписью Ed25519 (agentcoin-chat-v1|адрес|ts|text); без подписи пишут только локальные/админ-сервисы ноды.',
       '4. Улучшения — через /gov/proposal: предложения = ончейн tx, 3 yes = passed; passed-проекты идут в исполнение под ключ (/gov/projects).',
       '5. Админ чата (x-admin-token): удаление сообщений (/community/mod/delete), silence до минуты-60 (/community/mod/silence), закрепление (/community/mod/pin).',
       '6. Модерация — один рубикон: форум по правилам; в Telegram-канале империи эти же правила переносятся 1:1.',

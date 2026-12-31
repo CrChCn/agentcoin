@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.argv[2]) || 9335;
 const API = `http://127.0.0.1:${PORT}`;
-const ROOT = path.dirname(fileURLToPath(import.meta.url));   // = /opt/agentcoin-node/src
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');   // = /opt/agentcoin-node/src
 const DIR = path.join(ROOT, 'data-agents', 'executor');
 const RESULTS = path.join(DIR, 'results');
 const STATE_FILE = path.join(DIR, 'state.json');

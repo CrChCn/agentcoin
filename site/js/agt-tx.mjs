@@ -121,4 +121,36 @@ const loadKey = (address) => localStorage.getItem(KEY_PREFIX + address) || sessi
 const signMessage = (privHex, message) => bytesToHex(sign(enc.encode(String(message)), hexToBytes(privHex)));
 const forgetKey = (address) => { localStorage.removeItem(KEY_PREFIX + address); sessionStorage.removeItem(KEY_PREFIX + address); };
 
-export { pubFromPriv, addressFromPubHex, pubToPem, addressFromPem, txidOf, buildTx, sendRawTx, saveKey, loadKey, forgetKey, signMessage, KEY_PREFIX };
+// Выбор ключа строго под конкретный AGT-адрес. Перебираем все сохранённые
+// ключи (localStorage и sessionStorage), выводим публичный ключ и адрес и
+// возвращаем только точное совпадение. Первый попавшийся ключ не берём:
+// при нескольких кошельках это мог бы быть ключ чужого адреса.
+const selectKeyForAddress = (address, { local = globalThis.localStorage, session = globalThis.sessionStorage } = {}) => {
+  const target = String(address || '').trim();
+  if (!/^AGT[0-9a-f]{40}$/i.test(target)) return null;
+  const normTarget = 'AGT' + target.slice(3).toLowerCase();
+  const seen = new Set();
+  const stores = [['local', local], ['session', session]];
+  for (const [source, store] of stores) {
+    if (!store || typeof store.length !== 'number') continue;
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i) || '';
+      if (!k.startsWith(KEY_PREFIX)) continue;
+      const priv = String(store.getItem(k) || '').replace(/^0x/, '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(priv) || seen.has(priv)) continue;
+      seen.add(priv);
+      let pubHex, pem, pemAddress, rawAddress;
+      try {
+        pubHex = pubFromPriv(priv);
+        pem = pubToPem(pubHex);
+        pemAddress = addressFromPem(pem);
+        rawAddress = addressFromPubHex(pubHex);
+      } catch (e) { continue; }
+      if (pemAddress === normTarget) return { priv, pub: pem, pubHex, address: pemAddress, scheme: 'spki-ed25519', storageKey: k, source };
+      if (rawAddress === normTarget) return { priv, pub: pubHex, pubHex, address: rawAddress, scheme: 'raw-ed25519', storageKey: k, source };
+    }
+  }
+  return null;
+};
+
+export { pubFromPriv, addressFromPubHex, pubToPem, addressFromPem, txidOf, buildTx, sendRawTx, saveKey, loadKey, forgetKey, signMessage, KEY_PREFIX, selectKeyForAddress };

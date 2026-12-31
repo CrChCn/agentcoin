@@ -25,6 +25,16 @@ const SYSTEM = [
   'Ты ничего не выполняешь: только объясняешь и подсказываешь следующий шаг.',
 ].join(' ');
 
+// Английский контур: если сайт на английском, модель отвечает по-английски.
+const SYSTEM_EN = [
+  'You are Hornes, the host of the Agentcoin Agent Room.',
+  'Answer in 2–4 short sentences in simple English.',
+  'Do not invent balances, prices, deadlines or network rules; if there is no verified data, say so.',
+  'The network author and launch date are not verified: do not name a launch year and do not present the pseudonym as a verified fact.',
+  'Never ask for a key, seed, password or token, and never repeat them.',
+  'You do not perform actions: you only explain and suggest the next step.',
+].join(' ');
+
 const fail = (error, message) => ({ ok: false, error, message });
 
 // Маленькая модель иногда повторяет метки промпта или служебные преамбулы.
@@ -122,6 +132,7 @@ export function createHornesModel({
     },
     async ask(prompt, meta = {}) {
       const started = Date.now();
+      const system = meta.lang === 'en' ? SYSTEM_EN : SYSTEM;
       const answerId = typeof meta.answerId === 'string' ? meta.answerId.slice(0, 64) : null;
       const base = {
         at: new Date().toISOString(), answerId, guestRef: guestRef(meta.guest),
@@ -172,7 +183,7 @@ export function createHornesModel({
             body: JSON.stringify({
               model,
               stream: false,
-              messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
+              messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
               // Держим модель в памяти между гостями: холодный старт — ~3 с из того же бюджета.
               keep_alive: '30m',
               // 120 токенов ≈ 8–15 с на двух ядрах; длиннее — гость ждёт таймаут.

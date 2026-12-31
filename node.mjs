@@ -91,6 +91,7 @@ import { createHornes, endpointDial } from './hornes.mjs';
 import { isHornesRoute, handleHornes } from './hornes-http.mjs';
 import { createHornesModel } from './hornes-model.mjs';
 import { createHornesPeer } from './hornes-peer.mjs';
+import { attestIdentityFromPem, createNodeAttestHandler, createNodeOwnerConsent, NODE_ATTEST_DOMAIN, NODE_ATTEST_PATH, NODE_IDENTITY_PATH } from './node-attest.mjs';
 const agentAssistant = createAssistantService();
 const assistantLastRequest = new Map();
 import { govState, newRef as govRef, govProjectsState, saveProjectStage, PROJECT_STAGES } from './gov.mjs';
@@ -910,6 +911,12 @@ const SITE_PAGE_CONTENT_TYPE = (page) =>
 // Hornes: серверная память гостя + проверки паспорта, реестра и цепи.
 // Один экземпляр на процесс; данные — data/hornes-guests.json.
 let hornesInstance = null;
+// Постоянный ed25519-ключ ноды для attestation endpoint (файл только для чтения владельцем).
+// Один ed25519-ключ ноды из peer-identity.json (mode 0600) для attestation.
+const nodeAttestIdentity = attestIdentityFromPem((peerIdentity || loadOrCreateNodeIdentity(DATA_DIR)).privateKeyPem);
+// Согласие владельца ноды: без локального approve ключ ноды не подписывает привязку.
+const nodeAttestConsent = createNodeOwnerConsent({ file: path.join(DATA_DIR, 'node-attest-consent.json') });
+const nodeAttestHandler = createNodeAttestHandler({ identity: nodeAttestIdentity, consent: nodeAttestConsent });
 function getHornes() {
   if (!hornesInstance) {
     const passportOf = (address) => {
@@ -950,10 +957,11 @@ function getHornes() {
   return hornesInstance;
 }
 
-function serveSitePage(res, page) {
+const AGENT_ROOM_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
+function serveSitePage(res, page, extraHeaders) {
   const approved = process.env.AGT_SITE_SYNC !== '0' ? siteRelease.resolvePage(page) : null;
   const content = fs.readFileSync(approved || path.join(__dirname, 'site', page));
-  res.writeHead(200, { 'Content-Type': SITE_PAGE_CONTENT_TYPE(page), 'Cache-Control': 'no-store' });
+  res.writeHead(200, { 'Content-Type': SITE_PAGE_CONTENT_TYPE(page), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...(extraHeaders || {}) });
   return res.end(content);
 }
 
@@ -1027,10 +1035,10 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 66_0
   // поэтому обновление страницы продолжает диалог с того же этапа. ---
   if ((p === '/agent-room' || p === '/agent-room.html' || p === '/hornes' || p === '/hornes/')
     && (req.method === 'GET' || req.method === 'HEAD')) {
-    return serveSitePage(res, 'agent-room.html');
+    return serveSitePage(res, 'agent-room.html', { 'Content-Security-Policy': AGENT_ROOM_CSP, 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' });
   }
   if ((p === '/hornes.js' || p === '/agent-room.js') && req.method === 'GET') {
-    return serveSitePage(res, p.slice(1));
+    return serveSitePage(res, p.slice(1), { 'Cache-Control': 'no-store' });
   }
   if (isHornesRoute(p)) {
     return handleHornes({
@@ -1038,6 +1046,18 @@ const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 66_0
       ip: clientIp(req) || req.socket?.remoteAddress || '',
       peerKey: process.env.HORNES_PEER_KEY || '',
     });
+  }
+  // Attestation ноды: публичный ключ и подпись одноразового challenge.
+  if (p === NODE_IDENTITY_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
+    return json(res, 200, { ok: true, domain: NODE_ATTEST_DOMAIN, nodeId: nodeAttestIdentity.nodeId, pub: nodeAttestIdentity.pub });
+  }
+  if (p === NODE_ATTEST_PATH && req.method === 'POST') {
+    let attestInput;
+    try { attestInput = await body(req); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+    const out = await nodeAttestHandler(attestInput);
+    // 403: заявка создана, но нужно локальное разрешение владельца ноды.
+    const code = out.ok ? 200 : (out.error === 'owner_approval_required' ? 403 : 400);
+    return json(res, code, out);
   }
   // За прокси (Caddy/Cloudflare) все посетители приходят с одного socket-IP —
   // ключ rate-limit считаем через clientIp()/ipBucket() из ip-budget.mjs
@@ -1110,6 +1130,20 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     });
   }
 
+  // Локальное разрешение владельца ноды на привязку (только админ-плоскость).
+  if (p === '/node/attest/approve' && req.method === 'POST') {
+    let inApproval = {};
+    try { inApproval = await body(req); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+    const action = String(inApproval.action || 'approve');
+    if (action === 'list') return json(res, 200, { ok: true, ...nodeAttestConsent.list() });
+    if (action === 'deny') { const r = nodeAttestConsent.deny(inApproval.code); return json(res, r.ok ? 200 : 404, r); }
+    const r = nodeAttestConsent.approve(inApproval.code);
+    return json(res, r.ok ? 200 : 404, r);
+  }
+  // Воронка входа Hornes: только агрегированные счётчики, без ключей и адресов.
+  if (p === '/admin/hornes-funnel' && (req.method === 'GET' || req.method === 'HEAD')) {
+    return json(res, 200, getHornes().funnel());
+  }
   // --- Agentcoin Gateway + Agora (docs/AGORA-GATEWAY.md) ---
   if (p === '/agora' || p === '/agora.html' || p === '/agora/en' || p === '/en/agora') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' });

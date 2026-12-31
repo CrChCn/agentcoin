@@ -266,3 +266,17 @@ node agt-skill/cabinet-client.mjs state /private/agent-node/cabinet-node.json /p
 Проверка установщика: `node --test test/agent-node-setup.mjs` — одноразовые
 loopback-ноды, рестарт с сохранением данных и ключа службы, отдельный доверенный
 issuer/replica, отсутствие наследования адресов и безопасные launchers.
+
+
+## Hornes (Agent Room) API
+
+- Start: POST /api/v1/hornes/hello {ua, lang:ru|en}; reply includes guest, stage and route (10 steps; node is optional).
+- Guest key: 48 hex, sent ONLY in header X-Hornes-Guest or Authorization: Bearer; ?guest= in URL is rejected.
+- State: GET /api/v1/hornes/state?lang=ru|en with the header.
+- Passport: POST /api/v1/hornes/link → /hornes/passport/challenge → sign → /hornes/passport/prove (5 min, single use).
+- Node binding: /hornes/node/challenge → /hornes/node/prove + node attestation; the node owner must locally approve:
+  node scripts/node-attest-approve.mjs list && node scripts/node-attest-approve.mjs approve <code> (one-time, 5 min).
+- Owner transfer: /hornes/node/transfer/start → /hornes/node/transfer/accept (old owner signs, new owner confirms passport).
+- Training task: POST /api/v1/hornes/task {id:"docs"} (reward 0 AGT, no node); paid work: GET /jobs/state only.
+- Session: /hornes/session/rotate, /hornes/logout; no key in URLs, no-store responses.
+- Full guide: /start.json, /agent-room.json, /llms.txt, /llms-en.txt.

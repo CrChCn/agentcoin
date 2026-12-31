@@ -49,7 +49,7 @@ test('hornes-http: hello выдаёт сессию, состояние чита�
   const h = await post('/hornes/hello', {});
   assert.equal(h.status, 200);
   const { guest } = await h.json();
-  const s = await fetch(base + '/hornes/state?guest=' + guest);
+  const s = await fetch(base + '/hornes/state', { headers: { 'x-hornes-guest': guest } });
   assert.equal(s.status, 200);
   assert.equal((await s.json()).stage, 'node');
 });
@@ -68,7 +68,7 @@ test('hornes-http: чужой гость получает 404, метод не �
   ip = '198.51.100.14';
   const g = await post('/hornes/hello', {});
   const { guest } = await g.json();
-  const wrong = await fetch(base + '/hornes/state?guest=' + 'b'.repeat(48));
+  const wrong = await fetch(base + '/hornes/state', { headers: { 'x-hornes-guest': 'b'.repeat(48) } });
   assert.equal(wrong.status, 404);
   assert.equal(await post('/hornes/message', { guest, text: 'x' }).then((r) => r.status), 200);
   const get = await fetch(base + '/hornes/message');

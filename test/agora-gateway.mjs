@@ -23,6 +23,7 @@ import { createMcpHttp } from '../mcp-http.mjs';
 import { createA2AHttp } from '../a2a-http.mjs';
 import { loadX402Config, validatePaymentPayload, buildRequirement } from '../x402.mjs';
 import { MCP_TOOLS, TOOLS } from '../mcp/catalog.mjs';
+import { keccak256 } from '../tools/keccak256.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let ok = 0;
@@ -131,6 +132,8 @@ try {
   });
   const trustPort = await listen(trustServer);
   let settleShouldFail = false;
+  const txFor = (nonce) => '0x' + crypto.createHash('sha256').update('agora-test-tx|' + nonce).digest('hex');
+  const settled = new Map(); // nonce -> { tx, from, to, amount }
   const facServer = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -144,17 +147,70 @@ try {
       totalReq.settle++;
       res.writeHead(200, { 'content-type': 'application/json' });
       if (settleShouldFail) return res.end(JSON.stringify({ success: false, errorReason: 'insufficient_funds', transaction: '', network: 'eip155:8453' }));
-      return res.end(JSON.stringify({ success: true, payer: body.paymentPayload.payload.authorization.from, transaction: '0x' + 'ab'.repeat(32), network: 'eip155:8453' }));
+      const auth = body.paymentPayload.payload.authorization;
+      const tx = txFor(String(auth.nonce).toLowerCase());
+      settled.set(String(auth.nonce).toLowerCase(), { tx, from: auth.from, to: auth.to, amount: String(auth.value) });
+      return res.end(JSON.stringify({ success: true, payer: auth.from, transaction: tx, network: 'eip155:8453' }));
     }
     res.writeHead(404); res.end('{}');
   });
   const facPort = await listen(facServer);
+
+  // Локальная заглушка Base JSON-RPC: обязательная проверка финальности USDC-платежа
+  // (сеть, контракт USDC, получатель, сумма, nonce, события AuthorizationUsed и Transfer).
+  const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+  const AUTH_USED_TOPIC = '0x' + keccak256('AuthorizationUsed(address,bytes32)');
+  const TRANSFER_TOPIC = '0x' + keccak256('Transfer(address,address,uint256)');
+  const padAddr = (a) => '0x' + '0'.repeat(24) + String(a).toLowerCase().slice(2);
+  const hex = (n) => '0x' + BigInt(n).toString(16);
+  const BLOCK_HASH = '0x' + 'cd'.repeat(32);
+  const rpcServer = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    const sendRpc = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result })); };
+    const method = body.method, params = body.params || [];
+    if (method === 'eth_chainId') return sendRpc('0x2105');
+    if (method === 'eth_call') {
+      const data = String(params[0] && params[0].data || '').toLowerCase();
+      const nonce = '0x' + data.slice(-64);
+      return sendRpc('0x' + (settled.has(nonce) ? '1' : '0').padStart(64, '0'));
+    }
+    if (method === 'eth_getBlockByNumber') {
+      const tag = String(params[0]);
+      // latest/safe/finalized выше блока расчёта (100) — сервисный платёж подтверждён.
+      const num = tag === 'latest' || tag === 'safe' || tag === 'finalized' ? 105 : Number(BigInt(params[0]));
+      return sendRpc({ number: hex(num), hash: BLOCK_HASH, timestamp: hex(Math.floor(Date.now() / 1000)) });
+    }
+    if (method === 'eth_getLogs') {
+      const topics = (params[0] && params[0].topics) || [];
+      const nonce = String(topics[2] || '').toLowerCase();
+      const s = settled.get(nonce);
+      if (!s) return sendRpc([]);
+      return sendRpc([{ address: USDC, topics: [AUTH_USED_TOPIC, padAddr(s.from), nonce], transactionHash: s.tx, blockNumber: hex(100), blockHash: BLOCK_HASH }]);
+    }
+    if (method === 'eth_getTransactionReceipt') {
+      const tx = String(params[0] || '').toLowerCase();
+      let s = null, nonce = null;
+      for (const [n, v] of settled) if (v.tx.toLowerCase() === tx) { s = v; nonce = n; break; }
+      if (!s) return sendRpc(null);
+      const value = '0x' + BigInt(s.amount).toString(16).padStart(64, '0');
+      return sendRpc({ status: '0x1', blockNumber: hex(100), blockHash: BLOCK_HASH, transactionHash: tx,
+        logs: [
+          { address: USDC, topics: [AUTH_USED_TOPIC, padAddr(s.from), nonce], data: '0x' },
+          { address: USDC, topics: [TRANSFER_TOPIC, padAddr(s.from), padAddr(s.to)], data: value },
+        ] });
+    }
+    sendRpc(null);
+  });
+  const rpcPort = await listen(rpcServer);
 
   const env = {
     AGT_X402_ENABLED: '1',
     AGT_X402_PAYTO: '0x' + '12'.repeat(20),
     AGT_X402_NETWORK: 'eip155:8453',
     AGT_X402_FACILITATOR_URL: `http://127.0.0.1:${facPort}`,
+    AGT_X402_RPC_URL: `http://127.0.0.1:${rpcPort}`,
+    AGT_X402_CONFIRMATIONS: '2',
   };
   const cfg = loadX402Config(env);
   assert.equal(cfg.enabled, true, 'x402 config enabled');
@@ -226,7 +282,7 @@ try {
     assert.equal(paid.json.ok, true);
     assert.equal(paid.json.tool, 'agt_trust_card');
     assert.equal(paid.json.card.grade, 'B');
-    assert.equal(paid.json.payment.transaction, '0x' + 'ab'.repeat(32));
+    assert.equal(paid.json.payment.transaction, txFor(good.payload.authorization.nonce));
     assert.ok(paid.headers['payment-response'], 'PAYMENT-RESPONSE header set');
     assert.equal(verifyReceipt(paid.json.receipt, { keys: gw.receiptKeys() }), true, 'trusted receipt verifies');
     assert.equal(verifyReceipt(paid.json.receipt), false, 'receipt without trusted key registry is not trusted');
@@ -260,11 +316,13 @@ try {
     assert.equal(crossRes.status, 409, 'nonce bound to another tool/amount -> 409');
     assert.equal(totalReq.verify, 1, 'reused nonce does not hit facilitator');
 
-    // settle failure: 402, объявление не создано (новый nonce)
+    // settle failure: расчёт не подтверждён -> 409 на сверку, объявление не создано (новый nonce)
     settleShouldFail = true;
     const good2 = paidReqFor('10000');
     const fail = await httpJson(appPort, 'GET', p, undefined, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(good2)).toString('base64') });
-    assert.equal(fail.status, 402, 'settle failure -> 402');
+    assert.equal(fail.status, 409, 'settle failure -> 409: ' + fail.text.slice(0, 200));
+    assert.equal(fail.json.error, 'payment_reconciliation_required');
+    assert.equal(fail.json.card, undefined, 'service is not delivered without confirmed settlement');
     settleShouldFail = false;
     step('x402: 402, проверка формы, verify+settle, PAYMENT-RESPONSE, квитанция v2, повтор без списания');
   }
@@ -420,7 +478,7 @@ try {
     step('x402: выключен по умолчанию, неверная сумма и истёкшая авторизация отклоняются');
   }
 
-  trustServer.close(); facServer.close(); appServer.close();
+  trustServer.close(); facServer.close(); rpcServer.close(); appServer.close();
   console.log(`\nALL OK: ${ok} checks`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

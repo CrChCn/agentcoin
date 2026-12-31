@@ -76,6 +76,7 @@ import { adminAllowed } from './admin-auth.mjs';
 import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mjs'; // LAW: +валидность блока (4/4)
 import { assessTrust, trustCard } from './ds.mjs';
 import { createGateway } from './gateway.mjs';
+import { createPayoutIndex, createPayoutService } from './gateway-payouts.mjs';
 import { createMcpHttp } from './mcp-http.mjs';
 import { createA2AHttp } from './a2a-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
@@ -798,67 +799,91 @@ function gatewaySaleLimits() {
   const maxUsdc = Math.max(1, Math.trunc(Number(process.env.AGT_SALE_MAX_USDC || 10)));
   return { rate: rate > 0 && Number.isFinite(rate) ? rate : 500, maxAgt: (rate > 0 && Number.isFinite(rate) ? rate : 500) * maxUsdc };
 }
-let gatewaySalePayoutSeq = 0;
-function gatewayFindPayoutTx(memo) {
+// Постоянный индекс выплат AGT (REVIEW-03 P0-5): paymentId/payoutId → payoutId →
+// txid → подписанная транзакция. Живёт в общем каталоге платежей (paymentDir).
+const GATEWAY_PAYMENT_DIR = path.resolve(process.env.AGT_GATEWAY_PAYMENT_DIR || path.join(DATA_DIR, 'gateway'));
+let gatewayPayoutSvcCache = null;
+function gatewayPayoutService() {
+  if (gatewayPayoutSvcCache) return gatewayPayoutSvcCache;
+  fs.mkdirSync(GATEWAY_PAYMENT_DIR, { recursive: true, mode: 0o700 });
+  const index = createPayoutIndex({ dir: GATEWAY_PAYMENT_DIR, log: (m) => console.log(m) });
+  const lim = gatewaySaleLimits();
   const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
-  if (!saleAddress || !memo) return null;
-  const same = (t) => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase() && String(t.memo || '') === String(memo);
-  try { for (const t of (bc.mempool || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, status: 'mempool', memo: t.memo }; } catch {}
-  try {
-    const chain = bc.chain || [];
-    for (let i = chain.length - 1; i >= Math.max(0, chain.length - 5000); i--) {
-      for (const t of (chain[i].txs || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, status: 'chain', memo: t.memo, height: chain[i].height ?? i };
-    }
-  } catch {}
-  return null;
+  gatewayPayoutSvcCache = createPayoutService({
+    index, saleAddress, maxAgt: lim.maxAgt, log: (m) => console.log(m),
+    validateAddress: isCanonicalAddress,
+    getBalance: async () => Number((bc.balances() || {})[saleAddress] || 0),
+    getMempool: async () => (bc.mempool || []),
+    chainLength: async () => (bc.chain || []).length,
+    signTx: ({ from, to, amount, nonce, memo, ts }) => {
+      const all = loadWallets();
+      const w = all[from];
+      if (!w || !w.privKey) throw Object.assign(new Error('sale_wallet_not_found'), { code: 'sale_wallet_not_found', status: 503 });
+      if (bc.security && typeof bc.security.isBanned === 'function' && bc.security.isBanned(from)) {
+        throw Object.assign(new Error('sale_address_banned'), { code: 'sale_address_banned', status: 503 });
+      }
+      const tx = { from, fromPub: w.pub, to, amount, nonce, ts, memo };
+      tx.txid = txDigest(tx);
+      tx.signature = signTransaction(tx, w.privKey);
+      return tx;
+    },
+    addTx: async (tx) => {
+      const r = bc.addTransaction(tx);
+      if (r && r.ok) {
+        setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
+        console.log(`[gateway-sale] payout ${String(tx.txid).slice(0, 16)} → ${String(tx.to).slice(0, 12)}… ${tx.amount} AGT (${tx.memo || ''})`);
+      }
+      return r || { ok: false, reason: 'tx_rejected' };
+    },
+    findInChain: async (txid) => {
+      const want = String(txid || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(want)) return null;
+      try {
+        const chain = bc.chain || [];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const blk = chain[i];
+          if ((blk.txs || []).some(t => String(t.txid || '').toLowerCase() === want)) {
+            return { confirmed: true, height: blk.height ?? i, blockHash: blk.hash || null, confirmations: Math.max(1, chain.length - i) };
+          }
+        }
+      } catch {}
+      return null;
+    },
+    // Совместимость: выплата до появления индекса (мемпул или цепь).
+    findLegacyByMemo: async (memo) => {
+      if (!saleAddress || !memo) return null;
+      const same = (t) => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase() && String(t.memo || '') === String(memo);
+      try { for (const t of (bc.mempool || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, to: t.to, amount: t.amount, status: 'mempool', memo: t.memo }; } catch {}
+      try {
+        const chain = bc.chain || [];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          for (const t of (chain[i].txs || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, to: t.to, amount: t.amount, status: 'chain', memo: t.memo, height: chain[i].height ?? i };
+        }
+      } catch {}
+      return null;
+    },
+  });
+  return gatewayPayoutSvcCache;
 }
-async function gatewayFindAgtPayout({ memo } = {}) {
-  return gatewayFindPayoutTx(memo);
+async function gatewayFindAgtPayout(args = {}) {
+  return gatewayPayoutService().findAgtPayout(args);
 }
-async function gatewaySalePayoutAgt({ to, amount, memo, payoutId } = {}) {
+async function gatewaySalePayoutAgt(args = {}) {
   const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
   const e = (code, status, extra = {}) => Object.assign(new Error(code), { code, status, ...extra });
   if (!saleAddress) throw e('agt_sale_unavailable', 503);
-  if (!isCanonicalAddress(to)) throw e('invalid_address', 400);
-  const amt = Number(amount);
-  const lim = gatewaySaleLimits();
-  if (!Number.isFinite(amt) || amt <= 0 || amt > lim.maxAgt) throw e('bad_agt_amount', 400);
-  if (typeof memo !== 'string' || !memo.startsWith('x402:agt-sale:') || memo.length > 160) throw e('bad_payout_memo', 400);
-  if (payoutId && memo !== 'x402:agt-sale:' + payoutId) throw e('bad_payout_id', 400);
+  if (!isCanonicalAddress(args && args.to)) throw e('invalid_address', 400);
   const all = loadWallets();
   const w = all[saleAddress];
   if (!w || !w.privKey) throw e('sale_wallet_not_found', 503);
-  if (bc.security.isBanned(saleAddress)) throw e('sale_address_banned', 503);
-  const existing = gatewayFindPayoutTx(memo);
-  if (existing) return existing;
-  const bal = Number((bc.balances() || {})[saleAddress] || 0);
-  const pendingOut = (bc.mempool || []).filter(t => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase()).reduce((a, t) => a + (Number(t.amount) || 0), 0);
-  const available = bal - pendingOut;
-  if (!(available >= amt)) throw e('sale_wallet_insufficient', 503, { available: Math.max(0, available) });
-  const nonce = Date.now() * 1000 + (gatewaySalePayoutSeq++ % 1000);
-  const tx = { from: saleAddress, fromPub: w.pub, to, amount: amt, nonce, ts: Math.floor(Date.now() / 1000), memo };
-  tx.txid = txDigest(tx);
-  tx.signature = signTransaction(tx, w.privKey);
-  const r = bc.addTransaction(tx);
-  if (!r.ok) throw e(r.reason || 'tx_rejected', 409, { reason: r.reason || 'tx_rejected' });
-  setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
-  console.log(`[gateway-sale] payout ${String(tx.txid).slice(0, 16)} → ${String(to).slice(0, 12)}… ${amt} AGT (${payoutId || ''})`);
-  return { txid: String(tx.txid), from: saleAddress, to, amount: amt, status: 'sent', payoutId: payoutId || null, memo };
+  if (bc.security && typeof bc.security.isBanned === 'function' && bc.security.isBanned(saleAddress)) throw e('sale_address_banned', 503);
+  return gatewayPayoutService().payoutAgt(args);
 }
 async function gatewayConfirmAgtPayout(txid) {
-  const want = String(txid || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(want)) return { confirmed: false, confirmations: 0, height: null };
-  try {
-    const chain = bc.chain || [];
-    for (let i = chain.length - 1; i >= 0; i--) {
-      const blk = chain[i];
-      if ((blk.txs || []).some(t => String(t.txid || '').toLowerCase() === want)) {
-        return { confirmed: true, height: blk.height ?? i, blockHash: blk.hash || null, confirmations: Math.max(1, chain.length - i) };
-      }
-    }
-    if ((bc.mempool || []).some(t => String(t.txid || '').toLowerCase() === want)) return { confirmed: false, confirmations: 0, height: null, mempool: true };
-  } catch {}
-  return { confirmed: false, confirmations: 0, height: null };
+  return gatewayPayoutService().confirmAgtPayout(txid);
+}
+async function gatewaySaleAvailableAgt() {
+  return gatewayPayoutService().availableAgt();
 }
 
 // Пул: кошелёк пула — AGT_POOL_ADDRESS или локальный кошелёк с label pool/pool-avac.
@@ -1076,6 +1101,7 @@ const gateway = createGateway({
   payoutAgt: gatewaySalePayoutAgt,
   findAgtPayout: gatewayFindAgtPayout,
   confirmAgtPayout: gatewayConfirmAgtPayout,
+  saleAvailableAgt: gatewaySaleAvailableAgt,
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });
 const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });

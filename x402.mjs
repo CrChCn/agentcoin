@@ -244,8 +244,11 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
     });
 
     async function deliver(rec, prepared, payment, stateBefore) {
+      let current = null;
+      try { current = await getRecord(rec.key); } catch {}
+      if (current && current.state === 'DELIVERED' && current.body) return sendReplay(current);
       // Фиксируем DELIVERY_PENDING до исполнения услуги/выплаты.
-      const pending = { ...rec, state: 'DELIVERY_PENDING', prepared: cloneJson(prepared), payment };
+      const pending = { ...(current || rec), state: 'DELIVERY_PENDING', prepared: cloneJson(prepared), payment };
       let saved;
       try { saved = persist(pending); }
       catch (e) {
@@ -315,7 +318,7 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
           if (!stored.body) return sendJson(res, 500, { ok: false, error: 'delivered_result_missing', paymentKey: stored.key }, baseHeaders);
           return sendReplay(stored);
         }
-        if (stored.state === 'SETTLED' || stored.state === 'DELIVERY_PENDING') {
+        if (['SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED'].includes(stored.state)) {
           const payment = stored.payment || paymentFromRecord(stored);
           if (!stored.prepared) {
             try { persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'prepared_missing' }); } catch {}
@@ -328,7 +331,9 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
           if (recon) {
             let rr = null;
             try { rr = await recon({ record: stored, paymentPayload, requirement }); } catch (e) { rr = null; }
-            if (rr && rr.settled === true && rr.transaction) {
+            const rrOk = rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)
+              && (!rr.payer || !stored.payer || String(rr.payer).toLowerCase() === String(stored.payer).toLowerCase());
+            if (rrOk) {
               const payment = { ...paymentFromRecord(stored), transaction: String(rr.transaction), payer: rr.payer || stored.payer };
               const settleResponse = { success: true, transaction: String(rr.transaction), network: payment.network, payer: payment.payer };
               try {
@@ -418,27 +423,47 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED' }, baseHeaders);
       }
       if (stored.reconcileSafeToRetry) {
-        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: nowIso(), reconcileSafeToRetry: false }); }
+        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: stored.settleAttemptedAt || nowIso(), lastSettleAttemptAt: nowIso(), paymentPayload, requirement, reconcileSafeToRetry: false }); }
         catch (e) { await runAbort(prepared); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'settlement_pending' }, baseHeaders); }
       } else {
-        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: nowIso() }); }
+        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: stored.settleAttemptedAt || nowIso(), lastSettleAttemptAt: nowIso(), paymentPayload, requirement }); }
         catch (e) { await runAbort(prepared); logJournalError(tool, 'SETTLEMENT_PENDING', e); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'settlement_pending' }, baseHeaders); }
       }
       let sr;
       try { sr = await facilitatorPost('/settle', settleReq); }
       catch (e) {
-        await runAbort(prepared);
         noteFail('settle_unavailable', e.message);
-        try { persist({ ...stored, state: 'SETTLEMENT_PENDING', lastError: 'settle_unavailable', uncertain: true }); } catch {}
-        return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'settle', detail: String(e.message || e).slice(0, 160), paymentKey: stored.key, state: 'SETTLEMENT_PENDING', recoverable: true, hint: 'Settlement response was not received. Retry with the same PAYMENT-SIGNATURE; do not pay again. — Ответ расчёта не получен; повторите с тем же PAYMENT-SIGNATURE, не платите заново.' }, baseHeaders);
+        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settle_uncertain', uncertain: true, lastSettleAt: nowIso() }); } catch {}
+        return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'settle', detail: String(e.message || e).slice(0, 160), paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement result is unknown. The payment is kept for automatic reconciliation; do not pay again. — Результат расчёта неизвестен; платёж сохранён для автоматической сверки, не платите заново.' }, baseHeaders);
       }
       const settled = sr.json;
-      if (!sr.ok || !settled || settled.success !== true || !settled.transaction) {
+      const uncertainStatus = sr.status >= 500 || sr.status === 408 || sr.status === 429 || sr.status === 0;
+      const settledOk = sr.ok && settled && settled.success === true && typeof settled.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(settled.transaction);
+      if (!settledOk) {
+        // HTTP 500/502/503/504, обрыв, таймаут или нечитаемый ответ после /settle —
+        // результат неопределён: НЕ FAILED, а RECONCILIATION_REQUIRED без повторной оплаты.
+        if (uncertainStatus || !settled || typeof settled !== 'object') {
+          noteFail('settle_uncertain', 'upstream_' + sr.status);
+          try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settle_uncertain', detail: 'upstream_' + sr.status, lastSettleAt: nowIso() }); } catch {}
+          return sendJson(res, sr.status >= 500 ? 502 : 503, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', upstreamStatus: sr.status, paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement result is unknown. The payment is kept for automatic reconciliation; do not pay again. — Результат расчёта неизвестен; платёж сохранён для автоматической сверки, не платите заново.' }, baseHeaders);
+        }
+        // Явный отказ 4xx: расчёт не выполнен.
         await runAbort(prepared);
         const reason = (settled && (settled.errorReason || settled.errorMessage || settled.error)) || (`upstream_${sr.status}`);
         noteFail('settle_failed', reason);
         try { persist({ ...stored, state: 'FAILED', retryable: false, errorReason: sanitizeReason(reason) }); } catch {}
         return send402(`settlement failed: ${reason}`, reason);
+      }
+      // Проверяем соответствие получателя, плательщика, актива, сети и суммы.
+      const payerOk = !settled.payer || String(settled.payer).toLowerCase() === String(auth.from || '').toLowerCase();
+      const networkOk = !settled.network || String(settled.network).toLowerCase() === String(cfg.network).toLowerCase();
+      const amountOk = settled.amount == null || String(settled.amount) === String(stored.amountAtomic);
+      const assetOk = !settled.asset || String(settled.asset).toLowerCase() === String(stored.asset || cfg.asset).toLowerCase();
+      const payToOk = !settled.payTo || String(settled.payTo).toLowerCase() === String(cfg.payTo).toLowerCase();
+      if (!(payerOk && networkOk && amountOk && assetOk && payToOk)) {
+        noteFail('settle_mismatch', 'settlement_mismatch');
+        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settlement_mismatch', lastSettleAt: nowIso() }); } catch {}
+        return sendJson(res, 502, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement response does not match the payment; automatic reconciliation is required. Do not pay again. — Ответ расчёта не совпал с платежом; нужна сверка, не платите заново.' }, baseHeaders);
       }
       const payment = {
         rail: 'x402', network: settled.network || cfg.network,

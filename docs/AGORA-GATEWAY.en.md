@@ -133,16 +133,25 @@ or `gateway.verifyReceipt(receipt)`); a signature checked with `receipt.pub` alo
 not prove an Agentcoin receipt. Key rotation keeps old keys for historical v1/v2/v3 receipts.
 
 Authoritative payment state journal: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
-(for multiple nodes use a shared `AGT_GATEWAY_PAYMENT_DIR`). States: `CREATED`, `VERIFIED`,
-`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+(for multiple nodes use a shared `AGT_GATEWAY_PAYMENT_DIR` on a volume with atomic create/rename/fsync). States: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `PAYOUT_SENT`, `PAYOUT_CONFIRMED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
 `RECONCILIATION_REQUIRED`, `REFUNDED` (only with proof of refund).
+The journal is written with `fsync`; rotation is serialized and versioned; when critical
+records are corrupt, new paid operations stop until `repairJournal()`.
+Locks have a unique owner and are renewed; a background worker completes unfinished
+operations to delivery and receipt without a repeated client request.
+AGT payouts are kept in the permanent index `${AGT_GATEWAY_PAYMENT_DIR}/gateway-payouts.jsonl`
+(same signed transaction on retry, mempool drops and chain reorganisation are handled).
 
 After restart and on replay, an unfinished operation is reconciled without a second
 charge: idempotent `/settle` retry with the same signed authorization (the EIP-3009
 nonce prevents double debit), then a Base RPC check (`authorizationState`,
 `AuthorizationUsed`, `Transfer` payer → `payTo` for the payment amount in a confirmed
-transaction). `AGT_X402_RPC_URL`/`BASE_RPC_URL` sets the RPC; default is
-`https://mainnet.base.org`. If the state cannot be proven, the operation stays
+canonical transaction with depth ≥ `AGT_X402_CONFIRMATIONS` (default: 2 Base blocks)).
+`AGT_X402_RPC_URL`/`BASE_RPC_URL` sets the RPC; default is `https://mainnet.base.org`.
+HTTP 500/502/503/504 or a dropped connection after `/settle` gives
+`RECONCILIATION_REQUIRED` (not `FAILED`); while the state is unproven, the agent is not
+asked to pay again. If the state cannot be proven, the operation stays
 `RECONCILIATION_REQUIRED` and is never charged again.
 
 ## x402 client (CLI)

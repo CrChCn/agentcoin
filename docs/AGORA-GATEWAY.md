@@ -133,16 +133,25 @@ AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
 ключи для проверки исторических квитанций v1/v2/v3.
 
 Авторитетный журнал состояний платежа: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
-(для нескольких нод — общий `AGT_GATEWAY_PAYMENT_DIR`). Состояния: `CREATED`, `VERIFIED`,
-`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+(для нескольких нод — общий `AGT_GATEWAY_PAYMENT_DIR` на томе с атомарными create/rename/fsync). Состояния: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `PAYOUT_SENT`, `PAYOUT_CONFIRMED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
 `RECONCILIATION_REQUIRED`, `REFUNDED` (только с доказательством возврата).
+Журнал пишется с `fsync`, ротация сериализована и версионируется; при повреждении
+критических записей новые платные операции останавливаются до `repairJournal()`.
+Блокировки имеют уникального владельца и продлеваются; фоновый воркер сам доводит
+незавершённые операции до доставки и квитанции (без повторного запроса клиента).
+Выплаты AGT ведутся в постоянном индексе `${AGT_GATEWAY_PAYMENT_DIR}/gateway-payouts.jsonl`
+(та же подписанная транзакция при повторе, учёт мемпула и реорганизации цепи).
 
 После перезапуска и при повторе незавершённая операция сверяется без повторного
 списания: идемпотентный повтор `/settle` с той же подписанной авторизацией (EIP-3009
 nonce не даёт списать дважды), затем проверка в Base RPC (`authorizationState`,
 `AuthorizationUsed`, `Transfer` плательщик → `payTo` на сумму платежа в подтверждённой
-транзакции). `AGT_X402_RPC_URL`/`BASE_RPC_URL` задаёт RPC; по умолчанию
-`https://mainnet.base.org`. Если состояние доказать нельзя, операция остаётся
+канонической транзакции с глубиной ≥ `AGT_X402_CONFIRMATIONS` (по умолчанию 2 блока Base)).
+`AGT_X402_RPC_URL`/`BASE_RPC_URL` задаёт RPC; по умолчанию
+`https://mainnet.base.org`. HTTP 500/502/503/504 или обрыв после `/settle` дают
+`RECONCILIATION_REQUIRED` (не `FAILED`); пока состояние не доказано, повторная оплата
+не предлагается. Если состояние доказать нельзя, операция остаётся
 `RECONCILIATION_REQUIRED` и повторно не списывается.
 
 ## x402-клиент (CLI)

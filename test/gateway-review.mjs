@@ -153,7 +153,8 @@ async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decre
       }
       if (method === 'eth_getBlockByNumber') {
         const latest = params[0] === 'latest';
-        return sendRpc(res, { number: blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16), ...(latest ? {} : {}) });
+        // latest выше блока расчёта: политика финальности требует >= 2 подтверждений.
+        return sendRpc(res, { number: latest ? '0x65' : blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
       }
       if (method === 'eth_getLogs') {
         const f = (params[0] && params[0].topics) || [];
@@ -208,13 +209,14 @@ async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decre
   };
   const gateways = [];
   async function startGateway(opts = {}) {
-    const gw = createGateway({
+  const gw = createGateway({
       dataDir: dir, publicUrl: 'https://agentcoin.work', localBase: mockUrl, env,
       log: () => {},
       payoutAgt: payout.payoutAgt, findAgtPayout: payout.findAgtPayout, confirmAgtPayout: payout.confirmAgtPayout,
       reconcilePayment: opts.reconcilePayment === undefined ? reconcilePayment : opts.reconcilePayment,
       journalFault: opts.journalFault || null,
       saleAvailableAgt: opts.saleAvailableAgt || null,
+      recoveryIntervalMs: opts.recoveryIntervalMs || 3000,
     });
     const server = http.createServer(async (req, res) => {
       const url = new URL(req.url, 'http://x');
@@ -386,17 +388,17 @@ async function testFacilitatorLossAndRecovery() {
       h.fac.dropNextSettleResponse = true;
       const first = await pay(h.gw1.port, 'GET', TRUST_PATH, undefined, payload);
       assert.equal(first.status, 502, first.text);
-      assert.equal(first.json.state, 'SETTLEMENT_PENDING');
+      assert.equal(first.json.state, 'RECONCILIATION_REQUIRED');
       assert.equal(h.fac.settle, 1);
       let rec = h.gw1.gw.payments.list()[0];
-      assert.equal(rec.state, 'SETTLEMENT_PENDING');
+      assert.equal(rec.state, 'RECONCILIATION_REQUIRED');
       const second = await pay(h.gw1.port, 'GET', TRUST_PATH, undefined, payload);
       assert.equal(second.status, 200, second.text);
       assert.equal(second.json.payment.transaction, h.fac.settled.get(payload.payload.authorization.nonce).transaction);
       assert.equal(h.fac.settle, 1, 'reconciliation delivers without second settle');
       rec = h.gw1.gw.payments.list()[0];
       assert.equal(rec.state, 'DELIVERED');
-      console.log('ok review 2: потеря ответа фасилитатора — SETTLEMENT_PENDING и восстановление без повторного списания');
+      console.log('ok review 2: потеря ответа фасилитатора — RECONCILIATION_REQUIRED и восстановление без повторного списания');
     } finally { await h.close(); }
   }
 
@@ -412,25 +414,25 @@ async function testFacilitatorLossAndRecovery() {
       h.fac.dropNextSettleResponse = true;
       const first = await pay(gwA.port, 'GET', TRUST_PATH, undefined, payload);
       assert.equal(first.status, 502, first.text);
-      assert.equal(first.json.state, 'SETTLEMENT_PENDING');
+      assert.equal(first.json.state, 'RECONCILIATION_REQUIRED');
       assert.equal(h.fac.settle, 1);
       // Перезапуск Gateway: новая нода видит незавершённую операцию и сверяет её с сетью.
-      const gwB = await h.startGateway({ reconcilePayment: null });
+      const gwB = await h.startGateway({ reconcilePayment: null, recoveryIntervalMs: 50 });
       let rec = null;
       for (let i = 0; i < 80; i++) {
         rec = gwB.gw.payments.list().find(r => r.key);
-        if (rec && rec.state === 'SETTLED') break;
+        if (rec && rec.state === 'DELIVERED' && rec.payment && rec.payment.transaction) break;
         await sleep(25);
       }
-      assert.equal(rec && rec.state, 'SETTLED', 'startup reconciliation confirms on-chain settlement');
+      assert.ok(rec && rec.payment && rec.payment.transaction, 'startup reconciliation confirms on-chain settlement: ' + (rec && rec.state));
       const expectedTx = h.fac.settled.get(payload.payload.authorization.nonce.toLowerCase()).transaction;
-      assert.equal(rec.transaction, expectedTx);
+      assert.equal(rec.payment.transaction, expectedTx);
       assert.equal(h.fac.settle, 1, 'on-chain reconciliation does not call settle again');
       const second = await pay(gwB.port, 'GET', TRUST_PATH, undefined, payload);
       assert.equal(second.status, 200, second.text);
       assert.equal(second.json.payment.transaction, expectedTx);
       assert.equal(h.fac.settle, 1, 'recovered service needs no second payment');
-      console.log('ok review 2b: перезапуск и штатная сверка через Base RPC — оплата подтверждена без второго settle');
+      console.log('ok review 2b: перезапуск и штатная сверка через Base RPC — оплата подтверждена и доставлена без второго settle');
     } finally { await h.close(); }
   }
 
@@ -672,7 +674,7 @@ async function testBuyAgt() {
     assert.equal(crash.json.stage, 'delivered');
     const crashPaymentId = crash.json.payment.paymentId;
     const payoutAfterCrash = h.payout.calls;
-    assert.equal(gwFault.gw.payments.get(crash.json.paymentKey).state, 'DELIVERY_PENDING');
+    assert.ok(['DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED'].includes(gwFault.gw.payments.get(crash.json.paymentKey).state));
     await gwFault.stop();
     const gwRecover = await h.startGateway();
     const afterCrash = await pay(gwRecover.port, 'POST', BUY_PATH, body, pCrash);
@@ -719,8 +721,16 @@ async function testJournalLimitsAndCorruption() {
     fs.appendFileSync(path.join(dir, 'payment-journal.jsonl'), '{"broken json\n');
     const j3 = createPaymentJournal({ dir, log: () => {} });
     assert.ok(j3.corruptLines() >= 1, 'corrupt line detected');
+    assert.equal(j3.degraded(), true, 'corrupt journal stops new paid operations');
     assert.equal(j3.list().length, 5005, 'valid records survive corrupt line');
     assert.ok(j3.get('pay-5004'));
+    assert.throws(() => j3.save({ key: 'pay-new', state: 'DELIVERED' }), /payment_journal_corrupt/);
+    // Восстановление: повреждённые строки в карантин, валидные записи сохранены.
+    const rep = j3.repair();
+    assert.equal(rep.repaired, true);
+    assert.equal(rep.quarantined, 1);
+    assert.equal(j3.degraded(), false);
+    assert.equal(j3.list().length, 5005);
     // REFUNDED только с доказательством возврата.
     assert.throws(() => j3.markRefunded('pay-0', { verified: false, txHash: '0x' + 'ab'.repeat(32) }), /refund_proof_required/);
     assert.throws(() => j3.markRefunded('pay-0', { verified: true }), /refund_proof_required/);

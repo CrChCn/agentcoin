@@ -1,9 +1,18 @@
-// Сверка незавершённого x402-платежа USDC на Base без повторного списания.
+// Сверка незавершённого x402-платежа USDC на Base без повторного списания (REVIEW-03).
 // 1) Идемпотентный повтор /settle с той же подписанной авторизацией (EIP-3009 nonce
-//    не даёт списать дважды; фасилитатор может вернуть исходную транзакцию).
+//    не даёт списать дважды; фасилитатор возвращает исходную транзакцию).
 // 2) Проверка фактического состояния в блокчейне через JSON-RPC: authorizationState,
 //    затем AuthorizationUsed + Transfer(payer -> payTo, amount) в подтверждённой
-//    транзакции. Только чтение (eth_call/eth_getLogs/eth_getBlockByNumber/receipt).
+//    канонической транзакции. Только чтение (eth_call/eth_getLogs/eth_getBlockByNumber/receipt).
+//
+// Политика подтверждения и финальности Base (BASE_FINALITY_POLICY):
+// - транзакция включена в блок с status=1 и каноническим blockHash;
+// - в логах квитанции есть AuthorizationUsed(payer, nonce) и Transfer(payer, payTo, amount)
+//   контракта USDC (asset из платёжной записи);
+// - глубина подтверждений (latest - block + 1) не меньше required (по умолчанию 2 блока
+//   Base; настраивается AGT_X402_CONFIRMATIONS);
+// - реорганизация глубже окна поиска (lookbackBlocks + maxChunks*logChunk) не считается
+//   подтверждённой: платёж остаётся в RECONCILIATION_REQUIRED.
 import { keccak256 } from './tools/keccak256.mjs';
 
 const AUTH_USED_TOPIC = '0x' + keccak256('AuthorizationUsed(address,bytes32)');
@@ -14,6 +23,21 @@ const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
 const padAddr = (addr) => '0x' + '0'.repeat(24) + addr.toLowerCase().slice(2);
 const hexN = (n) => '0x' + BigInt(n).toString(16);
 
+export const BASE_FINALITY_POLICY = Object.freeze({
+  network: 'eip155:8453',
+  confirmations: 2,
+  blockTimeMs: 2000,
+  lookbackBlocks: 300,
+  logChunk: 2000,
+  maxChunks: 20,
+});
+
+export function loadX402Finality(env = process.env) {
+  const m = /^eip155:(\d+)$/.exec(String(env.AGT_X402_NETWORK || BASE_FINALITY_POLICY.network));
+  const confirmations = Math.max(1, Math.min(64, Math.trunc(Number(env.AGT_X402_CONFIRMATIONS) || BASE_FINALITY_POLICY.confirmations)));
+  return { ...BASE_FINALITY_POLICY, network: m ? 'eip155:' + m[1] : BASE_FINALITY_POLICY.network, confirmations };
+}
+
 function networkChainId(network) {
   const m = /^eip155:(\d+)$/.exec(String(network || ''));
   return m ? m[1] : null;
@@ -21,11 +45,13 @@ function networkChainId(network) {
 
 export function createX402Reconciler({
   facilitatorUrl = '', rpcUrl = '', preferChain = false, fetchFn = fetch, timeoutMs = 15000, now = Date.now, log = () => {},
+  confirmations = BASE_FINALITY_POLICY.confirmations,
 } = {}) {
   const facBase = String(facilitatorUrl || '').replace(/\/+$/, '');
   const rpc = String(rpcUrl || '').trim();
   const rpcTimeout = Math.max(1000, Math.min(Number(timeoutMs) || 15000, 8000));
-  let chainCache = null; // { expected, actual }
+  const requiredConfirmations = Math.max(1, Math.trunc(Number(confirmations) || BASE_FINALITY_POLICY.confirmations));
+  let chainCache = null;
 
   async function rpcCall(method, params) {
     const res = await fetchFn(rpc, {
@@ -73,12 +99,11 @@ export function createX402Reconciler({
     const latestTsMs = Number(BigInt(latest.timestamp)) * 1000;
     const attemptMs = Date.parse(record.settleAttemptedAt || record.updatedAt || record.createdAt || '');
     const ts = Number.isFinite(attemptMs) ? Math.min(attemptMs, latestTsMs) : latestTsMs;
-    const blockMs = 2000; // Base
-    const diffBlocks = Math.max(0, Math.ceil((latestTsMs - ts) / blockMs)) + 20;
-    const start = Math.max(0, latestNum - diffBlocks - 300);
+    const diffBlocks = Math.max(0, Math.ceil((latestTsMs - ts) / BASE_FINALITY_POLICY.blockTimeMs)) + 20;
+    const start = Math.max(0, latestNum - diffBlocks - BASE_FINALITY_POLICY.lookbackBlocks);
     const topics = [AUTH_USED_TOPIC, padAddr(payer), nonce];
-    const chunk = 2000;
-    for (let from = start, scanned = 0; from <= latestNum && scanned < 20; from += chunk, scanned++) {
+    const chunk = BASE_FINALITY_POLICY.logChunk;
+    for (let from = start, scanned = 0; from <= latestNum && scanned < BASE_FINALITY_POLICY.maxChunks; from += chunk, scanned++) {
       const to = Math.min(latestNum, from + chunk - 1);
       let logs;
       try {
@@ -95,6 +120,7 @@ export function createX402Reconciler({
         const block = await rpcCall('eth_getBlockByNumber', [receipt.blockNumber, false]);
         if (!block || !block.hash || String(block.hash).toLowerCase() !== String(receipt.blockHash).toLowerCase()) continue;
         const txLogs = Array.isArray(receipt.logs) ? receipt.logs : [];
+        // Получатель, плательщик, сумма, актив и сеть должны совпасть с платёжной записью.
         const authOk = txLogs.some((l) => l && String(l.address || '').toLowerCase() === asset
           && String(l.topics && l.topics[0] || '').toLowerCase() === AUTH_USED_TOPIC
           && String(l.topics && l.topics[1] || '').toLowerCase() === padAddr(payer)
@@ -105,13 +131,29 @@ export function createX402Reconciler({
           && String(l.topics && l.topics[2] || '').toLowerCase() === padAddr(payTo)
           && /^0x[0-9a-fA-F]{64}$/.test(String(l.data || ''))
           && BigInt(l.data) === amount);
-        if (authOk && transferOk) return { transaction: txHash, blockNumber: Number(BigInt(receipt.blockNumber)) };
+        if (!(authOk && transferOk)) continue;
+        const blockNum = Number(BigInt(receipt.blockNumber));
+        const confirmations = Math.max(0, latestNum - blockNum + 1);
+        if (confirmations < requiredConfirmations) {
+          log(`[gateway] reconcile: tx ${txHash.slice(0, 12)}… has ${confirmations}/${requiredConfirmations} confirmations`);
+          return null;
+        }
+        return { transaction: txHash, blockNumber: blockNum, blockHash: String(block.hash).toLowerCase(), confirmations };
       }
     }
     return null;
   }
 
-  async function retryFacilitatorSettle(paymentPayload, requirement) {
+  function settlementMatches(record, json) {
+    if (!json || typeof json !== 'object') return false;
+    if (typeof json.transaction !== 'string' || !BYTES32_RE.test(json.transaction)) return false;
+    if (json.network && String(json.network).toLowerCase() !== String(record.network || '').toLowerCase()) return false;
+    if (json.payer && String(json.payer).toLowerCase() !== String(record.payer || '').toLowerCase()) return false;
+    if (json.payTo && String(json.payTo).toLowerCase() !== String(record.payTo || '').toLowerCase()) return false;
+    return true;
+  }
+
+  async function retryFacilitatorSettle(paymentPayload, requirement, record = {}) {
     if (!facBase || !paymentPayload || !requirement) return null;
     try {
       const res = await fetchFn(`${facBase}/settle`, {
@@ -122,8 +164,8 @@ export function createX402Reconciler({
       const text = await res.text();
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-      if (res.ok && json && json.success === true && json.transaction) {
-        return { settled: true, transaction: String(json.transaction), payer: json.payer || null, raw: json };
+      if (res.ok && json && json.success === true && settlementMatches(record, json)) {
+        return { settled: true, transaction: String(json.transaction), payer: json.payer || record.payer || null, raw: json };
       }
     } catch (e) { log('[gateway] reconcile settle retry: ' + (e.message || e)); }
     return null;
@@ -134,11 +176,16 @@ export function createX402Reconciler({
     if (!(await rpcAvailable(expectedChain))) return null;
     try {
       const used = await authorizationUsed(record);
-      if (used === false) return { settled: false, safeToRetry: true };
+      if (used === false) return { settled: false, safeToRetry: true, source: 'base-rpc' };
       if (used === true) {
         const tx = await findSettlementTx(record);
-        if (tx) return { settled: true, transaction: tx.transaction, payer: String(record.payer || '').toLowerCase(), raw: { source: 'base-rpc', blockNumber: tx.blockNumber } };
-        log('[gateway] reconcile: authorization used but settlement tx not proven');
+        if (tx) {
+          return {
+            settled: true, transaction: tx.transaction, payer: String(record.payer || '').toLowerCase(),
+            raw: { source: 'base-rpc', blockNumber: tx.blockNumber, blockHash: tx.blockHash, confirmations: tx.confirmations },
+          };
+        }
+        log('[gateway] reconcile: authorization used but settlement tx not proven/final');
       }
     } catch (e) { log('[gateway] reconcile chain check: ' + (e.message || e)); }
     return null;
@@ -147,15 +194,12 @@ export function createX402Reconciler({
   return async function reconcilePayment({ record, paymentPayload, requirement } = {}) {
     if (!record) return null;
     if (preferChain) {
-      // Явно заданный Base RPC: сначала факт в блокчейне, затем идемпотентный settle.
       const onChain = await chainCheck(record);
       if (onChain) return onChain;
-      return await retryFacilitatorSettle(paymentPayload, requirement);
+      return await retryFacilitatorSettle(paymentPayload, requirement, record);
     }
-    // Быстрый идемпотентный повтор settle (только при наличии подписанного payload).
-    const retried = await retryFacilitatorSettle(paymentPayload, requirement);
+    const retried = await retryFacilitatorSettle(paymentPayload, requirement, record);
     if (retried) return retried;
-    // Фактическое состояние в сети: использована ли авторизация и куда ушёл USDC.
     return await chainCheck(record);
   };
 }

@@ -1,18 +1,27 @@
 // node-attest.mjs — доказательство контроля над объявленным endpoint ноды и
 // исходящими leaf-нодами. Нода подписывает одноразовый challenge своим
 // постоянным ed25519-ключом; простая доступность /health доказательством не является.
+//
+// REVIEW-03 (P0.1): одной подписи ключа ноды недостаточно. Любой внешний запрос
+// к /.well-known/agentcoin-node/attest создаёт заявку на привязку. Ключ ноды
+// подписывает challenge только после явного разрешения владельца ноды, которое
+// выдаётся локально (CLI scripts/node-attest-approve.mjs или локальный админ-маршрут).
+// Разрешение одноразовое, ограничено по времени и привязано к паре адрес+endpoint.
 'use strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
-import https from 'node:https';
 import dns from 'node:dns';
+import { fetchAttestation, isPrivateIp, isForbiddenIp, normalizeIp, normalizeHost, resolveCheckedHost } from './hornes-net.mjs';
 
 export const NODE_ATTEST_DOMAIN = 'AGT-NODE-ATTEST-V1';
 export const NODE_ATTEST_PATH = '/.well-known/agentcoin-node/attest';
 export const NODE_IDENTITY_PATH = '/.well-known/agentcoin-node/identity';
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const CONSENT_TTL_MS = 5 * 60_000;
+const PENDING_TTL_MS = 10 * 60_000;
+
+export { isPrivateIp, isForbiddenIp, normalizeIp, normalizeHost };
 
 export function nodeAttestMessage({ challengeId, address, endpoint, nonce, expiresAt, nodeId }) {
   return [
@@ -98,76 +107,122 @@ export function loadOrCreateNodeIdentity(file) {
   return { privateKey, pub, nodeId: nodeIdFromPub(pub) };
 }
 
-export function isPrivateIp(ip) {
-  const s = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const v4 = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/) || s.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const [a, b, c] = v4.slice(1).map(Number);
-    if ([a, b, c, Number(v4[4])].some((n) => n > 255)) return true;
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 192 && b === 0 && c === 0) ||
-      (a === 198 && (b === 18 || b === 19)) || a >= 224;
-  }
-  if (s === '::' || s === '::1') return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(s)) return true;
-  if (/^fe[89ab][0-9a-f]:/.test(s)) return true;
-  if (/^(0{0,4}:){2,}0{0,4}:?0{0,4}1$/.test(s)) return true;
-  if (/^64:ff9b:/i.test(s) || /^100::/i.test(s) || /^2001:db8:/i.test(s)) return true;
-  return false;
-}
-
 // Безопасный HTTP-запрос к пользовательскому endpoint: только http/https,
 // проверка ВСЕХ адресов DNS до соединения, пиннинг проверенного IP (защита от
 // DNS rebinding), запрет редиректов, лимит ответа и таймаут.
-export async function fetchEndpointAttestation(ep, payload, { timeoutMs = 5000, maxBytes = 32 * 1024, lookup = dns.promises.lookup } = {}) {
-  if (!ep || !['http', 'https'].includes(ep.scheme)) return { ok: false, error: 'endpoint_attestation_requires_http' };
-  if (!ep.host || /^[\d.]+$|:/.test(ep.host) || ep.host.toLowerCase() === 'localhost') return { ok: false, error: 'endpoint_private' };
-  let addrs;
-  try { addrs = await lookup(ep.host, { all: true, verbatim: true }); } catch { return { ok: false, error: 'endpoint_dns_failed' }; }
-  if (!Array.isArray(addrs) || !addrs.length) return { ok: false, error: 'endpoint_dns_failed' };
-  if (addrs.some((a) => isPrivateIp(a.address))) return { ok: false, error: 'endpoint_private' };
-  const chosen = addrs[0];
-  const body = Buffer.from(JSON.stringify(payload || {}), 'utf8');
-  if (body.length > 8 * 1024) return { ok: false, error: 'attestation_payload_too_large' };
-  const mod = ep.scheme === 'https' ? https : http;
-  return await new Promise((resolve) => {
-    let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
-    let req;
-    try {
-      req = mod.request({
-        hostname: ep.host, port: ep.port, path: NODE_ATTEST_PATH, method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': body.length, accept: 'application/json' },
-        timeout: timeoutMs,
-        lookup: (hostname, opts, cb) => cb(null, chosen.address, chosen.family || (chosen.address.includes(':') ? 6 : 4)),
-      }, (res) => {
-        if (res.statusCode !== 200) { res.resume(); return done({ ok: false, error: 'endpoint_attest_http_' + res.statusCode }); }
-        let size = 0; const chunks = [];
-        res.on('data', (c) => { size += c.length; if (size > maxBytes) { res.destroy(); done({ ok: false, error: 'endpoint_attest_too_large' }); } else chunks.push(c); });
-        res.on('end', () => {
-          if (settled) return;
-          try { done({ ok: true, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
-          catch { done({ ok: false, error: 'endpoint_attest_bad_json' }); }
-        });
-        res.on('error', () => done({ ok: false, error: 'endpoint_attest_read_failed' }));
-      });
-    } catch { return done({ ok: false, error: 'endpoint_attest_failed' }); }
-    req.on('timeout', () => { req.destroy(); done({ ok: false, error: 'endpoint_attest_timeout' }); });
-    req.on('error', () => done({ ok: false, error: 'endpoint_attest_failed' }));
-    req.end(body);
-  });
+export async function fetchEndpointAttestation(ep, payload, opts = {}) {
+  return fetchAttestation(ep, payload, opts);
 }
 
-export function createNodeAttestHandler({ identity }) {
+function validAttestPayload(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (!/^[0-9a-f]{32}$/.test(String(p.challengeId || ''))) return { ok: false, error: 'bad_attest_request' };
+  if (!/^AGT[0-9a-f]{40}$/.test(String(p.address || ''))) return { ok: false, error: 'bad_attest_request' };
+  const endpoint = String(p.endpoint || '').trim();
+  if (!/^(leaf|[A-Za-z0-9][A-Za-z0-9.\-]{1,100}:[0-9]{1,5})$/.test(endpoint)) return { ok: false, error: 'bad_attest_request' };
+  if (!/^[0-9a-f]{16,128}$/.test(String(p.nonce || ''))) return { ok: false, error: 'bad_attest_request' };
+  const expiresAt = Number(p.expiresAt);
+  if (!Number.isSafeInteger(expiresAt)) return { ok: false, error: 'bad_attest_request' };
+  return { ok: true, payload: { challengeId: p.challengeId, address: p.address, endpoint, nonce: String(p.nonce), expiresAt } };
+}
+
+/* Согласие владельца ноды. Файл лежит только в каталоге данных ноды.
+ * pending — входящие заявки на привязку (ничего не подписывается);
+ * approvals — одноразовые разрешения на пару address+endpoint с коротким TTL. */
+export function createNodeOwnerConsent({ file, now = () => Date.now(), ttlMs = CONSENT_TTL_MS, pendingTtlMs = PENDING_TTL_MS } = {}) {
+  if (!file) throw new Error('consent_file_required');
+  let state = { version: 1, pending: {}, approvals: {} };
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (saved && saved.version === 1 && saved.pending && saved.approvals) state = saved;
+  } catch { /* первый запуск */ }
+  const save = () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  };
+  const keyOf = (address, endpoint) => String(address) + '\n' + String(endpoint);
+  const prune = () => {
+    const at = now();
+    for (const [code, p] of Object.entries(state.pending)) if (!p || p.expiresAt <= at) delete state.pending[code];
+    for (const [k, a] of Object.entries(state.approvals)) if (!a || a.expiresAt <= at) delete state.approvals[k];
+  };
+  return {
+    file,
+    request(payload) {
+      prune();
+      const { address, endpoint } = payload;
+      const key = keyOf(address, endpoint);
+      const grant = state.approvals[key];
+      if (grant && grant.expiresAt > now()) {
+        // Одноразовое разрешение: гасим сразу при подписи.
+        delete state.approvals[key];
+        save();
+        return { ok: true, approved: true, address, endpoint };
+      }
+      const existing = Object.values(state.pending).find((p) => p.address === address && p.endpoint === endpoint);
+      if (existing) return { ok: true, approved: false, approvalRequired: true, approvalCode: existing.code, address, endpoint, expiresAt: existing.expiresAt };
+      const pendingList = Object.values(state.pending);
+      if (pendingList.length >= 50) return { ok: false, error: 'owner_approval_queue_full' };
+      const code = crypto.randomBytes(4).toString('hex');
+      const expiresAt = now() + pendingTtlMs;
+      state.pending[code] = { code, id: crypto.randomBytes(8).toString('hex'), address, endpoint, createdAt: now(), expiresAt };
+      save();
+      return { ok: true, approved: false, approvalRequired: true, approvalCode: code, address, endpoint, expiresAt };
+    },
+    approve(code) {
+      prune();
+      const c = String(code || '').trim().toLowerCase();
+      const p = state.pending[c];
+      if (!p) {
+        const granted = Object.entries(state.approvals).find(([, a]) => a.code === c);
+        return granted ? { ok: true, alreadyApproved: true, ...granted[1] } : { ok: false, error: 'approval_not_found' };
+      }
+      delete state.pending[c];
+      const grant = { code: c, address: p.address, endpoint: p.endpoint, approvedAt: now(), expiresAt: now() + ttlMs };
+      state.approvals[keyOf(p.address, p.endpoint)] = grant;
+      save();
+      return { ok: true, ...grant };
+    },
+    deny(code) {
+      const c = String(code || '').trim().toLowerCase();
+      if (!state.pending[c]) return { ok: false, error: 'approval_not_found' };
+      delete state.pending[c];
+      save();
+      return { ok: true };
+    },
+    list() {
+      prune();
+      return {
+        pending: Object.values(state.pending).map((p) => ({ code: p.code, address: p.address, endpoint: p.endpoint, expiresAt: p.expiresAt })),
+        approvals: Object.values(state.approvals).map((a) => ({ code: a.code, address: a.address, endpoint: a.endpoint, expiresAt: a.expiresAt })),
+      };
+    },
+  };
+}
+
+// Обработчик attestation для самой ноды. Без consent не подписывает ничего.
+export function createNodeAttestHandler({ identity, consent, now = () => Date.now() }) {
   return async function attestHandler(payload) {
-    const { challengeId, address, endpoint, nonce, expiresAt } = payload || {};
-    if (!/^[0-9a-f]{32}$/.test(String(challengeId || '')) || !address || !nonce || !Number.isFinite(Number(expiresAt))) {
-      return { ok: false, error: 'bad_attest_request' };
+    if (!consent || typeof consent.request !== 'function') return { ok: false, error: 'owner_consent_required' };
+    const checked = validAttestPayload(payload);
+    if (!checked.ok) return checked;
+    const p = checked.payload;
+    const at = now();
+    if (p.expiresAt <= at || p.expiresAt > at + 30 * 60_000) return { ok: false, error: 'bad_attest_request' };
+    // Домен/endpoint в сообщении: для конечной точки — host:port как в Hornes.
+    const decision = consent.request({ address: p.address, endpoint: p.endpoint, challengeId: p.challengeId });
+    if (!decision.ok) return { ok: false, error: decision.error || 'owner_approval_failed' };
+    if (!decision.approved) {
+      return {
+        ok: false, error: 'owner_approval_required',
+        approvalCode: decision.approvalCode, address: decision.address, endpoint: decision.endpoint,
+        expiresAt: decision.expiresAt,
+        hint: 'владелец ноды должен разрешить привязку локально: node scripts/node-attest-approve.mjs list, затем approve <код>',
+      };
     }
-    const signed = signNodeAttestation(identity.privateKey, {
-      challengeId, address, endpoint: endpoint || 'leaf', nonce, expiresAt, nodeId: identity.nodeId,
-    });
+    const signed = signNodeAttestation(identity.privateKey, { ...p, nodeId: identity.nodeId });
     return { ok: true, ...signed };
   };
 }

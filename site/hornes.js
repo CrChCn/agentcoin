@@ -88,7 +88,13 @@
     log.scrollTop = log.scrollHeight;
   }
   function api(path, payload) {
-    var opts = payload ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store' } : { cache: 'no-store' };
+    // Гостевой ключ едет только в заголовке: в URL его больше не передаём.
+    var headers = {};
+    var g = guest();
+    if (g) headers['x-hornes-guest'] = g;
+    if (payload) headers['content-type'] = 'application/json';
+    var opts = { headers: headers, cache: 'no-store', credentials: 'same-origin' };
+    if (payload) { opts.method = 'POST'; opts.body = JSON.stringify(payload); }
     return fetch(API + path, opts).then(function (r) {
       return r.json().then(function (j) {
         if (!r.ok || j.ok === false) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
@@ -145,13 +151,13 @@
   function loadState() {
     var g = guest();
     if (!g) return Promise.reject({ status: 404, message: 'no_guest' });
-    return api('/hornes/state?guest=' + encodeURIComponent(g) + '&lang=' + encodeURIComponent(siteLang())).then(function (s) { showState(s); return s; });
+    return api('/hornes/state?lang=' + encodeURIComponent(siteLang())).then(function (s) { showState(s); return s; });
   }
   function createSession() {
     var lang = siteLang();
     return api('/hornes/hello', { guest: '', ua: navigator.userAgent, lang: lang }).then(function (j) {
       setGuest(j.guest);
-      return api('/hornes/state?guest=' + encodeURIComponent(j.guest) + '&lang=' + encodeURIComponent(lang)).then(function (s) {
+      return api('/hornes/state?lang=' + encodeURIComponent(lang)).then(function (s) {
         showState(s);
         if (!(s.messages || []).length && j.reply) add('hornes', j.reply, j);
         return s;

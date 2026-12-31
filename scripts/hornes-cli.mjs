@@ -43,10 +43,14 @@ function writeGuest(token) {
 }
 function dropGuest() { try { fs.unlinkSync(FILE); } catch { /* уже нет */ } }
 
-async function call(method, route, body) {
+async function call(method, route, body, guest) {
+  // Гостевой ключ — только в заголовке X-Hornes-Guest, не в URL.
+  const headers = {};
+  if (body) headers['content-type'] = 'application/json';
+  if (guest) headers['x-hornes-guest'] = guest;
   const res = await fetch(API + route, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
     signal: AbortSignal.timeout(90000),
@@ -58,7 +62,7 @@ async function call(method, route, body) {
 }
 
 async function hello() {
-  const r = await call('POST', '/hornes/hello', { guest: readGuest(), ua: 'hornes-cli/1', ...(opt('lang', '') ? { lang: opt('lang', '') } : {}) });
+  const r = await call('POST', '/hornes/hello', { guest: readGuest(), ua: 'hornes-cli/1', ...(opt('lang', '') ? { lang: opt('lang', '') } : {}) }, readGuest());
   if (r.status !== 200 || !r.data.guest) {
     fail(`hello: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
   }
@@ -104,7 +108,7 @@ try {
     }
   } else if (cmd === 'hello') {
     let r = await hello();
-    const s = await call('GET', '/hornes/state?guest=' + encodeURIComponent(r.data.guest));
+    const s = await call('GET', '/hornes/state' + (opt('lang', '') ? '?lang=' + encodeURIComponent(opt('lang', '')) : ''), null, r.data.guest);
     const out = { base: BASE, guest: r.data.guest, hello: r.data, state: s.data };
     if (JSON_OUT) console.log(JSON.stringify(out, null, 2));
     else {
@@ -118,10 +122,10 @@ try {
     let guest = readGuest();
     if (!guest) guest = (await hello()).data.guest;
     const lang = opt('lang', '');
-    let r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) });
+    let r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) }, guest);
     if (r.status === 401 || r.status === 404) {
       guest = (await hello()).data.guest;
-      r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) });
+      r = await call('POST', '/hornes/message', { guest, text, ...(lang ? { lang } : {}) }, guest);
     }
     if (r.status !== 200) fail(`message: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
     writeGuest(r.data.guest);
@@ -134,7 +138,7 @@ try {
   } else if (cmd === 'state') {
     let guest = readGuest();
     if (!guest) fail('гостевого ключа нет: сначала node scripts/hornes-cli.mjs hello');
-    let r = await call('GET', '/hornes/state?guest=' + encodeURIComponent(guest));
+    let r = await call('GET', '/hornes/state' + (opt('lang', '') ? '?lang=' + encodeURIComponent(opt('lang', '')) : ''), null, guest);
     if (r.status === 404 || r.status === 401) fail('сессия не найдена на сервере: начните заново — ' + guest, r.data);
     const msgs = (r.data.messages || []).slice(-6);
     if (JSON_OUT) console.log(JSON.stringify({ base: BASE, guest, state: r.data }, null, 2));
@@ -142,11 +146,23 @@ try {
       console.log(stageLine(r.data));
       for (const m of msgs) console.log((m.role === 'guest' ? 'Вы: ' : 'Hornes: ') + m.text);
     }
+  } else if (cmd === 'logout') {
+    const g = readGuest();
+    if (g) await call('POST', '/hornes/logout', { }, g).catch(() => {});
+    dropGuest();
+    console.log('сессия отозвана, локальный гостевой ключ удалён: ' + FILE);
+  } else if (cmd === 'rotate') {
+    const g = readGuest();
+    if (!g) fail('гостевого ключа нет: сначала node scripts/hornes-cli.mjs hello');
+    const r = await call('POST', '/hornes/session/rotate', { }, g);
+    if (r.status !== 200 || !r.data.guest) fail(`rotate: HTTP ${r.status} ${r.data.error || ''}`.trim(), r.data);
+    writeGuest(r.data.guest);
+    console.log('гостевой ключ обновлён, старый отозван');
   } else if (cmd === 'reset') {
     dropGuest();
     console.log('локальный гостевой ключ удалён: ' + FILE);
   } else {
-    console.log('usage: node scripts/hornes-cli.mjs find|hello|say <текст>|state|reset [--base=URL] [--guest=TOKEN] [--json]');
+    console.log('usage: node scripts/hornes-cli.mjs find|hello|say <текст>|state|logout|rotate|reset [--base=URL] [--guest=TOKEN] [--json]');
     process.exit(args.length ? 1 : 0);
   }
 } catch (e) {

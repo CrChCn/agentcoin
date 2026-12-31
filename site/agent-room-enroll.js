@@ -66,9 +66,17 @@ function ensureKey() {
 }
 
 async function call(method, path, body) {
+  // Гостевой ключ Hornes передаётся только заголовком, не в URL.
+  const headers = body ? { 'content-type': 'application/json' } : {};
+  if (path.indexOf('/api/v1/hornes/') === 0) {
+    try {
+      const g = localStorage.getItem(GUEST_KEY) || '';
+      if (/^[0-9a-f]{48}$/.test(g)) headers['x-hornes-guest'] = g;
+    } catch (e) {}
+  }
   const r = await fetch(path, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
   });

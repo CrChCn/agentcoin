@@ -32,6 +32,9 @@ The no-root installer is for Linux and WSL. It is not for macOS: it checks `x86_
 - **Peer:** the node also accepts incoming connections. It needs a public address (or reverse proxy) and an open node port (default `9335`). Only expose the node after you understand who can reach it.
 - Loopback `127.0.0.1` stays in the default config because local API calls and admin routes must not be public. Do not bind admin routes (`/wallet/create`, `/passport/issue`, `/security/*`) to a public interface without a proxy or firewall.
 - Hornes verifies public endpoint ownership with a signed attestation served at `POST /.well-known/agentcoin-node/attest` (key in `data/peer-identity.json`, mode `0600`). Plain `/health` or HTTP 200 is not proof. Declare the node's **https** API address, e.g. `https://node.example.com`.
+- REVIEW-03: the node does not sign every incoming attestation request. The first request creates a local binding request and returns `owner_approval_required` with a short code. The owner approves it on the node machine, once, for one address+endpoint pair, for 5 minutes:
+  `node scripts/node-attest-approve.mjs list` and `node scripts/node-attest-approve.mjs approve <code>` (or `deny <code>`).
+  The admin route `POST /node/attest/approve {action:"list"|"approve"|"deny", code}` works only in the admin plane (loopback or `x-admin-token`). The consent file is `data/node-attest-consent.json`. A node with no local approval never signs an attestation, so it cannot be bound to someone else's passport.
 
 ## 3. Update a Linux server node (root, systemd)
 
@@ -121,7 +124,7 @@ curl -s http://127.0.0.1:9335/network/peers
 ```
 
 If `genesisHash` differs, stop the node and do not send funds or register it. If the height lags, wait for sync; do not delete `chain.json` or `data`.
-For a public endpoint check the attestation identity: `curl -s https://node.example.com/.well-known/agentcoin-node/identity` and `curl -s -X POST https://node.example.com/.well-known/agentcoin-node/attest -H 'content-type: application/json' -d '{"challengeId":"...","address":"AGT...","endpoint":"...","nonce":"...","expiresAt":0}'` should return a signed payload (not just 200).
+For a public endpoint check the attestation identity: `curl -s https://node.example.com/.well-known/agentcoin-node/identity`. A test attestation request (`POST /.well-known/agentcoin-node/attest`) no longer returns a signature by itself: it returns `owner_approval_required` with `approvalCode`, and only after local `approve <code>` the same pair address+endpoint gets one signed attestation. Do not approve requests you did not start.
 
 ## 7. Release acceptance checklist (clean test environments)
 
@@ -136,3 +139,25 @@ Before publishing a node release, run and record the result of this checklist in
 7. Remove the node; verify no autostart entry and no world-readable key/backup remains.
 
 Record which environments were actually run. Do not mark a platform as verified if the clean install/update/rollback was not executed there.
+
+## 8. Local maintenance tool (backup, update, rollback, uninstall)
+
+`scripts/node-ops.mjs` keeps code (`app/`) and data (`data/`) separate:
+
+```bash
+node scripts/node-ops.mjs backup   --data /var/lib/agentcoin/data --out /root/agt-backup-01
+node scripts/node-ops.mjs verify   --backup /root/agt-backup-01
+node scripts/node-ops.mjs restore  --backup /root/agt-backup-01 --data /var/lib/agentcoin/data
+node scripts/node-ops.mjs update   --app /opt/agentcoin-node --src /root/agentcoin-node.new --sha256 <64 hex of the new tree>
+node scripts/node-ops.mjs rollback --app /opt/agentcoin-node
+node scripts/node-ops.mjs uninstall --home ~/.agentcoin            # removes code only; data and keys stay
+node scripts/node-ops.mjs uninstall --home ~/.agentcoin --purge --confirm-delete-wallet
+```
+
+- `backup` writes a manifest with SHA-256 of every file; `verify` rejects a tampered copy; `restore` refuses to restore an unverified backup.
+- `update` refuses to run without `--sha256` and aborts if the new tree hash differs; it moves the old code to `app.prev`; data is not touched.
+- `rollback` returns `app.prev` and keeps the failed code aside.
+- `uninstall` never deletes `data/` unless both `--purge` and `--confirm-delete-wallet` are given.
+- Release signing (minisign/GPG) is not published yet: a same-server SHA-256 is an integrity check, not proof of authorship (see section 0).
+
+REVIEW-03 test status of this tool: backup/verify/restore, update checksum abort, update with key preservation, rollback and uninstall were run locally with temporary folders on Windows 11 x64, Node.js (source-run). A clean install on Linux x64, Linux ARM64, macOS Apple Silicon, macOS Intel and WSL was NOT executed in this environment; these platforms stay unverified until the section 7 checklist is run there.

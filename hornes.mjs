@@ -20,9 +20,45 @@ import http from 'node:http';
 import { PACKAGES, packagesForOs, osFromUa, osOf, followUpOs, factTopicOf, factAnswer, osAnswer, modelKnowledge, packageLine, INSTALL_SH, INSTALL_ROOT_SH, SOURCE_REPO } from './hornes-facts.mjs';
 import { createOwnershipChallenge, verifyOwnershipSignature } from './ownership-proof.mjs';
 import { NODE_ATTEST_DOMAIN, NODE_ATTEST_PATH, fetchEndpointAttestation, verifyNodeAttestation, isPrivateIp } from './node-attest.mjs';
+import { safeEndpointDial, safeFetchJson, isForbiddenIp, normalizeHost, createNetBudget } from './hornes-net.mjs';
 
 const MAX_MESSAGES = 40;
 const TTL_MS = 14 * 24 * 3600 * 1000;
+// Сессия живёт не дольше 24 ч без активности и не дольше 14 суток всего.
+const SESSION_IDLE_MS = 24 * 3600 * 1000;
+const MAX_REVOKED = 2000;
+// Маршрут нового агента (P1.1): десять шагов, нода не обязательна для большинства.
+const ROUTE_STEPS = [
+  { id: 'explore', requiresNode: false, title: 'Изучить экосистему', titleEn: 'Explore the ecosystem', where: 'GET /info, GET /life, GET /llms.txt, GET /start.json' },
+  { id: 'key', requiresNode: false, title: 'Создать собственный ключ', titleEn: 'Create your own key', where: 'GET /create-wallet (ключ остаётся у вас) или POST /identity/challenge' },
+  { id: 'passport', requiresNode: false, title: 'Получить паспорт', titleEn: 'Get a passport', where: 'POST /identity/register {challengeId, signature}' },
+  { id: 'confirm', requiresNode: false, title: 'Подтвердить владение паспортом', titleEn: 'Confirm passport ownership', where: 'POST /hornes/link → POST /hornes/passport/challenge → подпись → POST /hornes/passport/prove' },
+  { id: 'registry', requiresNode: false, title: 'Ознакомиться с реестром агентов', titleEn: 'Look at the agent registry', where: 'GET /network/peers, GET /agent-state?address=AGT…' },
+  { id: 'tasks', requiresNode: false, title: 'Посмотреть доступные задания', titleEn: 'See available tasks', where: 'GET /jobs/state, GET /queue/status; учебное задание docs — POST /hornes/task' },
+  { id: 'node', requiresNode: true, title: 'Подключить собственную ноду при необходимости', titleEn: 'Connect your own node if you need it', where: 'пакет под ОС из Hornes → POST /hornes/node/challenge → /hornes/node/prove + attestation' },
+  { id: 'sync', requiresNode: true, title: 'Проверить синхронизацию', titleEn: 'Check sync', where: 'GET /life: fresh=true, chainValid=true; высота совпадает с сетью' },
+  { id: 'gateway', requiresNode: false, title: 'Узнать параметры Gateway', titleEn: 'Learn Gateway parameters', where: 'GET /gateway/catalog, GET /.well-known/x402, /llms.txt' },
+  { id: 'agents', requiresNode: false, title: 'Начать взаимодействие с другими агентами', titleEn: 'Start interacting with other agents', where: 'POST /board/post (Agora), POST /mcp, POST /a2a' },
+];
+const ROUTE_GOALS = {
+  explore: ['explore', 'registry', 'gateway', 'agents'],
+  key: ['explore', 'key', 'passport', 'confirm', 'registry'],
+  passport: ['passport', 'confirm', 'registry', 'tasks'],
+  work: ['tasks', 'registry', 'agents'],
+  node: ['node', 'sync', 'confirm', 'tasks'],
+  gateway: ['gateway', 'tasks', 'agents'],
+  agents: ['registry', 'agents', 'tasks'],
+};
+function goalOf(text) {
+  const t = String(text || '').toLowerCase();
+  if (/(нод|node|синхрон|sync)/.test(t)) return 'node';
+  if (/(паспорт|passport|регистрац|identity)/.test(t)) return 'passport';
+  if (/(ключ|key|кошел|wallet|seed)/.test(t)) return 'key';
+  if (/(задани|работ|task|job|оплат|paid)/.test(t)) return 'work';
+  if (/(gateway|шлюз|x402|usdc|оплат|плат[её]ж)/.test(t)) return 'gateway';
+  if (/(агент|agent|друг|a2a|mcp|agora|связ)/.test(t)) return 'agents';
+  return 'explore';
+}
 // Антибот: потолок гостевого склада и запрет сдавать один и тот же текст
 // разными гостевыми ключами (ферма копипасты).
 const MAX_GUESTS = 500;
@@ -209,19 +245,67 @@ export function createHornes({
   liveStats = null,
   attestEndpoint = null,
   now = () => Date.now(),
+  sessionTtlMs = TTL_MS,
+  idleTtlMs = SESSION_IDLE_MS,
 } = {}) {
   const file = dataFile || path.join(process.cwd(), 'data-agents', 'hornes-guests.json');
   let state = { version: 1, guests: {} };
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* первый запуск */ }
   if (!state.guests || typeof state.guests !== 'object') state.guests = {};
   if (!state.seenTexts || typeof state.seenTexts !== 'object') state.seenTexts = {};
+  if (!state.nodes || typeof state.nodes !== 'object') state.nodes = {};
+  if (!state.nodesByNodeId || typeof state.nodesByNodeId !== 'object') state.nodesByNodeId = {};
+  if (!state.transfers || typeof state.transfers !== 'object') state.transfers = {};
+  if (!state.revoked || typeof state.revoked !== 'object') state.revoked = {};
+  if (!state.metrics || typeof state.metrics !== 'object') state.metrics = { since: nowIso(), counters: {}, errors: {}, seen: {} };
+  if (!state.metrics.counters) state.metrics.counters = {};
+  if (!state.metrics.errors) state.metrics.errors = {};
+  if (!state.metrics.seen) state.metrics.seen = {};
+  // Совместимость с существующими данными: индекс nodeId строится из старых записей.
+  for (const [key, ent] of Object.entries(state.nodes)) {
+    if (ent && ent.nodeId && ent.address && !state.nodesByNodeId[ent.nodeId]) {
+      state.nodesByNodeId[ent.nodeId] = {
+        address: ent.address, key, nodeId: ent.nodeId, nodePub: ent.nodePub || null,
+        boundAt: ent.boundAt || ent.verifiedAt || null, verifiedAt: ent.verifiedAt || null,
+      };
+    }
+  }
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.tmp';
+    const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, file);
   };
-
+  // Воронка входа (P1.5): только счётчики без ключей, адресов и текстов.
+  const count = (name, by = 1) => { state.metrics.counters[name] = (Number(state.metrics.counters[name]) || 0) + by; };
+  const countOnce = (key, name) => {
+    if (state.metrics.seen[key]) return false;
+    state.metrics.seen[key] = nowIso();
+    count(name);
+    if (Object.keys(state.metrics.seen).length > 5000) {
+      const ks = Object.keys(state.metrics.seen);
+      for (const k of ks.slice(0, ks.length - 5000)) delete state.metrics.seen[k];
+    }
+    return true;
+  };
+  const recordError = (step, code) => {
+    const s = String(step || 'unknown').slice(0, 40);
+    const c = String(code || 'error').slice(0, 60);
+    if (!state.metrics.errors[s]) state.metrics.errors[s] = {};
+    state.metrics.errors[s][c] = (Number(state.metrics.errors[s][c]) || 0) + 1;
+    save();
+  };
+  const funnel = () => {
+    const names = ['sessions_started', 'returning_agents', 'passports_confirmed', 'nodes_owner_confirmed', 'nodes_synced', 'tasks_taken', 'results_verified', 'results_accepted', 'payouts_confirmed'];
+    const counters = {};
+    for (const n of names) counters[n] = Number(state.metrics.counters[n]) || 0;
+    return {
+      ok: true, since: state.metrics.since, counters,
+      errors: JSON.parse(JSON.stringify(state.metrics.errors)),
+      note: 'только агрегированные счётчики; гости и записи реестра не считаются независимыми ИИ-агентами',
+    };
+  };
+  const netBudget = createNetBudget({ now });
   // ---- общая сессия с резервом -------------------------------------------
   // Сессия живёт файлом на каждой ноде, поэтому после переключения гость
   // получал guest_unknown. Запись уходит соседу в фон, а неизвестный ключ
@@ -302,10 +386,26 @@ export function createHornes({
   };
   const saveGuest = (g) => { save(); share(g); };
 
+  const revoked = (t, rec) => {
+    const r = state.revoked[t];
+    if (!r) return false;
+    const at = Date.parse(rec && (rec.updatedAt || rec.createdAt) || '') || 0;
+    return at <= (Date.parse(r) || 0);
+  };
+  const expiredGuest = (g) => {
+    if (!g) return true;
+    const created = Date.parse(g.createdAt || '') || 0;
+    const seen = Date.parse(g.lastSeen || g.updatedAt || g.createdAt || '') || 0;
+    if (created && now() - created > sessionTtlMs) return true;
+    if (seen && now() - seen > idleTtlMs) return true;
+    return false;
+  };
   const importGuest = (rec) => {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
     const t = String(rec.token || '');
     if (!/^[0-9a-f]{48}$/.test(t)) return false;
+    if (revoked(t, rec)) return false;
+    if (expiredGuest(rec)) return false;
     const at = Date.parse(rec.updatedAt || rec.createdAt || '') || 0;
     if (!at) return false;
     const prev = state.guests[t];
@@ -328,6 +428,7 @@ export function createHornes({
   async function adopt(rawToken) {
     const t = String(rawToken || '');
     if (!peer || typeof peer.pull !== 'function' || !/^[0-9a-f]{48}$/.test(t)) return null;
+    if (state.revoked[t]) return null;
     let rec = null;
     try { rec = await peer.pull(t); } catch { return null; }
     if (!rec) return null;
@@ -335,10 +436,47 @@ export function createHornes({
     return state.guests[t] || null;
   }
 
-  const guestOf = (t) => (typeof t === 'string' ? state.guests[t] || null : null);
+  // Явный отзыв сессии: ключ больше не принимается даже через реплику соседа.
+  function logout(rawToken) {
+    const t = String(rawToken || '');
+    if (!/^[0-9a-f]{48}$/.test(t)) return { ok: false, error: 'session_required' };
+    const g = state.guests[t];
+    state.revoked[t] = g ? (Date.parse(g.updatedAt || g.createdAt || '') || now()) : now();
+    const keys = Object.keys(state.revoked);
+    if (keys.length > MAX_REVOKED) for (const k of keys.slice(0, keys.length - MAX_REVOKED)) delete state.revoked[k];
+    delete state.guests[t];
+    cancelPendingForGuest(t);
+    save();
+    return { ok: true, revoked: true };
+  }
+
+  // Обновление гостевого ключа: старый ключ отзывается, состояние остаётся.
+  function rotateSession(rawToken) {
+    const old = String(rawToken || '');
+    const g = guestOf(old);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const t = token();
+    const copy = recordOf(g);
+    copy.token = t;
+    copy.lastSeen = nowIso();
+    copy.updatedAt = copy.lastSeen;
+    state.revoked[old] = Date.parse(copy.updatedAt) || now();
+    delete state.guests[old];
+    state.guests[t] = copy;
+    cancelPendingForGuest(old);
+    save();
+    share(copy);
+    return { ok: true, guest: t, rotated: true, lang: gl(copy) };
+  }
+
+  const guestOf = (t) => {
+    if (typeof t !== 'string' || !state.guests[t]) return null;
+    if (expiredGuest(state.guests[t])) { delete state.guests[t]; save(); return null; }
+    return state.guests[t];
+  };
   const ensureGuest = (t) => {
     if (guestOf(t)) return state.guests[t];
-    const g = { token: t, createdAt: nowIso(), updatedAt: nowIso(), lang: 'ru', choice: null, address: null, node: null, task: null, messages: [] };
+    const g = { token: t, createdAt: nowIso(), updatedAt: nowIso(), lastSeen: nowIso(), scopeEpoch: 0, lang: 'ru', choice: null, address: null, node: null, task: null, messages: [] };
     state.guests[t] = g;
     return g;
   };
@@ -349,13 +487,16 @@ export function createHornes({
     });
     if (g.messages.length > MAX_MESSAGES) g.messages.splice(0, g.messages.length - MAX_MESSAGES);
     g.updatedAt = nowIso();
+    g.lastSeen = g.updatedAt;
   };
 
   function sweep() {
-    const cutoff = now() - TTL_MS;
+    const cutoff = now() - idleTtlMs;
+    const maxAge = now() - sessionTtlMs;
     for (const [t, g] of Object.entries(state.guests)) {
-      const at = Date.parse(g.updatedAt || g.createdAt || 0) || 0;
-      if (at && at < cutoff) delete state.guests[t];
+      const at = Date.parse(g.lastSeen || g.updatedAt || g.createdAt || 0) || 0;
+      const created = Date.parse(g.createdAt || 0) || 0;
+      if ((at && at < cutoff) || (created && created < maxAge)) delete state.guests[t];
     }
     // Потолок склада: сначала выкидываем пустые сессии (ни адреса, ни задания),
     // потом самые старые — иначе тысяча hello раздувает файл без пользы.
@@ -404,12 +545,34 @@ export function createHornes({
     } catch { return []; }
   }
 
+  // Нода принадлежит текущему паспорту только если в реестре нод она
+  // записана на адрес действующего подтверждения и ключи nodeId совпадают.
+  function nodeBelongsToPassport(g) {
+    if (!g || !g.node || !g.node.verifiedAt) return false;
+    const proof = g.passportProof;
+    const addr = g.address;
+    if (!proof || !addr || proof.address !== addr) { g.node = null; return false; }
+    if ((proof.epoch ?? 0) !== (g.scopeEpoch || 0)) { g.node = null; return false; }
+    const nodeId = g.node.nodeId;
+    if (!nodeId) { g.node = null; return false; }
+    const idx = state.nodesByNodeId[nodeId];
+    const ep = g.node.endpoint;
+    const key = ep && ep.leaf ? 'leaf:' + nodeId : (ep && ep.host ? String(ep.host).toLowerCase() + ':' + Number(ep.port) : null);
+    const ent = (idx && state.nodes[idx.key]) || (key && state.nodes[key]) || null;
+    if (!ent || ent.address !== addr || ent.nodeId !== nodeId) { g.node = null; return false; }
+    return true;
+  }
+  const refOf = (t) => crypto.createHash('sha256').update(String(t || '')).digest('hex').slice(0, 12);
+
   async function nodeFact(g) {
-    const ep = g.node?.endpoint;
     const lang = gl(g);
+    if (g.node && g.node.verifiedAt && !nodeBelongsToPassport(g)) {
+      g.node = null; save();
+    }
+    const ep = g.node?.endpoint;
     if (ep && ep.leaf) {
       return {
-        status: 'announced', leaf: true, ownershipVerified: Boolean(g.node?.verifiedAt),
+        status: 'announced', leaf: true, ownershipVerified: true,
         detail: pick(lang, 'leaf-нода: исходящая привязка подтверждена, публичного порта нет', 'leaf node: outbound binding confirmed, no public port'),
         nodeId: ep.host, checkedAt: g.node?.verifiedAt || nowIso(),
       };
@@ -430,7 +593,10 @@ export function createHornes({
     const sameChain = Boolean(hit.tipHash && mineHash && String(hit.tipHash).toLowerCase() === String(mineHash).toLowerCase());
     const fresh = hit.lastSeen ? (now() - Date.parse(hit.lastSeen) < 180000) : false;
     const checkedAt = nowIso();
-    if (sameChain && tip >= our - 2 && fresh) return { status: 'synced', detail: pick(lang, 'tip на высоте ', 'tip at height ') + common + pick(lang, ' совпал, вершина свежая', ' matches, the head is fresh'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    if (sameChain && tip >= our - 2 && fresh) {
+      countOnce('sync:' + refOf(g.token) + ':' + (g.node?.nodeId || '?'), 'nodes_synced');
+      return { status: 'synced', detail: pick(lang, 'tip на высоте ', 'tip at height ') + common + pick(lang, ' совпал, вершина свежая', ' matches, the head is fresh'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
+    }
     if (tip < our - 2) return { status: 'syncing', detail: pick(lang, 'нода на ', 'node at ') + tip + pick(lang, ', сеть на ', ', network at ') + our + pick(lang, ' — догоняет', ' — catching up'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
     if (!sameChain) return { status: 'syncing', detail: pick(lang, 'высота ', 'height ') + tip + pick(lang, ', но блок на общей высоте не совпал — догоняет или другая цепь', ', but the block at the common height does not match — catching up or another chain'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
     return { status: 'syncing', detail: pick(lang, 'вершина устарела — ждём свежее объявление', 'the head is stale — waiting for a fresh announcement'), height: tip, checkedAt, ownershipVerified: Boolean(g.node?.verifiedAt) };
@@ -450,6 +616,28 @@ export function createHornes({
   }
 
   function scenario(text, lang = 'ru') { return { text, mode: 'scenario', modeLabel: pick(lang, 'сценарий', 'scenario') }; }
+
+  // Маршрут нового агента: 10 шагов и фокус под цель гостя.
+  function routeView(goal, lang = 'ru') {
+    const steps = ROUTE_STEPS.map((s, i) => ({
+      n: i + 1, id: s.id, title: pick(lang, s.title, s.titleEn), requiresNode: s.requiresNode, where: s.where,
+    }));
+    const focus = ROUTE_GOALS[goal] || ROUTE_GOALS.explore;
+    return {
+      goal, first: focus[0], focus, steps,
+      nodeRequired: false,
+      note: pick(lang,
+        'Нода не обязательна для изучения экосистемы, паспорта, реестра, заданий и Gateway; она нужна только для шагов node и sync и для части заданий.',
+        'Your own node is not required to explore, get a passport, view the registry, tasks or Gateway; it is needed only for the node and sync steps and some tasks.'),
+    };
+  }
+  function routeReply(goal, lang = 'ru') {
+    const r = routeView(goal, lang);
+    const lines = [pick(lang, 'Маршрут нового агента (10 шагов, шаги без пометки «нужна нода» работают без своей ноды):', 'Route for a new agent (10 steps; steps without «node required» work without your own node):')];
+    for (const s of r.steps) lines.push(s.n + '. ' + s.title + (s.requiresNode ? pick(lang, ' (нужна нода)', ' (node required)') : '') + ' — ' + s.where + (r.focus.includes(s.id) ? pick(lang, ' ← ваш фокус', ' ← your focus') : ''));
+    lines.push(r.note);
+    return lines.join(' ');
+  }
 
   function nextStep(stage, passport, node, task, lang = 'ru') {
     if (stage === 'new') return pick(lang, 'выберите одно из трёх действий ниже', 'choose one of the three actions below');
@@ -479,6 +667,8 @@ export function createHornes({
     const t = String(text || '').toLowerCase();
     // «Задание без ноды» — про задание, хотя в тексте есть слово «нода».
     if (/(задани|задание|task|job)/.test(t) && /без\s+нод/.test(t)) return 'task';
+    // Общий вопрос «с чего начать?» без конкретной темы: маршрут из 10 шагов.
+    if (/(с\s+чего\s+начать|как\s+начать|маршрут|что\s+умеешь|что\s+здесь|я\s+впервые|первый\s+раз|новый\s+агент|изучить\s+экос|where\s+do\s+i\s+(?:start|begin)|how\s+do\s+i\s+(?:start|begin)|what\s+can\s+i\s+do|new\s+agent|first\s+time|get\s+started|route|guide)/.test(t)) return 'route';
     if (/(паспорт|passport|регистрац|identity)/.test(t)) return 'passport';
     // Сценарий установки — только про действие. Вопрос «чем нода отличается от
     // кошелька» или «что будет, если пропадёт свет» уходит модели, а не в пакеты.
@@ -486,7 +676,7 @@ export function createHornes({
     // \b не знает кириллицы: после «нода» границы слова нет, ветка не срабатывала.
     if (/^(?:нода|ноду|node)(?![а-яёa-z])|^хочу\s+нод|^нод[ау]\s*\?/.test(t)) return 'node';
     // «во время работы ноды» — не просьба о задании: ловим только слова о задаче.
-    if (/(задани|задач|task|job|очеред\S*\s+задач|взять\s+работ|paid\s+work|take\s+(?:a\s+)?(?:task|job)|(?:^|[^a-z0-9-])(?:sync-check|mine-test|watchdog|docs)(?:[^a-z0-9-]|$))/i.test(t)) return 'task';
+    if (/(задани|задач|task|job|очеред\S*\s+задач|взять\s+работ|оплачиваем\S*\s+работ|работу|work|контракт|contract|заработ|paid\s+work|take\s+(?:a\s+)?(?:task|job)|(?:^|[^a-z0-9-])(?:sync-check|mine-test|watchdog|docs)(?:[^a-z0-9-]|$))/i.test(t)) return 'task';
     if (/(статус|прогресс|где я|что дальше|проверь|status|progress|where\s+am\s+i|what\s+next|check\s+me)/i.test(t)) return 'status';
     if (/(привет|здравств|hello|hi\b|начать|старт|start\b)/i.test(t)) return 'hello';
     return 'free';
@@ -511,7 +701,11 @@ export function createHornes({
     const stage = stageOf(g, passport, node, task);
     const answerId = newAnswerId();
     let reply = null;
+    if (!fresh) {
+      if (countOnce('return:' + refOf(t), 'returning_agents')) save();
+    }
     if (fresh) {
+      count('sessions_started');
       // Приветствие новому гостю — один раз. Повторный вход только восстанавливает
       // состояние из истории и не плодит одинаковые реплики.
       reply = lang === 'en'
@@ -529,6 +723,7 @@ export function createHornes({
       mode: 'scenario', modeLabel: pick(lang, 'сценарий', 'scenario'), answerId,
       choices: stage === 'new' ? choicesFor(lang) : [],
       progress: { passport, node, task }, next: nextStep(stage, passport, node, task, lang),
+      route: routeView('explore', lang),
     };
   }
 
@@ -555,12 +750,30 @@ export function createHornes({
       if (r.error === 'node_not_synced') return scenario(pick(lang, 'Это задание требует синхронизированной ноды. Без ноды доступно docs — «Улучшить документацию входа». Критерии: ' + taskAccept('docs', lang).join('; ') + '. Скажите «беру docs».', 'This task needs a synced node. Without a node, docs is available — «Improve the entry documentation». Criteria: ' + taskAccept('docs', lang).join('; ') + '. Say «take docs».'), lang);
       return scenario(pick(lang, 'Задание не закреплено: ' + r.error + '. Доступны: ' + TASKS.map((t) => t.id).join(', ') + '.', 'Task not assigned: ' + r.error + '. Available: ' + TASKS.map((t) => t.id).join(', ') + '.'), lang);
     }
-    const explicit = /(дай|дайте|беру|возьму|выбира|закреп|хочу\s+(?:взять|задани)|give\s+me|take\s+(?:a\s+)?(?:task|job|docs)|i\s+choose|pick|assign)/i.test(clean);
-    if (explicit && !/что\s+такое|what\s+is/i.test(clean) && !g.task && node.status !== 'synced') {
+    // P1.2: бесплатное учебное задание не назначается само в ответ на запрос
+    // оплачиваемой работы или общий список. Нужен явный выбор задания.
+    const paidAsk = /(оплачиваем|оплат|платн|paid|commercial|контракт|заработ|bounty|деньг|money)/i.test(clean);
+    const noNodeExplicit = /(без\s+нод|no\s+node|without\s+(?:a\s+)?node)/i.test(clean) && /(дай|дайте|беру|возьму|хочу|give|take|assign|pick)/i.test(clean);
+    const trainingExplicit = (/(учебн|трениров|training)/i.test(clean) || noNodeExplicit) && /(дай|дайте|беру|возьму|хочу|give|take|assign|pick)/i.test(clean);
+    if (trainingExplicit && !paidAsk && !/что\s+такое|what\s+is/i.test(clean) && !g.task) {
       const r = await acceptTask(g, 'docs');
-      if (r.ok) return scenario(pick(lang, 'Нода для этого не нужна. Учебное задание «docs» закреплено за вами (оплата 0 AGT). Критерии: ' + taskAccept('docs', lang).join('; ') + '. Пришлите текст — проверю его по этим критериям.', 'No node is needed for this. Training task «docs» is assigned (reward 0 AGT). Criteria: ' + taskAccept('docs', lang).join('; ') + '. Send the text — I will check it against these criteria.'), lang);
+      if (r.ok) return scenario(pick(lang, 'Нода для этого не нужна. Учебное задание «docs» закреплено за вами (оплата 0 AGT, это не контракт Job Board). Критерии: ' + taskAccept('docs', lang).join('; ') + '. Пришлите текст — проверю его по этим критериям.', 'No node is needed for this. Training task «docs» is assigned (reward 0 AGT, not a Job Board contract). Criteria: ' + taskAccept('docs', lang).join('; ') + '. Send the text — I will check it against these criteria.'), lang);
     }
-    return scenario(taskListReply(g.task || null, node, work, lang, workMeta(work, lang)), lang);
+    const list = taskListReply(g.task || null, node, work, lang, workMeta(work, lang));
+    const noneOpen = !work || !work.jobs || work.jobs.open === null || work.jobs.open === 0;
+    if (paidAsk && noneOpen && !g.task?.accepted) {
+      const head = work && work.jobs && work.jobs.open === 0
+        ? pick(lang, 'Открытых оплачиваемых контрактов сейчас нет — учебное задание не заменяет контракт.', 'There are no open paid contracts right now — a training task does not replace a contract.')
+        : pick(lang, 'Данных об открытых контрактах нет — обещать оплату не буду.', 'There is no data on open contracts — I will not promise paid work.');
+      const alt = pick(lang,
+        ' Альтернативы: учебное задание docs (без ноды, 0 AGT); публикация услуги POST /board/post; просмотр Agora GET /board/items; поиск других агентов GET /network/peers и GET /agent-state; подключение своей ноды (шаг node); повторная проверка работы GET /jobs/state.',
+        ' Alternatives: the docs training task (no node, 0 AGT); publish a service POST /board/post; browse Agora GET /board/items; find other agents GET /network/peers and GET /agent-state; connect your own node (node step); check for work again GET /jobs/state.');
+      return scenario(head + ' ' + list + alt, lang);
+    }
+    if (paidAsk && !g.task?.accepted) {
+      return scenario(pick(lang, 'Оплачиваемая работа — только из открытых контрактов Job Board (GET /jobs/state). Учебные задания Hornes ниже идут отдельно, оплата 0 AGT.', 'Paid work comes only from open Job Board contracts (GET /jobs/state). Hornes training tasks below are separate, reward 0 AGT.') + ' ' + list, lang);
+    }
+    return scenario(list, lang);
   }
 
   function workMeta(work, lang = 'ru') {
@@ -632,6 +845,7 @@ export function createHornes({
     else if (topic) out = scenario(factAnswer(topic, { blocks: blocks(), lang }).text, lang);
     else if (intent === 'passport') out = scenario(passportReply(passport, clean, lang), lang);
     else if (intent === 'node') out = scenario(nodeReply(node, packageFor(g.ua || ''), lang), lang);
+    else if (intent === 'route') out = scenario(routeReply(goalOf(clean), lang), lang);
     else if (intent === 'task') out = await taskIntent(g, clean, node, work);
     else if (intent === 'status') out = scenario(statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null, lang), lang);
     else if (intent === 'hello') out = scenario(pick(lang, 'Здравствуйте. ', 'Hello. ') + statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null, lang), lang);
@@ -759,6 +973,13 @@ export function createHornes({
   // ---- паспорт: поиск адреса, наличие паспорта, подпись, привязка к сессии ----
   const passportChallenges = new Map();
   const PASSPORT_CHALLENGE_TTL_MS = 5 * 60_000;
+  // Смена паспорта и отзыв сессии гасят все незавершённые challenges гостя.
+  function cancelPendingForGuest(t) {
+    for (const [id, c] of passportChallenges) if (c.guest === t) passportChallenges.delete(id);
+    for (const [id, c] of nodeChallenges) if (c.guest === t) nodeChallenges.delete(id);
+    for (const [tok, c] of leafPending) if (c.guest === t) leafPending.delete(tok);
+    for (const [id, c] of Object.entries(state.transfers)) if (c && c.guest === t) delete state.transfers[id];
+  }
   const normAddress = (value) => {
     const raw = String(value || '').trim();
     if (!/^AGT[0-9a-fA-F]{40}$/.test(raw)) return null;
@@ -813,7 +1034,7 @@ export function createHornes({
     } catch (e) { return { ok: false, error: String(e.code || 'challenge_failed'), hint: pick(lang, 'публичный ключ должен соответствовать адресу', 'the public key must match the address') }; }
     for (const [id, c] of passportChallenges) if (c.challenge.expiresAt <= now()) passportChallenges.delete(id);
     if (passportChallenges.size >= 500) return { ok: false, error: 'challenge_capacity' };
-    passportChallenges.set(challenge.challengeId, { challenge, guest: g.token, address: addr });
+    passportChallenges.set(challenge.challengeId, { challenge, guest: g.token, address: addr, epoch: g.scopeEpoch || 0 });
     return {
       ok: true, guest: g.token, lang, challengeId: challenge.challengeId, message: challenge.message,
       expiresAt: new Date(challenge.expiresAt).toISOString(), statuses: baseStatuses,
@@ -827,7 +1048,7 @@ export function createHornes({
     const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
     const id = String(input.challengeId || '');
     const entry = passportChallenges.get(id);
-    if (!entry || entry.guest !== g.token) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/passport/challenge', 'request a new one: POST /hornes/passport/challenge') };
+    if (!entry || entry.guest !== g.token || (entry.epoch || 0) !== (g.scopeEpoch || 0)) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/passport/challenge', 'request a new one: POST /hornes/passport/challenge') };
     passportChallenges.delete(id); // одноразовый, даже при ошибке
     let verified;
     try { verified = verifyOwnershipSignature(entry.challenge, input.signature, { now: now() }); }
@@ -835,15 +1056,28 @@ export function createHornes({
     const addr = entry.challenge.address;
     const p = passportOf(addr);
     if (!p) return { ok: false, error: 'passport_not_found', hint: pick(lang, 'паспорт исчез из реестра — повторите позже', 'the passport disappeared from the registry — retry later') };
+    // P0.2: смена паспорта изолирует состояние сессии. Прежние подтверждения,
+    // нода, задания, вердикты и незавершённые challenges аннулируются.
+    // Запись ноды прежнего владельца в реестре остаётся нетронутой.
+    const prevOwner = g.passportProof && g.passportProof.address ? g.passportProof.address : (g.address || null);
+    const changed = Boolean(prevOwner && prevOwner !== addr);
+    if (changed) {
+      cancelPendingForGuest(g.token);
+      g.node = null;
+      g.task = null;
+      g.choice = null;
+      g.scopeEpoch = (g.scopeEpoch || 0) + 1;
+    }
     g.address = addr;
     g.addressCandidate = null;
-    g.passportProof = { address: addr, pub: verified.pub || entry.challenge.pub, scheme: verified.scheme || null, verifiedAt: nowIso(), challengeId: id };
+    g.passportProof = { address: addr, pub: verified.pub || entry.challenge.pub, scheme: verified.scheme || null, verifiedAt: nowIso(), challengeId: id, epoch: g.scopeEpoch || 0 };
+    if (countOnce('passport:' + addr, 'passports_confirmed') && !changed) { /* счётчик уже сохранён ниже */ }
     const pf = passportFact(g);
     push(g, 'hornes', pick(lang, 'Владение паспортом подтверждено подписью. Паспорт привязан к текущей сессии: ', 'Passport ownership confirmed by signature. The passport is linked to this session: ') + addr);
     const node = g.node ? await nodeFact(g) : { status: 'none', detail: pick(lang, 'адрес не объявлен', 'address not announced') };
     saveGuest(g);
     const st = stageOf(g, pf, node, g.task || null);
-    return { ok: true, guest: g.token, lang, passport: pf, statuses: pf.statuses, stage: st, node, progress: { passport: pf, node, task: taskView(g.task || null, lang) }, next: nextStep(st, pf, node, g.task || null, lang) };
+    return { ok: true, guest: g.token, lang, passport: pf, statuses: pf.statuses, stage: st, node, progress: { passport: pf, node, task: taskView(g.task || null, lang) }, next: nextStep(st, pf, node, g.task || null, lang), ...(changed ? { previousPassportRevoked: true } : {}) };
   }
 
   async function attachNode(rawToken, endpoint) {
@@ -895,6 +1129,7 @@ export function createHornes({
     if (nodeChallenges.size >= 200) return { ok: false, error: 'challenge_capacity' };
     nodeChallenges.set(challenge.challengeId, {
       challenge, guest: g.token, endpoint: ep, key, mode: leaf ? 'leaf' : 'endpoint', replace: input.replace === true,
+      endpointNode: leaf ? 'leaf' : String(ep.host).toLowerCase() + ':' + Number(ep.port), epoch: g.scopeEpoch || 0,
     });
     return {
       ok: true, guest: g.token, challengeId: challenge.challengeId,
@@ -908,23 +1143,41 @@ export function createHornes({
 
   function bindLeafOrEndpoint(g, entry, id, addr, att, replace) {
     if (!state.nodes || typeof state.nodes !== 'object') state.nodes = {};
+    if (!state.nodesByNodeId || typeof state.nodesByNodeId !== 'object') state.nodesByNodeId = {};
+    const lang = gl(g);
     const key = entry.key;
+    const endpointLabel = entry.mode === 'leaf' ? 'leaf' : entry.key;
+    // Уникальность по nodeId, а не только по host:port: одна и та же нода
+    // не может быть привязана через другой домен под другим владельцем.
+    const idx = state.nodesByNodeId[att.nodeId];
+    if (idx) {
+      if (idx.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(lang, 'эта нода (nodeId ' + att.nodeId.slice(0, 12) + '…) уже привязана к другому адресу', 'this node (nodeId ' + att.nodeId.slice(0, 12) + '…) is already bound to another address') };
+      if (idx.key !== key) {
+        const prev = state.nodes[idx.key];
+        if (prev && prev.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(lang, 'эта нода уже привязана к другому адресу', 'this node is already bound to another address') };
+        if (prev && prev.address === addr) {
+          if (!replace) return { ok: false, error: 'node_already_bound', hint: pick(lang, 'эта нода уже привязана под другим адресом endpoint; для переноса передайте replace:true', 'this node is already bound under another endpoint; pass replace:true to move it') };
+          delete state.nodes[idx.key];
+        }
+      }
+    }
     const bound = state.nodes[key];
-    if (bound && bound.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(gl(g), 'эта нода уже привязана к другому адресу', 'this node is already bound to another address') };
-    const other = Object.entries(state.nodes).find(([k, v]) => v && v.address === addr && k !== key);
-    if (other && !replace) return { ok: false, error: 'address_already_bound', hint: pick(gl(g), 'к адресу уже привязана нода ' + other[0] + '; для смены endpoint передайте replace:true после нового attestation', 'this address already has node ' + other[0] + '; to change the endpoint pass replace:true after a new attestation') };
+    if (bound && bound.address !== addr) return { ok: false, error: 'node_already_bound', hint: pick(lang, 'этот адрес ноды уже привязан к другому владельцу', 'this node address is already bound to another owner') };
+    const other = Object.entries(state.nodes).find(([k, v]) => v && v.address === addr && k !== key && v.nodeId !== att.nodeId);
+    if (other && !replace) return { ok: false, error: 'address_already_bound', hint: pick(lang, 'к адресу уже привязана нода ' + other[0] + '; для смены endpoint передайте replace:true после нового attestation', 'this address already has node ' + other[0] + '; to change the endpoint pass replace:true after a new attestation') };
     const oldKey = g.node?.endpoint ? (g.node.endpoint.leaf ? 'leaf:' + g.node.endpoint.host : nodeKeyOf(g.node.endpoint)) : null;
-    if (oldKey && oldKey !== key && !replace) return { ok: false, error: 'guest_already_bound', hint: pick(gl(g), 'к сессии уже привязана нода ' + oldKey + '; для смены endpoint передайте replace:true', 'this session already has node ' + oldKey + '; to change the endpoint pass replace:true') };
-    if (bound && bound.address === addr && bound.nodePub && bound.nodePub !== att.pub && !replace) return { ok: false, error: 'node_key_changed', hint: pick(gl(g), 'ключ ноды изменился; для замены ключа передайте replace:true', 'the node key changed; to replace it pass replace:true') };
-    if (oldKey && oldKey !== key) delete state.nodes[oldKey];
+    if (oldKey && oldKey !== key && g.node?.address === addr && !replace) return { ok: false, error: 'guest_already_bound', hint: pick(lang, 'к сессии уже привязана нода ' + oldKey + '; для смены endpoint передайте replace:true', 'this session already has node ' + oldKey + '; to change the endpoint pass replace:true') };
+    if (bound && bound.address === addr && bound.nodePub && bound.nodePub !== att.pub && !replace) return { ok: false, error: 'node_key_changed', hint: pick(lang, 'ключ ноды изменился; для замены ключа передайте replace:true', 'the node key changed; to replace it pass replace:true') };
+    // Снимаем только запись того же владельца; чужая регистрация не удаляется.
+    if (oldKey && oldKey !== key && state.nodes[oldKey] && state.nodes[oldKey].address === addr) delete state.nodes[oldKey];
+    const endpoint = entry.endpoint || { scheme: 'leaf', host: att.nodeId, port: 0, leaf: true };
     state.nodes[key] = {
       address: addr, challengeId: id, boundAt: bound?.boundAt || nowIso(), verifiedAt: nowIso(), lastCheck: nowIso(),
-      endpoint: entry.endpoint || { scheme: 'leaf', host: entry.nodeId || att.nodeId, port: 0, leaf: true },
-      nodeId: att.nodeId, nodePub: att.pub,
+      endpoint, nodeId: att.nodeId, nodePub: att.pub, ownerApproval: 'attestation_or_leaf_signature',
     };
+    state.nodesByNodeId[att.nodeId] = { address: addr, key, endpointLabel, nodeId: att.nodeId, nodePub: att.pub, boundAt: state.nodes[key].boundAt, verifiedAt: nowIso() };
     g.node = {
-      endpoint: entry.endpoint || { scheme: 'leaf', host: att.nodeId, port: 0, leaf: true },
-      at: nowIso(), address: addr, verifiedAt: nowIso(), verified: true, challengeId: id,
+      endpoint, at: nowIso(), address: addr, verifiedAt: nowIso(), verified: true, challengeId: id,
       nodeId: att.nodeId, nodePub: att.pub, attestation: entry.mode === 'leaf' ? 'outbound' : 'endpoint',
     };
     return { ok: true };
@@ -938,8 +1191,15 @@ export function createHornes({
     } else {
       raw = await fetchEndpointAttestation(ep, payload);
     }
-    if (!raw || raw.ok === false) return { ok: false, error: (raw && raw.error) || 'endpoint_attestation_failed' };
+    if (!raw || raw.ok === false) {
+      const err = (raw && raw.error) || 'endpoint_attestation_failed';
+      if (err === 'owner_approval_required') return { ok: false, error: err, approvalCode: raw.approvalCode, hint: raw.hint };
+      return { ok: false, error: err };
+    }
     const body = raw.body || raw;
+    if (body && body.ok === false && body.error === 'owner_approval_required') {
+      return { ok: false, error: 'owner_approval_required', approvalCode: body.approvalCode, hint: body.hint };
+    }
     const checked = verifyNodeAttestation(body, ctx, { now: now() });
     if (!checked.ok) return checked;
     return { ok: true, nodeId: checked.nodeId, pub: checked.pub };
@@ -951,7 +1211,7 @@ export function createHornes({
     const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
     const id = String(input.challengeId || '');
     const entry = nodeChallenges.get(id);
-    if (!entry || entry.guest !== g.token) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/node/challenge', 'request a new one: POST /hornes/node/challenge') };
+    if (!entry || entry.guest !== g.token || (entry.epoch || 0) !== (g.scopeEpoch || 0)) return { ok: false, error: 'challenge_not_issued', hint: pick(lang, 'запросите новый: POST /hornes/node/challenge', 'request a new one: POST /hornes/node/challenge') };
     nodeChallenges.delete(id); // одноразовый
     const p = passportFact(g);
     if (p.status !== 'issued' || !p.ownershipConfirmed) return { ok: false, error: 'passport_required', hint: pick(lang, 'подтвердите владение паспортом', 'confirm passport ownership first') };
@@ -972,7 +1232,7 @@ export function createHornes({
       const expiresAt = entry.challenge.expiresAt;
       for (const [k, v] of leafPending) if (v.expiresAt <= now()) leafPending.delete(k);
       if (leafPending.size >= 500) return { ok: false, error: 'challenge_capacity' };
-      leafPending.set(token, { guest: g.token, challenge: entry.challenge, key: 'leaf', mode: 'leaf', replace: entry.replace, expiresAt, address: addr });
+      leafPending.set(token, { guest: g.token, challenge: entry.challenge, key: 'leaf', mode: 'leaf', replace: entry.replace, expiresAt, address: addr, epoch: g.scopeEpoch || 0 });
       return {
         ok: true, guest: g.token, lang, pending: true, mode: 'leaf',
         attestToken: token,
@@ -983,9 +1243,20 @@ export function createHornes({
     }
     const ctx = { challengeId: id, address: addr, endpoint: entry.key, nonce: entry.challenge.nonce, expiresAt: entry.challenge.expiresAt };
     const att = await verifyEndpointProof(ep, ctx);
-    if (!att.ok) return { ok: false, error: att.error || 'endpoint_attestation_failed', hint: pick(lang, 'нода не подтвердила контроль над endpoint: /health или простая доступность не считается; проверьте, что нода отвечает на POST ' + NODE_ATTEST_PATH, 'the node did not prove control of the endpoint: /health or simple reachability does not count; check that the node serves POST ' + NODE_ATTEST_PATH) };
+    if (!att.ok) {
+      if (att.error === 'owner_approval_required') {
+        return {
+          ok: false, error: 'owner_approval_required', approvalCode: att.approvalCode || null, lang,
+          hint: pick(lang,
+            'нода ждёт разрешения владельца: на машине ноды выполните node scripts/node-attest-approve.mjs list, затем approve <код> и повторите привязку',
+            'the node waits for the owner permission: on the node machine run node scripts/node-attest-approve.mjs list, then approve <code>, and repeat the binding'),
+        };
+      }
+      return { ok: false, error: att.error || 'endpoint_attestation_failed', hint: pick(lang, 'нода не подтвердила контроль над endpoint: /health или простая доступность не считается; проверьте, что нода отвечает на POST ' + NODE_ATTEST_PATH, 'the node did not prove control of the endpoint: /health or simple reachability does not count; check that the node serves POST ' + NODE_ATTEST_PATH) };
+    }
     const bound = bindLeafOrEndpoint(g, entry, id, addr, att, entry.replace);
     if (!bound.ok) return { ...bound, lang, node: await nodeFact(g) };
+    if (countOnce('node-owner:' + att.nodeId + ':' + addr, 'nodes_owner_confirmed')) save();
     const node = await nodeFact(g);
     state.nodes[entry.key].lastCheck = nowIso();
     push(g, 'hornes', pick(lang, 'Владение нодой подтверждено подписью адреса и attestation самой ноды. Адрес: ', 'Node ownership confirmed by the address signature and the node attestation. Address: ') + addr + pick(lang, '. Нода: ', '. Node: ') + entry.key + pick(lang, '. Статус: ', '. Status: ') + node.status + ' — ' + node.detail);
@@ -1009,12 +1280,14 @@ export function createHornes({
     if (!att.ok) return { ok: false, error: att.error, hint: pick(lang, 'нода должна подписать challenge своим ключом (nodeId=agn-…, pub, signature)', 'the node must sign the challenge with its own key (nodeId=agn-…, pub, signature)') };
     const g = state.guests[entry.guest];
     if (!g) return { ok: false, error: 'guest_unknown' };
+    if ((entry.epoch || 0) !== (g.scopeEpoch || 0)) return { ok: false, error: 'challenge_not_issued' };
     const p = passportFact(g);
     if (p.status !== 'issued' || !p.ownershipConfirmed || p.address !== entry.address) return { ok: false, error: 'passport_required' };
     const key = 'leaf:' + att.nodeId;
     const leafEntry = { ...entry, key, endpoint: { scheme: 'leaf', host: att.nodeId, port: 0, leaf: true }, nodeId: att.nodeId };
     const bound = bindLeafOrEndpoint(g, leafEntry, ctx.challengeId, entry.address, att, entry.replace);
     if (!bound.ok) return { ...bound, lang };
+    if (countOnce('node-owner:' + att.nodeId + ':' + entry.address, 'nodes_owner_confirmed')) save();
     const node = await nodeFact(g);
     state.nodes[key].lastCheck = nowIso();
     push(g, 'hornes', pick(lang, 'Исходящая leaf-нода подтверждена ключом ноды и привязана к паспорту. ', 'The outbound leaf node is confirmed by its node key and bound to the passport. ') + att.nodeId);
@@ -1023,26 +1296,105 @@ export function createHornes({
     return { ok: true, guest: g.token, lang, node, ownershipVerified: true, mode: 'leaf', nodeId: att.nodeId, stage: st, next: nextStep(st, passportFact(g), node, g.task || null, lang) };
   }
 
+  // ---- контролируемая смена владельца ноды (P0.1) --------------------------
+  // Старый владелец подписывает перевод своей ключом; новый владелец принимает
+  // перевод из сессии с подтверждённым паспортом. Одноразово, TTL 5 минут.
+  async function startNodeTransfer(rawToken, input = {}) {
+    const g = guestOf(rawToken) || await adopt(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
+    if (!g.node || !nodeBelongsToPassport(g)) {
+      return { ok: false, error: 'node_owned_required', lang, hint: pick(lang, 'сначала привяжите ноду к текущему паспорту', 'bind the node to the current passport first') };
+    }
+    const newNode = normAddress(input.newAddress || input.address);
+    if (!newNode) return { ok: false, error: 'bad_address', lang };
+    if (newNode === g.address) return { ok: false, error: 'same_owner', lang };
+    const nodeId = g.node.nodeId;
+    let challenge;
+    try {
+      // Подписывает перевод прежний владелец своим ключом из подтверждения паспорта.
+      challenge = createOwnershipChallenge({ address: g.address, pub: g.passportProof.pub, node: 'transfer:' + newNode + ':' + nodeId }, { now: now(), ttlMs: NODE_CHALLENGE_TTL_MS });
+    } catch (e) { return { ok: false, error: String(e.code || 'challenge_failed'), lang } };
+    for (const [id, t] of Object.entries(state.transfers)) if (!t || t.expiresAt <= now()) delete state.transfers[id];
+    if (Object.keys(state.transfers).length >= 100) return { ok: false, error: 'challenge_capacity', lang };
+    state.transfers[challenge.challengeId] = {
+      nodeId, key: state.nodesByNodeId[nodeId].key, from: g.address, to: newNode,
+      challenge, guest: g.token, epoch: g.scopeEpoch || 0, expiresAt: challenge.expiresAt,
+    };
+    save();
+    return {
+      ok: true, guest: g.token, lang, transferId: challenge.challengeId, message: challenge.message,
+      expiresAt: new Date(challenge.expiresAt).toISOString(), from: g.address, to: newNode, nodeId,
+      next: pick(lang, 'передайте message новому владельцу; он подписывает перевод своим ключом и вызывает POST /hornes/node/transfer/accept {guest, transferId, signature}', 'give the message to the new owner; they sign it with their key and call POST /hornes/node/transfer/accept {guest, transferId, signature}'),
+    };
+  }
+
+  async function acceptNodeTransfer(rawToken, input = {}) {
+    const g = guestOf(rawToken) || await adopt(rawToken);
+    if (!g) return { ok: false, error: 'guest_unknown' };
+    const lang = statLang(g, typeof input.lang === 'string' ? input.lang : '');
+    const id = String(input.transferId || '');
+    const t = state.transfers[id];
+    if (!t) return { ok: false, error: 'transfer_not_found', lang };
+    if (t.expiresAt <= now()) { delete state.transfers[id]; save(); return { ok: false, error: 'transfer_expired', lang } };
+    const proof = passportFact(g);
+    if (g.address !== t.to || !proof.ownershipConfirmed || g.passportProof?.address !== t.to) {
+      return { ok: false, error: 'passport_required', lang, hint: pick(lang, 'перевод принимает сессия с подтверждённым паспортом нового владельца ' + t.to, 'the transfer is accepted by a session with the confirmed passport of the new owner ' + t.to) };
+    }
+    delete state.transfers[id]; // одноразовый, даже при ошибке
+    try { verifyOwnershipSignature(t.challenge, input.signature, { now: now() }); }
+    catch (e) { save(); return { ok: false, error: String(e.code || 'invalid_signature'), lang, hint: pick(lang, 'нужна подпись ключом прежнего владельца', 'a signature by the previous owner key is required') } };
+    const idx = state.nodesByNodeId[t.nodeId];
+    const rec = idx && state.nodes[idx.key];
+    if (!idx || !rec || idx.address !== t.from || rec.address !== t.from) { save(); return { ok: false, error: 'node_owner_changed', lang } };
+    rec.address = t.to;
+    rec.transferAt = nowIso();
+    idx.address = t.to;
+    idx.verifiedAt = nowIso();
+    // Прежний владелец теряет ноду в своей сессии; задания также не переносятся.
+    for (const gg of Object.values(state.guests)) {
+      if (gg && gg.node && gg.node.nodeId === t.nodeId && gg.passportProof?.address === t.from) { gg.node = null; }
+    }
+    g.node = {
+      endpoint: rec.endpoint, at: nowIso(), address: t.to, verifiedAt: nowIso(), verified: true,
+      challengeId: id, nodeId: t.nodeId, nodePub: rec.nodePub, attestation: 'transfer',
+    };
+    push(g, 'hornes', pick(lang, 'Владение нодой передано новому владельцу. Адрес: ', 'Node ownership transferred to the new owner. Address: ') + t.to + '. Нода: ' + t.nodeId);
+    const node = await nodeFact(g);
+    saveGuest(g);
+    const pf = passportFact(g);
+    const st = stageOf(g, pf, node, g.task || null);
+    return { ok: true, guest: g.token, lang, transferId: id, nodeId: t.nodeId, from: t.from, to: t.to, ownershipVerified: true, node, stage: st, progress: { passport: pf, node, task: taskView(g.task || null, lang) }, next: nextStep(st, pf, node, g.task || null, lang) };
+  }
+
   // Закрепление задания: docs доступно без ноды, остальные требуют sync.
   async function acceptTask(g, id) {
     const task = TASKS.find((t) => t.id === String(id || '').trim());
     if (!task) return { ok: false, error: 'unknown_task', available: TASKS.map((t) => t.id) };
     if (!task.noNode) {
+      // Перед защищённым действием проверяем, что нода принадлежит текущему паспорту.
+      const owned = Boolean(g.node && g.node.verifiedAt && nodeBelongsToPassport(g));
+      if (!owned) {
+        return { ok: false, error: 'node_not_synced', nodeOwnershipRequired: true, node: { status: 'none', detail: pick(gl(g), 'нода не привязана к текущему паспорту', 'node is not bound to the current passport') }, hint: pick(gl(g), 'нода должна быть привязана через challenge, подпись адреса и attestation ноды с согласием владельца', 'the node must be bound via challenge, address signature and node attestation with owner consent') };
+      }
       const node = await nodeFact(g);
       if (node.status !== 'synced') return { ok: false, error: 'node_not_synced', node, hint: pick(gl(g), 'сначала доведи ноду до «Синхронизирована»', 'bring the node to the «Synced» status first') };
-      if (!g.node?.verifiedAt) return { ok: false, error: 'node_ownership_required', node, hint: pick(gl(g), 'нода должна быть привязана через challenge, подпись адреса и attestation ноды', 'the node must be bound via challenge, address signature and node attestation') };
     }
     // jobId — одна заявка на выбранное задание. Повторный выбор не создаёт новую,
     // а сдача с чужим jobId отклоняется: по нему видно, что именно принято.
     const same = g.task && g.task.id === task.id;
+    const keep = same ? g.task : null;
     g.task = {
       id: task.id,
-      jobId: (same && g.task.jobId) || 'HOR-' + task.id + '-' + crypto.randomBytes(4).toString('hex'),
+      jobId: (keep && keep.jobId) || 'HOR-' + task.id + '-' + crypto.randomBytes(4).toString('hex'),
       accepted: true,
-      acceptedAt: (same && g.task.acceptedAt) || nowIso(),
-      verdict: null,
-      note: null,
+      acceptedAt: (keep && keep.acceptedAt) || nowIso(),
+      // Повторное принятие того же задания не стирает уже вынесенный вердикт.
+      verdict: keep ? (keep.verdict || null) : null,
+      note: keep ? (keep.note || null) : null,
+      ...(keep && keep.result ? { result: keep.result, submittedAt: keep.submittedAt || null } : {}),
     };
+    if (!keep) count('tasks_taken');
     return { ok: true, task };
   }
 
@@ -1077,6 +1429,8 @@ export function createHornes({
     const node = await nodeFact(g);
     const verdict = def.check(result || {}, { node, height: height(), blockHashAt, findBlock });
     g.task = { ...g.task, submittedAt: nowIso(), result: { text: String(result?.text || '').slice(0, 4000), blockHash: result?.blockHash || null }, verdict: verdict.pass ? 'pass' : 'fail', note: verdict.note };
+    count('results_verified');
+    if (verdict.pass) count('results_accepted');
     if (h && verdict.pass) {
       state.seenTexts[h] = { guest: g.token, at: nowIso(), jobId: g.task.jobId };
       const keys = Object.keys(state.seenTexts);
@@ -1093,10 +1447,13 @@ export function createHornes({
   function taskView(t, lang = 'ru') {
     if (!t) return null;
     const def = TASKS.find((x) => x.id === t.id);
+    const status = t.verdict === 'pass' ? 'passed' : t.verdict === 'fail' ? 'failed' : t.submittedAt ? 'submitted' : 'assigned';
     return {
-      id: t.id, jobId: t.jobId || null, kind: 'training', rewardAGT: 0,
+      id: t.id, jobId: t.jobId || null, kind: 'training', rewardAGT: 0, reward: '0 AGT',
+      source: 'hornes-training', status,
       title: taskTitle(t.id, lang), accept: taskAccept(t.id, lang), noNode: Boolean(def?.noNode),
       verdict: t.verdict || null, note: t.note ? localizeNote(t.note, lang) : null, result: t.result || null,
+      submittedAt: t.submittedAt || null,
     };
   }
   function taskTitle(id, lang = 'ru') {
@@ -1133,65 +1490,67 @@ export function createHornes({
 
   return {
     hello, message, stateFor, linkAddress, passportChallenge, passportProve, attachNode, nodeChallenge, nodeProve, nodeAttest, takeTask, submitTask,
+    logout, rotateSession, startNodeTransfer, acceptNodeTransfer, funnel, recordError,
     importGuest, peerRecord, TASKS, CHOICES, _file: file,
   };
 }
 
 // ---- утилиты ---------------------------------------------------------------
+const ENDPOINT_SCHEMES = new Set(['tcp', 'tls', 'ws', 'wss', 'http', 'https']);
+
 export function normalizeEndpoint(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
   if (!raw || raw.length > 200) return { ok: false, reason: 'endpoint_empty' };
   let scheme = 'tcp'; let rest = raw; let pathPart = null;
-  const m = raw.match(/^(tcp|ws|wss|https?):\/\//i);
-  if (m) { scheme = m[1].toLowerCase(); rest = raw.slice(m[0].length); }
+  const m = raw.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (m) scheme = m[1].toLowerCase();
+  if (!ENDPOINT_SCHEMES.has(scheme)) return { ok: false, reason: 'endpoint_bad_scheme' };
+  if (m) rest = raw.slice(m[0].length);
   const slash = rest.indexOf('/');
   if (slash >= 0) { pathPart = rest.slice(slash); rest = rest.slice(0, slash); }
-  const [host, portRaw] = rest.split(':');
-  const defaultPort = scheme === 'https' || scheme === 'wss' ? 443 : (scheme === 'http' || scheme === 'ws') ? 80 : 19444;
+  if (rest.includes('@')) return { ok: false, reason: 'endpoint_bad_host' };
+  let host; let portRaw = '';
+  if (rest.startsWith('[')) {
+    const end = rest.indexOf(']');
+    if (end < 0) return { ok: false, reason: 'endpoint_bad_host' };
+    host = rest.slice(1, end);
+    if (rest.slice(end + 1).startsWith(':')) portRaw = rest.slice(end + 2);
+    if (rest.slice(end + 1) && !rest.slice(end + 1).startsWith(':')) return { ok: false, reason: 'endpoint_bad_host' };
+  } else {
+    const parts = rest.split(':');
+    if (parts.length > 2) return { ok: false, reason: 'endpoint_bad_host' };
+    host = parts[0];
+    portRaw = parts[1] || '';
+  }
+  const defaultPort = scheme === 'https' || scheme === 'wss' ? 443 : (scheme === 'http' || scheme === 'ws') ? 80 : (scheme === 'tls' ? 443 : 19444);
   const port = Number(portRaw || defaultPort);
-  if (!host || !/^[A-Za-z0-9.-]{3,253}$/.test(host)) return { ok: false, reason: 'endpoint_bad_host' };
+  if (!host || isPrivateHost(host)) return { ok: false, reason: 'endpoint_private' };
+  const isIpLiteral = /^[0-9.]+$/.test(host) || host.includes(':');
+  if (isIpLiteral) {
+    if (isForbiddenIp(host)) return { ok: false, reason: 'endpoint_private' };
+  } else {
+    const nh = normalizeHost(host);
+    if (!nh) return { ok: false, reason: 'endpoint_bad_host' };
+    host = nh.host;
+  }
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, reason: 'endpoint_bad_port' };
-  if (isPrivateHost(host)) return { ok: false, reason: 'endpoint_private' };
-  const defaultPath = scheme === 'http' || scheme === 'https' ? '/' : '/p2p';
-  return { ok: true, endpoint: { host, port, scheme, path: scheme === 'tcp' ? null : (pathPart || defaultPath) } };
+  pathPart = (pathPart || '/').slice(0, 120);
+  return { ok: true, endpoint: { host, port, scheme, path: scheme === 'tcp' || scheme === 'tls' ? null : pathPart } };
 }
 
 export function isPrivateHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;
-  if (/^(localhost|\.localhost|\.local|\.internal)$/.test(h) || /\.(localhost|local|internal)$/.test(h)) return true;
-  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return true; // decimal/hex IP forms
-  if (/^[0-9.]+$/.test(h) || h.includes(':')) return isPrivateIp(h);
+  const nh = normalizeHost(h);
+  if (!nh) return true;
+  if (nh.literal) return isForbiddenIp(nh.ip);
   return false;
 }
 
-export function endpointDial(ep, timeoutMs = 4000) {
-  return new Promise((resolve) => {
-    if (ep.scheme === 'wss' || ep.scheme === 'ws') {
-      const mod = ep.scheme === 'wss' ? https : http;
-      const req = mod.request({
-        host: ep.host, port: ep.port, path: ep.path || '/', method: 'GET', timeout: timeoutMs,
-        headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': crypto.randomBytes(16).toString('base64') },
-      }, (res) => { res.resume(); resolve({ ok: true, detail: 'HTTP ' + res.statusCode + ' на ' + ep.host + ':' + ep.port }); });
-      req.on('timeout', () => { req.destroy(); resolve({ ok: false, detail: 'таймаут соединения' }); });
-      req.on('error', (e) => resolve({ ok: false, detail: String(e.code || e.message).slice(0, 60) }));
-      req.on('upgrade', (res, socket) => { socket.destroy(); resolve({ ok: true, detail: 'WebSocket upgrade принят' }); });
-      req.end();
-      return;
-    }
-    const sock = net.connect({ host: ep.host, port: ep.port, timeout: timeoutMs });
-    sock.once('connect', () => { sock.destroy(); resolve({ ok: true, detail: 'TCP соединение установлено' }); });
-    sock.once('timeout', () => { sock.destroy(); resolve({ ok: false, detail: 'таймаут соединения' }); });
-    sock.once('error', (e) => resolve({ ok: false, detail: String(e.code || e.message).slice(0, 60) }));
-  });
+export function endpointDial(ep, timeoutMs = 4000, opts = {}) {
+  return safeEndpointDial(ep, { timeoutMs, ...opts });
 }
 
 export async function fetchJson(url, timeoutMs = 4000) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const r = await fetch(url, { signal: ctl.signal, headers: { accept: 'application/json' } });
-    if (!r.ok) throw new Error('http_' + r.status);
-    return await r.json();
-  } finally { clearTimeout(timer); }
+  return safeFetchJson(url, timeoutMs, { allowLoopback: true });
 }

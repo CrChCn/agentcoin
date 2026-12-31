@@ -69,10 +69,10 @@ test('http review: EN ошибки и прямые вызовы без повт�
   assert.equal(take.body.task.title, 'Improve the entry documentation');
   assert.equal(take.body.task.accept[0], '600–4000 characters');
   // Смена языка в активной сессии через state?lang=.
-  const st = await fetch(base + '/hornes/state?guest=' + guest + '&lang=ru').then((r) => r.json());
+  const st = await fetch(base + '/hornes/state?lang=ru', { headers: { 'x-hornes-guest': guest } }).then((r) => r.json());
   assert.equal(st.lang, 'ru');
   assert.equal(st.progress.task.title, 'Улучшить документацию входа');
-  const stEn = await fetch(base + '/hornes/state?guest=' + guest + '&lang=en').then((r) => r.json());
+  const stEn = await fetch(base + '/hornes/state?lang=en', { headers: { authorization: 'Bearer ' + guest } }).then((r) => r.json());
   assert.equal(stEn.lang, 'en');
   assert.equal(stEn.progress.task.title, 'Improve the entry documentation');
 });

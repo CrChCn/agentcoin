@@ -112,7 +112,7 @@ test('review: смена endpoint только после нового attestati
   const noRep = await hornes.nodeChallenge(h.guest, { endpoint: 'https://node-b.example.com:443', address: kp.address, pub: kp.pub });
   const fail = await hornes.nodeProve(h.guest, { challengeId: noRep.challengeId, endpoint: 'https://node-b.example.com:443', signature: sign(noRep.message, kp.privateKey) });
   assert.equal(fail.ok, false);
-  assert.ok(['address_already_bound', 'guest_already_bound'].includes(fail.error));
+  assert.ok(['address_already_bound', 'guest_already_bound', 'node_already_bound'].includes(fail.error));
   const withRep = await hornes.nodeChallenge(h.guest, { endpoint: 'https://node-b.example.com:443', address: kp.address, pub: kp.pub, replace: true });
   const ok2 = await hornes.nodeProve(h.guest, { challengeId: withRep.challengeId, endpoint: 'https://node-b.example.com:443', signature: sign(withRep.message, kp.privateKey) });
   assert.equal(ok2.ok, true);

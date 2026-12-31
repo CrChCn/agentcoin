@@ -73,7 +73,7 @@ test('сессия, начатая на одной ноде, продолжае�
     assert.equal(push.status, 200);
     assert.equal(push.body.imported, true);
 
-    const stateB = await fetch(b.url + '/hornes/state?guest=' + guest);
+    const stateB = await fetch(b.url + '/hornes/state', { headers: { 'x-hornes-guest': guest } });
     assert.equal(stateB.status, 200);
     const stateBody = await stateB.json();
     assert.equal(stateBody.stage, msgA.body.stage, 'этап на резерве совпадает');
@@ -92,7 +92,7 @@ test('неизвестный ключ подтягивается с соседа
   // B знает A как соседа — ровно то, что появляется после переключения трафика.
   const b = await startNode({ peerUrl: a.url, name: 'standby' });
   try {
-    const before = await fetch(b.url + '/hornes/state?guest=' + guest);
+    const before = await fetch(b.url + '/hornes/state', { headers: { 'x-hornes-guest': guest } });
     assert.equal(before.status, 200, 'состояние доступно до битвы: резерв подтянул сессию сам');
     const msgB = await post(b.url, '/hornes/message', { guest, text: 'А дальше что?' });
     assert.equal(msgB.status, 200, 'разговор не обрывается guest_unknown');
@@ -108,9 +108,10 @@ test('чужой ключ канала получает 401, а старая к�
     const denied = await post(b.url, '/hornes/_peer/guest', { record: { token: 'a'.repeat(48) } }, 'wrong-key');
     assert.equal(denied.status, 401);
 
-    const fresh = { token: 'b'.repeat(48), createdAt: '2026-12-08T00:00:00.000Z', updatedAt: '2026-12-08T00:05:00.000Z', messages: [{ role: 'guest', text: 'новая', at: '2026-12-08T00:05:00.000Z' }] };
+    const now = Date.now();
+    const fresh = { token: 'b'.repeat(48), createdAt: new Date(now - 60000).toISOString(), updatedAt: new Date(now - 10000).toISOString(), lastSeen: new Date(now - 10000).toISOString(), messages: [{ role: 'guest', text: 'новая', at: new Date(now - 10000).toISOString() }] };
     assert.equal(b.hornes.importGuest(fresh), true);
-    const old = { ...fresh, updatedAt: '2026-12-08T00:01:00.000Z', messages: [{ role: 'guest', text: 'старая', at: '2026-12-08T00:01:00.000Z' }] };
+    const old = { ...fresh, updatedAt: new Date(now - 30000).toISOString(), lastSeen: new Date(now - 30000).toISOString(), messages: [{ role: 'guest', text: 'старая', at: new Date(now - 30000).toISOString() }] };
     assert.equal(b.hornes.importGuest(old), false, 'более старая запись отклонена');
     assert.equal(b.hornes.peerRecord(fresh.token).messages[0].text, 'новая');
   } finally {

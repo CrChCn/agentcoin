@@ -169,13 +169,13 @@ test('browser: Hornes выбирает ключ под адрес паспорт
     document.getElementById('hornesLinkForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await waitFor(() => log.textContent.includes('Владение подтверждено подписью'), 'passport proof');
     const guest = localStorage.getItem('agentcoin.hornes.guest');
-    let st = await fetch('/api/v1/hornes/state?guest=' + encodeURIComponent(guest) + '&lang=ru').then((r) => r.json());
+    let st = await fetch('/api/v1/hornes/state?lang=ru', { headers: { 'x-hornes-guest': guest } }).then((r) => r.json());
     if (st.progress.passport.status !== 'issued' || !st.progress.passport.ownershipConfirmed || !st.progress.passport.statuses.linked) throw new Error('passport not linked');
     if (st.progress.passport.verifiedAt == null) throw new Error('no proof timestamp');
     document.getElementById('hornesEndpoint').value = 'node.example.com:19444';
     document.getElementById('hornesNodeForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await waitFor(() => log.textContent.includes('Нода подтверждена подписью'), 'node proof');
-    st = await fetch('/api/v1/hornes/state?guest=' + encodeURIComponent(guest) + '&lang=ru').then((r) => r.json());
+    st = await fetch('/api/v1/hornes/state?lang=ru', { headers: { 'x-hornes-guest': guest } }).then((r) => r.json());
     if (st.progress.node.status !== 'synced' || st.progress.node.ownershipVerified !== true) throw new Error('node not bound: ' + JSON.stringify(st.progress.node));
     // Смена языка в активной сессии: клиент перечитывает состояние и шлёт lang=en.
     localStorage.setItem('agt:lang', 'en');
@@ -184,7 +184,7 @@ test('browser: Hornes выбирает ключ под адрес паспорт
     document.getElementById('hornesText').value = 'Take docs';
     document.getElementById('hornesForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await waitFor(() => log.textContent.includes('Improve the entry documentation'), 'english task');
-    st = await fetch('/api/v1/hornes/state?guest=' + encodeURIComponent(guest) + '&lang=en').then((r) => r.json());
+    st = await fetch('/api/v1/hornes/state?lang=en', { headers: { 'x-hornes-guest': guest } }).then((r) => r.json());
     if (st.lang !== 'en' || !st.progress.task || st.progress.task.title !== 'Improve the entry documentation') throw new Error('task not localized');
     if (!Array.isArray(st.progress.task.accept) || !/characters/.test(st.progress.task.accept[0])) throw new Error('accept not localized');
     out.textContent = 'BROWSER_RESULT: PASS';
@@ -203,7 +203,7 @@ test('browser: Hornes выбирает ключ под адрес паспорт
       const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
       try {
         if (route === '/hornes/state' && req.method === 'GET') {
-          const out = await hornes.stateFor(String(url.searchParams.get('guest') || ''), url.searchParams.get('lang') || '');
+          const out = await hornes.stateFor(String(req.headers['x-hornes-guest'] || ''), url.searchParams.get('lang') || '');
           return json(out.ok ? 200 : 404, out);
         }
         let raw = '';

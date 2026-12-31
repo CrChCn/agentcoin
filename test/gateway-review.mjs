@@ -261,7 +261,7 @@ async function testJournalAndReceipt() {
     assert.ok(rec.requestHash && rec.requestHash.length === 64, 'request hash stored');
     assert.ok(rec.authorizationId && rec.paymentId, 'authorizationId and paymentId stored separately');
     assert.equal(rec.authorizationSignatureHash, rec.authorizationSignatureHash.toLowerCase());
-    assert.ok(Array.isArray(rec.stateHistory) && rec.stateHistory.map(x => x.state).join('>') === 'CREATED>VERIFIED>PREPARED>SETTLEMENT_PENDING>SETTLED>DELIVERY_PENDING>DELIVERED', rec.stateHistory.map(x => x.state).join('>'));
+    assert.ok(Array.isArray(rec.stateHistory) && rec.stateHistory.map(x => x.state).join('>') === 'CREATED>VERIFIED>PREPARED>SETTLEMENT_PENDING>USDC_CONFIRMING>SETTLED>DELIVERY_PENDING>DELIVERED', rec.stateHistory.map(x => x.state).join('>'));
 
     // Квитанция: v3, keyId, доверенный реестр, пересчёт resultHash.
     const gw = h.gw1.gw;

@@ -1240,6 +1240,24 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       return res.end(txt);
     } catch { return json(res, 404, { error: 'not_found' }); }
   }
+  // Административное представление незавершённых платежей и аварийные переключатели
+  // (RELEASE-GATE P0-6). Только админ-плоскость: ключи и платёжные авторизации не отдаются.
+  if (p === '/admin/gateway/pending' && req.method === 'GET') {
+    if (!(adminByToken || adminLocal)) return json(res, 403, { ok: false, error: 'operator_only', hint: 'петля на сервере или x-admin-token' });
+    return json(res, 200, gateway.adminOperations());
+  }
+  if (p === '/admin/gateway/controls') {
+    if (!(adminByToken || adminLocal)) return json(res, 403, { ok: false, error: 'operator_only', hint: 'петля на сервере или x-admin-token' });
+    if (req.method === 'GET') return json(res, 200, { ok: true, controls: gateway.getControls(), coordinator: gateway.coordinatorStatus() });
+    if (req.method === 'POST') {
+      const patch = await body(req).catch(() => null);
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return json(res, 400, { ok: false, error: 'invalid_json' });
+      const controls = gateway.setControls(patch);
+      console.log('[gateway] admin controls: ' + JSON.stringify(controls.paused));
+      return json(res, 200, { ok: true, controls, coordinator: gateway.coordinatorStatus() });
+    }
+    return json(res, 405, { ok: false, error: 'method_not_allowed' });
+  }
   if (await gateway.handle(req, res, url, p, { ip: _ip })) return;
   if (await gatewayMcpHttp.handle(req, res, p)) return;
   if (await gatewayA2AHttp.handle(req, res, url, p)) return;

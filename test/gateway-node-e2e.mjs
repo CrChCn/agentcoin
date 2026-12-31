@@ -26,9 +26,44 @@ const freePort = async () => {
 };
 function sign(priv, msg) { return crypto.sign(null, Buffer.from(msg, 'utf8'), priv).toString('hex'); }
 
-let child = null, facServer = null;
+let child = null, facServer = null, rpcServer = null;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agw-node-e2e-'));
+// Локальная заглушка Base JSON-RPC для обязательной проверки финальности USDC (RELEASE-GATE).
+const baseRpc = { auths: new Map(), blockHash: '0x' + 'ab'.repeat(32) };
 try {
+  const pad = (a) => '0x' + '0'.repeat(24) + String(a).toLowerCase().slice(2);
+  const keccak = await import('../tools/keccak256.mjs').then(m => m.keccak256);
+  const AUTH_TOPIC = '0x' + keccak('AuthorizationUsed(address,bytes32)');
+  const TRANSFER_TOPIC = '0x' + keccak('Transfer(address,address,uint256)');
+  const usdc = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+  rpcServer = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    const sendRpc = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result })); };
+    const method = body.method, params = body.params || [];
+    if (method === 'eth_chainId') return sendRpc('0x2105');
+    if (method === 'eth_call') return sendRpc('0x' + '1'.padStart(64, '0'));
+    if (method === 'eth_getBlockByNumber') {
+      const latest = params[0] === 'latest';
+      return sendRpc({ number: latest ? '0x65' : '0x64', hash: baseRpc.blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
+    }
+    if (method === 'eth_getLogs') return sendRpc([]);
+    if (method === 'eth_getTransactionReceipt') {
+      const tx = String(params[0] || '').toLowerCase();
+      let a = null, nonce = null;
+      for (const [n, v] of baseRpc.auths) if (v.tx === tx) { a = v; nonce = n; break; }
+      if (!a) return sendRpc(null);
+      const value = '0x' + BigInt(a.amount).toString(16).padStart(64, '0');
+      return sendRpc({ status: '0x1', blockNumber: '0x64', blockHash: baseRpc.blockHash, transactionHash: tx,
+        logs: [
+          { address: usdc, topics: [AUTH_TOPIC, pad(a.from), nonce], data: '0x' },
+          { address: usdc, topics: [TRANSFER_TOPIC, pad(a.from), pad(a.to)], data: value },
+        ] });
+    }
+    sendRpc(null);
+  });
+  rpcServer.listen(0, '127.0.0.1'); await once(rpcServer, 'listening');
+  const rpcPort = rpcServer.address().port;
   // Заглушка facilitator: проверяет только форму и возвращает успех.
   facServer = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
@@ -36,7 +71,11 @@ try {
     const auth = body && body.paymentPayload && body.paymentPayload.payload && body.paymentPayload.payload.authorization;
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.url === '/verify') return res.end(JSON.stringify(auth ? { isValid: true, payer: auth.from } : { isValid: false, invalidReason: 'bad' }));
-    if (req.url === '/settle') return res.end(JSON.stringify(auth ? { success: true, payer: auth.from, transaction: '0x' + 'cd'.repeat(32), network: 'eip155:8453' } : { success: false, errorReason: 'bad', transaction: '', network: 'eip155:8453' }));
+    if (req.url === '/settle') {
+      const tx = '0x' + crypto.createHash('sha256').update('e2e-tx|' + String(auth && auth.nonce || '')).digest('hex');
+      if (auth) baseRpc.auths.set(String(auth.nonce).toLowerCase(), { tx, from: auth.from, to: auth.to, amount: String(auth.value) });
+      return res.end(JSON.stringify(auth ? { success: true, payer: auth.from, transaction: tx, network: 'eip155:8453' } : { success: false, errorReason: 'bad', transaction: '', network: 'eip155:8453' }));
+    }
     res.end('{}');
   });
   facServer.listen(0, '127.0.0.1'); await once(facServer, 'listening');
@@ -53,6 +92,7 @@ try {
       AGT_PEER_GOSSIP: '0', AGT_A2A_PUBLIC: '0', PUBLIC_URL: 'http://127.0.0.1:' + port,
       AGT_X402_ENABLED: '1', AGT_X402_PAYTO: '0x' + '12'.repeat(20), AGT_X402_NETWORK: 'eip155:8453',
       AGT_X402_FACILITATOR_URL: 'http://127.0.0.1:' + facPort,
+      AGT_X402_RPC_URL: 'http://127.0.0.1:' + rpcPort, AGT_X402_CONFIRMATIONS: '2',
       AGT_SALE_ADDRESS: 'AGT' + '12'.repeat(20),
     },
   });
@@ -257,5 +297,6 @@ try {
 } finally {
   if (child && child.exitCode === null) { const done = once(child, 'exit'); child.kill(); await Promise.race([done, sleep(3000)]); }
   if (facServer) { facServer.close(); }
+  if (rpcServer) { rpcServer.close(); }
   fs.rmSync(root, { recursive: true, force: true });
 }

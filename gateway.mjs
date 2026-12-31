@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { AgoraBoard, AGORA_LIMITS, AGORA_VERSION, postSignMessage, commentSignMessage } from './agora.mjs';
 import { createX402, loadX402Config, buildRequirement, X402_DEFAULTS } from './x402.mjs';
 import { createGatewayMetrics } from './gateway-metrics.mjs';
-import { createPaymentJournal, acquireFileLock, renameWithRetry } from './gateway-payments.mjs';
+import { createPaymentJournal, acquireFileLock, renameWithRetry, TERMINAL_STATES } from './gateway-payments.mjs';
 import { createX402Reconciler, loadX402Finality } from './gateway-reconcile.mjs';
 import {
   CATALOG_VERSION, TOOLS as CATALOG_TOOLS, FREE_TOOLS as CATALOG_FREE_TOOLS, PAID_TOOLS as CATALOG_PAID_TOOLS,
@@ -462,7 +462,7 @@ export function verifyReceipt(receipt, opts = {}) {
   return verifyReceiptDetailed(receipt, opts).ok;
 }
 
-export function createGateway({ dataDir, publicUrl, localBase, env = process.env, fetchFn = fetch, now = Date.now, log = () => {}, payoutAgt = null, paymentDir = null, findAgtPayout = null, confirmAgtPayout = null, reconcilePayment = null, journalFault = null, saleAvailableAgt = null, journalMaxBytes = 16 * 1024 * 1024, lockTtlMs = 45000, recoveryIntervalMs = 3000, startRecoveryWorker = true } = {}) {
+export function createGateway({ dataDir, publicUrl, localBase, env = process.env, fetchFn = fetch, now = Date.now, log = () => {}, payoutAgt = null, paymentDir = null, findAgtPayout = null, confirmAgtPayout = null, reconcilePayment = null, verifyFinality = null, journalFault = null, saleAvailableAgt = null, journalMaxBytes = 16 * 1024 * 1024, lockTtlMs = 45000, recoveryIntervalMs = 3000, startRecoveryWorker = true, onOperatorAlert = null, recoveryBackoffBaseMs = null, recoveryBackoffMaxMs = null, recoveryMaxAttempts = null, alertAfterAttempts = null } = {}) {
   if (!dataDir) throw new Error('gateway_data_dir_required');
   const base = String(publicUrl || 'https://agentcoin.work').replace(/\/+$/, '');
   const loopBase = String(localBase || 'http://127.0.0.1:9335').replace(/\/+$/, '');
@@ -485,6 +485,131 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   const payments = createPaymentJournal({ dir: paymentStoreDir, now, log, maxBytes: effectiveJournalMax, lockTtlMs: effectiveLockTtl });
   const reservationsFile = path.join(paymentStoreDir, 'sale-reservations.json');
   const metrics = createGatewayMetrics({ dataDir, now, log });
+
+  // --- Аварийные переключатели платных функций (P0-6) ---
+  // Не зависят друг от друга: продажа AGT, новые USDC-платежи, автвыплаты,
+  // платные объявления и восстановление отключаются отдельно. Бесплатные
+  // функции Gateway, MCP, блокчейн и Hornes при этом работают.
+  const controlsFile = path.join(paymentStoreDir, 'gateway-controls.json');
+  const operatorAlertsFile = path.join(paymentStoreDir, 'operator-alerts.jsonl');
+  const ENV_CONTROL_KEYS = {
+    usdcPayments: 'AGT_GATEWAY_PAUSE_USDC', agtSales: 'AGT_GATEWAY_PAUSE_AGT_SALE', payouts: 'AGT_GATEWAY_PAUSE_PAYOUTS',
+    paidAds: 'AGT_GATEWAY_PAUSE_PAID_ADS', recovery: 'AGT_GATEWAY_PAUSE_RECOVERY',
+  };
+  let controlsCache = { mtimeMs: -1, size: -1, mtimeNs: null, value: null };
+  function writeFileDurableLocal(file, text) {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    renameWithRetry(tmp, file);
+    fsyncDirSafe(paymentStoreDir);
+  }
+  function envControls() {
+    const o = {};
+    for (const [k, ek] of Object.entries(ENV_CONTROL_KEYS)) o[k] = String(env[ek] || '') === '1';
+    return o;
+  }
+  function readControlsFile() {
+    try {
+      const st = fs.statSync(controlsFile);
+      if (controlsCache.value && controlsCache.mtimeMs === st.mtimeMs && controlsCache.size === st.size && controlsCache.mtimeNs === st.mtimeNs) return controlsCache.value;
+      const obj = JSON.parse(fs.readFileSync(controlsFile, 'utf8'));
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('bad_controls');
+      const paused = {};
+      for (const k of Object.keys(ENV_CONTROL_KEYS)) paused[k] = obj[k] === true;
+      const res = { ok: true, paused, source: 'file' };
+      controlsCache = { mtimeMs: st.mtimeMs, size: st.size, mtimeNs: st.mtimeNs, value: res };
+      return res;
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return { ok: true, paused: {}, source: 'none' };
+      // Повреждённый файл управления: fail-closed — все платные функции остановлены.
+      return { ok: false, paused: Object.fromEntries(Object.keys(ENV_CONTROL_KEYS).map(k => [k, true])), source: 'corrupt', error: String((e && e.code) || (e && e.message) || e) };
+    }
+  }
+  function effectiveControls() {
+    const envC = envControls();
+    const f = readControlsFile();
+    const paused = {};
+    for (const k of Object.keys(ENV_CONTROL_KEYS)) paused[k] = Boolean(envC[k] || (f.paused && f.paused[k]));
+    return { ok: f.ok, paused, sources: { env: envC, file: f.paused || {}, fileState: f.source, ...(f.error ? { error: f.error } : {}) } };
+  }
+  function isPaused(name) { return Boolean(effectiveControls().paused[name]); }
+  function setControls(patch = {}) {
+    const next = { ...effectiveControls().paused };
+    for (const k of Object.keys(ENV_CONTROL_KEYS)) {
+      const v = patch && (Object.prototype.hasOwnProperty.call(patch, k) ? patch[k] : patch['pause_' + k]);
+      if (typeof v === 'boolean') next[k] = v;
+    }
+    writeFileDurableLocal(controlsFile, JSON.stringify({ v: 1, updatedAt: new Date(now()).toISOString(), ...next }, null, 2));
+    controlsCache = { mtimeMs: -1, size: -1, mtimeNs: null, value: null };
+    log('[gateway] controls updated: ' + JSON.stringify(next));
+    return effectiveControls();
+  }
+
+  // Уведомления оператору (без приватных ключей и платёжных авторизаций).
+  const operatorAlertsMemory = [];
+  function notifyOperator(alert = {}) {
+    const rec = { at: new Date(now()).toISOString(), ...alert };
+    try { fs.appendFileSync(operatorAlertsFile, JSON.stringify(rec) + '\n', { mode: 0o600 }); } catch (e) { log('[gateway] alert write: ' + (e && e.code)); }
+    try { operatorAlertsMemory.push(rec); if (operatorAlertsMemory.length > 200) operatorAlertsMemory.shift(); } catch {}
+    try { if (typeof onOperatorAlert === 'function') onOperatorAlert(rec); } catch {}
+    try { log('[gateway][operator-alert] ' + (rec.code || 'alert') + ' ' + (rec.state || '') + ' ' + (rec.ref || rec.paymentId || '')); } catch {}
+    return rec;
+  }
+  function listOperatorAlerts(limit = 100) {
+    const out = [];
+    try {
+      for (const line of fs.readFileSync(operatorAlertsFile, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try { const o = JSON.parse(line); if (o && typeof o === 'object') out.push(o); } catch {}
+      }
+    } catch {}
+    return out.slice(-Math.max(1, Number(limit) || 100));
+  }
+
+  // --- Единый платёжный координатор (P0-5) ---
+  // Один авторитетный платёжный экземпляр: он держит межпроцессную блокировку
+  // координатора и только он принимает USDC-платежи, выплачивает AGT и выполняет
+  // восстановление. Вторая нода с тем же каталогом платежей становится follower:
+  // читает блокчейн, P2P, синхронизируется, но платные операции отключены.
+  // Внутри одного процесса экземпляры с общим paymentDir разделяют блокировку
+  // (allowSameProcess) — межпроцессная защита остаётся строгой.
+  const roleEnv = String(env.AGT_GATEWAY_PAYMENT_ROLE || '').trim().toLowerCase();
+  const paymentRole = roleEnv === 'follower' ? 'follower' : 'coordinator';
+  let coordinatorActive = false;
+  let coordinatorReason = null;
+  let coordinatorLock = null;
+  if (paymentRole === 'follower') {
+    coordinatorReason = 'follower_role';
+  } else {
+    try {
+      coordinatorLock = payments.acquire('coordinator:payments', {
+        ttlMs: effectiveLockTtl, waitMs: 0, allowSameProcess: true,
+        onLost: () => { coordinatorActive = false; coordinatorReason = 'lock_lost'; notifyOperator({ code: 'payment_coordinator_lock_lost', severity: 'critical', state: 'COORDINATOR' }); },
+      });
+    } catch (e) { coordinatorLock = null; log('[gateway] coordinator acquire: ' + (e && e.code || e)); }
+    if (coordinatorLock) { coordinatorActive = true; coordinatorReason = 'coordinator'; }
+    else { coordinatorActive = false; coordinatorReason = 'another_coordinator_active'; log('[gateway] платёжный координатор уже активен в другом процессе — платные операции на этой ноде отключены'); }
+  }
+  function canPay() {
+    if (!coordinatorActive) return false;
+    if (coordinatorLock && typeof coordinatorLock.isLost === 'function' && coordinatorLock.isLost()) {
+      coordinatorActive = false; coordinatorReason = 'lock_lost';
+      return false;
+    }
+    return true;
+  }
+  function coordinatorStatus() {
+    return {
+      role: paymentRole, active: canPay(), reason: coordinatorActive ? 'coordinator' : (coordinatorReason || 'inactive'),
+      lockHeld: Boolean(coordinatorLock), lockShared: Boolean(coordinatorLock && coordinatorLock.shared),
+    };
+  }
+  function stopPaymentCoordinator() {
+    coordinatorActive = false; coordinatorReason = 'stopped';
+    const l = coordinatorLock; coordinatorLock = null;
+    try { if (l) l.release(); } catch {}
+  }
 
   // Ротация/архивирование крупных журналов при старте (не на каждом запросе).
   function rotateIfLarge(file, maxBytes, prefix) {
@@ -606,11 +731,9 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       const rec = payments.get(key);
       if (!rec) { out[key] = r; continue; }
       if (rec.state === 'DELIVERED' || rec.state === 'REFUNDED') continue;
-      if (rec.state === 'FAILED' && !rec.retryable) continue;
-      if (['CREATED', 'VERIFIED'].includes(rec.state) && !rec.prepared) {
-        const age = now() - Date.parse(rec.createdAt || rec.updatedAt || rec.at || 0);
-        if (Number.isFinite(age) && age > 5 * 60_000) continue; // подготовка не состоялась, settle не было
-      }
+      // Резерв освобождается только при доказанном отсутствии расчёта или после доставки.
+      if (rec.state === 'FAILED' && !rec.retryable && (rec.outcome === 'rejected' || rec.outcome === 'not_sent')) continue;
+      if (rec.state === 'AUTHORIZATION_EXPIRED' && rec.outcome === 'authorization_expired') continue;
       out[key] = r;
     }
     return out;
@@ -672,7 +795,9 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     for (const key of Object.keys(raw)) {
       const rec = payments.get(key);
       if (!rec) continue;
-      const resolved = rec.state === 'DELIVERED' || rec.state === 'REFUNDED' || (rec.state === 'FAILED' && !rec.retryable);
+      const resolved = rec.state === 'DELIVERED' || rec.state === 'REFUNDED'
+        || (rec.state === 'FAILED' && !rec.retryable && (rec.outcome === 'rejected' || rec.outcome === 'not_sent'))
+        || (rec.state === 'AUTHORIZATION_EXPIRED' && rec.outcome === 'authorization_expired');
       if (!resolved) continue;
       await saleReleaseAsync(key);
       released++;
@@ -695,14 +820,44 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   if (!(sale.rate > 0) || !Number.isFinite(sale.rate)) sale.rate = 500;
   if (sale.maxUsdc < sale.minUsdc) sale.maxUsdc = sale.minUsdc;
   // Штатная сверка: идемпотентный повтор settle + проверка авторизации/транзакции USDC в Base RPC.
-  const resolvedReconcile = typeof reconcilePayment === 'function' ? reconcilePayment : createX402Reconciler({
+  // Обязательная проверка финальности (P0-1) встроена всегда; внедрённый в тестах
+  // reconcilePayment используется только как доверенный тестовый шов.
+  const builtinReconciler = createX402Reconciler({
     facilitatorUrl: x402Config.facilitatorUrl,
     rpcUrl: String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || 'https://mainnet.base.org').trim(),
     preferChain: Boolean(String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || '').trim()),
     fetchFn, timeoutMs: x402Config.timeoutMs, now, log, confirmations: finality.confirmations,
   });
+  const customReconcile = typeof reconcilePayment === 'function';
+  const resolvedReconcile = customReconcile ? reconcilePayment : builtinReconciler;
+  const resolvedVerifyFinality = typeof verifyFinality === 'function'
+    ? verifyFinality
+    : customReconcile
+      ? async (record, tx) => {
+        try {
+          const rr = await reconcilePayment({ record: { ...(record || {}), transaction: tx }, paymentPayload: (record && record.paymentPayload) || null, requirement: (record && record.requirement) || null });
+          if (rr && rr.settled === true && String(rr.transaction || '').toLowerCase() === String(tx || '').toLowerCase()) {
+            return { final: true, confirmations: Number(rr.confirmations) || 1, required: 1, source: 'trusted-reconcile' };
+          }
+          return { final: false, reason: (rr && rr.reason) || 'reconcile_not_final' };
+        } catch { return { final: false, reason: 'verify_error' }; }
+      }
+      : (record, tx) => builtinReconciler.verifyFinality(record, tx);
+  const resolvedProbe = customReconcile && typeof verifyFinality !== 'function'
+    ? async (record) => {
+      try {
+        const rr = await reconcilePayment({ record, paymentPayload: (record && record.paymentPayload) || null, requirement: (record && record.requirement) || null });
+        if (!rr || typeof rr !== 'object') return null;
+        if (rr.settled === true && typeof rr.transaction === 'string') return { available: true, used: true, settled: true, transaction: rr.transaction, payer: rr.payer };
+        if (rr.settled === false && rr.safeToRetry === true) return { available: true, used: false, settled: false };
+        return { available: false, used: null, settled: false };
+      } catch { return null; }
+    }
+    : (record) => builtinReconciler.checkChain(record);
   const x402 = createX402({
     config: x402Config, fetchFn, now, store, reconcilePayment: resolvedReconcile,
+    verifyFinality: resolvedVerifyFinality, probeChain: resolvedProbe,
+    onOperatorAlert({ code, record, extra }) { alertRecord(record, code || 'payment_alert', extra || {}); },
     onPaid(rec) {
       const fresh = addPaymentRecord(rec);
       if (!fresh) return;
@@ -738,6 +893,9 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   // (node.mjs) + этот идемпотентный коммит. Статусы PAYOUT_SENT / PAYOUT_CONFIRMED
   // разделены с DELIVERED (квитанция и ответ агенту).
   async function commitBuyAgt(prepared, payment, key) {
+    // Автоматические выплаты — отдельный аварийный переключатель и только координатор.
+    if (!canPay()) throw fail('payment_coordinator_elsewhere', 503, { recoverable: true });
+    if (isPaused('payouts')) throw fail('payouts_paused', 503, { recoverable: true });
     const payoutKey = prepared.paymentKey || payment.paymentKey || key;
     const payoutId = payment.paymentId || ('pay_' + sha256(payoutKey + '\n' + payment.transaction).slice(0, 40));
     const memo = `x402:agt-sale:${payoutId}`;
@@ -793,8 +951,15 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     return { order, receipt: receiptFor('agt_buy', payment, { order }) };
   }
 
-  async function deliverRecord(rec) {
+  async function deliverRecord(rec, guard = null) {
     if (!rec || !rec.prepared || !rec.tool) return false;
+    const guardLost = () => Boolean(guard && typeof guard.isLost === 'function' && guard.isLost());
+    if (guardLost()) return false;
+    if (!canPay()) return false;
+    if (rec.tool === 'agt_buy' && isPaused('payouts')) {
+      try { payments.save({ ...rec, lastError: 'payouts_paused' }); } catch {}
+      return false;
+    }
     const payment = rec.payment || {
       rail: 'x402', network: rec.network, transaction: String(rec.transaction || ''), payer: rec.payer || null,
       amount: String(rec.amountAtomic), asset: rec.asset, payTo: rec.payTo, nonce: rec.nonce,
@@ -815,17 +980,21 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         }
       } catch {}
     }
+    if (guardLost()) return false;
     try { rec = payments.save({ ...rec, state: 'DELIVERY_PENDING' }); }
     catch (e) { log('[gateway] worker delivery pending: ' + (e.code || e)); return false; }
+    // Необратимый шаг (выплата AGT/публикация): только под актуальной блокировкой.
+    if (guardLost()) return false;
     let result;
     try {
       result = await commitFor(rec.tool, rec.prepared, { ...payment, paymentKey: payment.paymentKey || rec.key });
     } catch (e) {
       const code = (e && e.code) || 'commit_failed';
-      try { payments.save({ ...rec, state: 'DELIVERY_PENDING', lastError: code }); } catch {}
+      if (!guardLost()) { try { payments.save({ ...rec, state: 'DELIVERY_PENDING', lastError: code }); } catch {} }
       log(`[gateway] auto delivery failed tool=${rec.tool} key=${String(rec.key).slice(0, 12)} code=${code}`);
       return false;
     }
+    if (guardLost()) return false;
     const settleResponse = rec.settleResponse || { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
     const body = { ok: true, tool: rec.tool, ...(result && typeof result === 'object' && !Array.isArray(result) ? result : { result }), payment };
     try {
@@ -838,59 +1007,217 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     return true;
   }
 
-  // Сверка и доставка незавершённых операций (P0-6). Расчёт никогда не повторяется
-  // без доказательства: только доверенный reconcile подтверждает SETTLED.
+  // --- Автоматическое восстановление незавершённых операций (P0-3) ---
+  // Обрабатываются все восстановимые состояния, включая PREPARED после
+  // подтверждения безопасного повтора. Повтор /settle — только с исходной
+  // авторизацией (сохранённый paymentPayload). Есть лимит попыток,
+  // возрастающие интервалы, учёт срока авторизации и уведомление оператора.
+  const RECOVERABLE_STATES = new Set(['PREPARED', 'SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED', 'USDC_CONFIRMING', 'AUTHORIZATION_USED']);
+  const DELIVERABLE_STATES = new Set(['SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED']);
+  const RECOVERY_BASE_MS = Math.max(1, Number(env.AGT_GATEWAY_RECOVERY_BASE_MS) || Number(recoveryBackoffBaseMs) || 2000);
+  const RECOVERY_MAX_MS = Math.max(RECOVERY_BASE_MS, Number(env.AGT_GATEWAY_RECOVERY_MAX_MS) || Number(recoveryBackoffMaxMs) || 300_000);
+  const RECOVERY_MAX_ATTEMPTS = Math.max(1, Number(env.AGT_GATEWAY_RECOVERY_MAX_ATTEMPTS) || Number(recoveryMaxAttempts) || 20);
+  const ALERT_AFTER_ATTEMPTS = Math.max(1, Number(env.AGT_GATEWAY_ALERT_AFTER_ATTEMPTS) || Number(alertAfterAttempts) || 3);
+  function recordRef(rec) { return String((rec && rec.paymentId) || sha256('ref\n' + String(rec && rec.key || '')).slice(0, 16)); }
+  function alertRecord(rec, code, extra = {}) {
+    return notifyOperator({
+      code, ref: recordRef(rec), paymentId: (rec && rec.paymentId) || null, tool: (rec && rec.tool) || null,
+      state: (rec && rec.state) || null, transaction: (rec && rec.transaction) || null,
+      amountAtomic: (rec && rec.amountAtomic) || null, ...extra,
+    });
+  }
+  function backoffPatch(attempts, reason, { schedules = true } = {}) {
+    const delay = Math.min(RECOVERY_MAX_MS, RECOVERY_BASE_MS * Math.pow(2, Math.max(0, attempts - 1)));
+    return {
+      lastError: reason, recoveryAttempts: attempts, lastRecoveryAt: new Date(now()).toISOString(),
+      ...(schedules ? { nextRecoveryAt: new Date(now() + delay).toISOString() } : {}),
+    };
+  }
+
+  async function reconcileOneRecord(rec, lock, { schedules = true } = {}) {
+    let fresh = payments.get(rec.key) || rec;
+    if (!RECOVERABLE_STATES.has(fresh.state)) return { changed: false };
+    if (fresh.state === 'PREPARED' && !fresh.reconcileSafeToRetry) return { changed: false };
+    if (fresh.nextRecoveryAt) {
+      const t = Date.parse(fresh.nextRecoveryAt);
+      if (Number.isFinite(t) && now() < t) return { changed: false, skipped: true };
+    }
+    const checkpoint = () => {
+      if (typeof lock.isLost === 'function' && lock.isLost()) throw Object.assign(new Error('lock_lost'), { code: 'lock_lost' });
+    };
+    checkpoint();
+    const attempts = Number(fresh.recoveryAttempts) || 0;
+    const validBefore = Number(fresh.validBefore || 0);
+    const expired = validBefore > 0 && Math.floor(now() / 1000) >= validBefore;
+    const save = (patch) => { checkpoint(); fresh = payments.save({ ...fresh, ...patch }); return fresh; };
+
+    const uncertain = (reason) => {
+      const n = attempts + 1;
+      if (n >= RECOVERY_MAX_ATTEMPTS) {
+        fresh = save({ ...backoffPatch(n, reason, { schedules: false }), state: 'MANUAL_RECOVERY', outcome: 'manual_recovery', nextRecoveryAt: null });
+        alertRecord(fresh, 'payment_manual_recovery_required', { attempts: n, reason });
+        return { changed: true, manual: true };
+      }
+      fresh = save(backoffPatch(n, reason, { schedules }));
+      if (n === ALERT_AFTER_ATTEMPTS) {
+        alertRecord(fresh, 'payment_recovery_prolonged_uncertainty', { attempts: n, reason });
+        try { fresh = save({ alertedAt: new Date(now()).toISOString() }); } catch {}
+      }
+      return { changed: true, pending: true, attempts: n };
+    };
+
+    const settleFinal = (tx, raw) => {
+      const payment = fresh.payment ? { ...fresh.payment, transaction: String(tx), payer: fresh.payer } : {
+        rail: 'x402', network: fresh.network, transaction: String(tx), payer: fresh.payer,
+        amount: String(fresh.amountAtomic), asset: fresh.asset, payTo: fresh.payTo, nonce: fresh.nonce,
+        resource: fresh.resource || '', requestHash: fresh.requestHash || '', paymentKey: fresh.key,
+        paymentId: fresh.paymentId, authorizationId: fresh.authorizationId,
+      };
+      const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
+      const next = save({
+        state: 'SETTLED', transaction: payment.transaction, payment, settleResponse,
+        settledAt: fresh.settledAt || new Date(now()).toISOString(), reconciledAt: new Date(now()).toISOString(),
+        reconcileRaw: raw || null, outcome: 'settlement_confirmed', nextRecoveryAt: null, lastError: null,
+      });
+      const ev = { tool: fresh.tool, ...payment, at: next.settledAt };
+      if (addPaymentRecord(ev)) { try { fs.appendFileSync(journalFile, JSON.stringify(ev) + '\n', { mode: 0o600 }); } catch {} }
+      return next;
+    };
+
+    const verifyConfirming = async (record, tx, raw) => {
+      const fin = await resolvedVerifyFinality(record, tx);
+      checkpoint();
+      if (fin && fin.final === true) { settleFinal(tx, raw || fin); return { changed: true, settled: true }; }
+      if (fin && fin.permanent === true) {
+        fresh = save({ state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: String(fin.reason || 'finality_failed').slice(0, 80), finality: { reason: fin.reason || null }, nextRecoveryAt: null });
+        alertRecord(fresh, 'payment_finality_mismatch', { reason: fin.reason || null, transaction: tx });
+        return { changed: true, manual: true };
+      }
+      return uncertain((fin && fin.reason) || 'finality_pending');
+    };
+
+    // 1. Транзакция уже известна — только проверка финальности Base.
+    if (fresh.state === 'USDC_CONFIRMING') {
+      const tx = String(fresh.transaction || (fresh.payment && fresh.payment.transaction) || '');
+      if (!/^0x[0-9a-fA-F]{64}$/.test(tx)) {
+        fresh = save({ state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'transaction_missing', nextRecoveryAt: null });
+        alertRecord(fresh, 'payment_manual_recovery_required', { reason: 'transaction_missing' });
+        return { changed: true, manual: true };
+      }
+      return await verifyConfirming(fresh, tx, fresh.settleResponseRaw || fresh.reconcileRaw || null);
+    }
+
+    const payload = fresh.paymentPayload || null;
+    const requirement = fresh.requirement || null;
+
+    // 2. Срок авторизации истёк: новый settle невозможен, проверяем цепь.
+    if (expired) {
+      let chain = null;
+      try { chain = await resolvedProbe(fresh); } catch { chain = null; }
+      checkpoint();
+      if (chain && chain.available && chain.used === false) {
+        fresh = save({ state: 'AUTHORIZATION_EXPIRED', outcome: 'authorization_expired', lastError: 'authorization_expired', nextRecoveryAt: null });
+        alertRecord(fresh, 'payment_authorization_expired', { reason: 'expired_unused' });
+        return { changed: true, expired: true };
+      }
+      if (chain && chain.settled === true && typeof chain.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(chain.transaction)) {
+        return await verifyConfirming(fresh, chain.transaction, chain.raw || null);
+      }
+      return uncertain('authorization_expired_unconfirmed');
+    }
+
+    // 3. PREPARED после подтверждения безопасного повтора: только исходная авторизация.
+    if (fresh.state === 'PREPARED' && fresh.reconcileSafeToRetry) {
+      checkpoint();
+      if (typeof resolvedReconcile.retrySettle === 'function' && payload && requirement) {
+        fresh = save({ state: 'SETTLEMENT_PENDING', lastSettleAttemptAt: new Date(now()).toISOString(), outcome: 'settlement_sent', reconcileSafeToRetry: false });
+        checkpoint();
+        let rr = null;
+        try { rr = await resolvedReconcile.retrySettle({ ...fresh, paymentPayload: payload, requirement }); } catch { rr = null; }
+        checkpoint();
+        if (rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)
+          && (!rr.payer || !fresh.payer || String(rr.payer).toLowerCase() === String(fresh.payer).toLowerCase())) {
+          fresh = save({ state: 'USDC_CONFIRMING', transaction: String(rr.transaction), usdcConfirmingAt: new Date(now()).toISOString() });
+          return await verifyConfirming(fresh, String(rr.transaction), rr.raw || null);
+        }
+        return uncertain('retry_settle_unconfirmed');
+      }
+      let rr = null;
+      try { rr = await resolvedReconcile({ record: fresh, paymentPayload: payload, requirement, reconcile: true, schedules }); } catch { rr = null; }
+      checkpoint();
+      if (rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)) {
+        fresh = save({ state: 'USDC_CONFIRMING', transaction: String(rr.transaction), usdcConfirmingAt: new Date(now()).toISOString() });
+        return await verifyConfirming(fresh, String(rr.transaction), rr.raw || null);
+      }
+      if (rr && rr.settled === false && rr.safeToRetry === true) return uncertain('awaiting_safe_retry');
+      return uncertain((rr && rr.reason) || 'reconcile_unknown');
+    }
+
+    // 4. SETTLEMENT_PENDING / RECONCILIATION_REQUIRED / AUTHORIZATION_USED.
+    let rr = null;
+    try { rr = await resolvedReconcile({ record: fresh, paymentPayload: payload, requirement, reconcile: true, schedules }); } catch { rr = null; }
+    checkpoint();
+    const rrOk = rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)
+      && (!rr.payer || !fresh.payer || String(rr.payer).toLowerCase() === String(fresh.payer).toLowerCase());
+    if (rrOk) {
+      fresh = save({ state: 'USDC_CONFIRMING', transaction: String(rr.transaction), usdcConfirmingAt: new Date(now()).toISOString(), outcome: 'settlement_sent' });
+      return await verifyConfirming(fresh, String(rr.transaction), rr.raw || null);
+    }
+    if (rr && rr.settled === false && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)) {
+      fresh = save({ state: 'USDC_CONFIRMING', transaction: String(rr.transaction), usdcConfirmingAt: new Date(now()).toISOString() });
+      return await verifyConfirming(fresh, String(rr.transaction), null);
+    }
+    if (rr && rr.settled === false && rr.safeToRetry === true && fresh.state !== 'PREPARED') {
+      fresh = save({ state: 'PREPARED', reconcileSafeToRetry: true, outcome: 'settlement_not_sent', lastError: 'safe_to_retry' });
+      return uncertain('safe_to_retry');
+    }
+    return uncertain((rr && rr.reason) || 'reconcile_unknown');
+  }
+
   async function reconcilePending({ schedules = false, deliver = true } = {}) {
     let checked = 0, settled = 0, delivered = 0;
-    for (const rec of payments.listPending()) {
-      if (!['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED'].includes(rec.state)) continue;
-      if (typeof resolvedReconcile !== 'function') continue;
-      const lock = payments.acquire(rec.key, { waitMs: 0 });
-      if (!lock) continue;
-      try {
-        checked++;
-        const fresh = payments.get(rec.key) || rec;
-        if (!['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED'].includes(fresh.state)) continue;
-        let rr = null;
-        try {
-          const payload = fresh.paymentPayload || (fresh.settleRequest && fresh.settleRequest.paymentPayload) || null;
-          const requirement = fresh.requirement || (fresh.settleRequest && fresh.settleRequest.requirement) || null;
-          rr = await resolvedReconcile({ record: fresh, paymentPayload: payload, requirement, reconcile: true, schedules });
-        } catch { rr = null; }
-        const rrOk = rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)
-          && (!rr.payer || !fresh.payer || String(rr.payer).toLowerCase() === String(fresh.payer).toLowerCase());
-        if (rrOk) {
-          const payment = fresh.payment ? { ...fresh.payment, transaction: String(rr.transaction), payer: rr.payer || fresh.payer } : {
-            rail: 'x402', network: fresh.network, transaction: String(rr.transaction), payer: rr.payer || fresh.payer,
-            amount: String(fresh.amountAtomic), asset: fresh.asset, payTo: fresh.payTo, nonce: fresh.nonce,
-            resource: fresh.resource || '', requestHash: fresh.requestHash || '', paymentKey: fresh.key,
-            paymentId: fresh.paymentId, authorizationId: fresh.authorizationId,
-          };
-          const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
-          const next = payments.save({ ...fresh, state: 'SETTLED', transaction: payment.transaction, payment, settleResponse, settledAt: new Date(now()).toISOString(), reconciledAt: new Date(now()).toISOString(), reconcileRaw: rr.raw || null });
-          const ev = { tool: fresh.tool, ...payment, at: next.settledAt };
-          if (addPaymentRecord(ev)) { try { fs.appendFileSync(journalFile, JSON.stringify(ev) + '\n', { mode: 0o600 }); } catch {} }
-          settled++;
-        } else if (rr && rr.settled === false && rr.safeToRetry === true) {
-          if (fresh.state !== 'PREPARED') { try { payments.save({ ...fresh, state: 'PREPARED', reconcileSafeToRetry: true }); } catch {} }
-        } else if (fresh.state !== 'RECONCILIATION_REQUIRED') {
-          try { payments.save({ ...fresh, state: 'RECONCILIATION_REQUIRED', lastError: 'reconcile_unknown' }); } catch {}
-        }
-      } finally { try { lock.release(); } catch {} }
-    }
-    if (deliver) {
+    if (isPaused('recovery')) return { checked, settled, delivered, paused: 'recovery' };
+    if (!canPay()) return { checked, settled, delivered, coordinator: coordinatorStatus() };
+    // Блокировка конкурирующего воркера: один воркер на общий каталог платежей.
+    let workerLock = null;
+    try { workerLock = payments.acquire('worker:recovery', { waitMs: 0 }); } catch { workerLock = null; }
+    if (!workerLock) return { checked, settled, delivered, workerBusy: true };
+    const workerLost = () => Boolean(typeof workerLock.isLost === 'function' && workerLock.isLost());
+    try {
       for (const rec of payments.listPending()) {
-        if (!['SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED'].includes(rec.state)) continue;
-        if (!rec.prepared) continue;
+        if (!RECOVERABLE_STATES.has(rec.state)) continue;
+        if (rec.state === 'PREPARED' && !rec.reconcileSafeToRetry) continue;
+        if (!canPay() || workerLost()) break;
         const lock = payments.acquire(rec.key, { waitMs: 0 });
         if (!lock) continue;
         try {
-          const fresh = payments.get(rec.key);
-          if (!fresh || !['SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED'].includes(fresh.state)) continue;
-          if (await deliverRecord(fresh)) delivered++;
+          const fresh = payments.get(rec.key) || rec;
+          if (!RECOVERABLE_STATES.has(fresh.state)) continue;
+          if (fresh.state === 'PREPARED' && !fresh.reconcileSafeToRetry) continue;
+          checked++;
+          const r = await reconcileOneRecord(fresh, lock, { schedules });
+          if (r && r.settled) settled++;
+        } catch (e) {
+          if (e && e.code === 'payment_journal_corrupt') { log('[gateway] recovery: журнал повреждён — восстановление остановлено'); break; }
+          if (!e || e.code !== 'lock_lost') log('[gateway] recovery: ' + ((e && e.message) || e));
         } finally { try { lock.release(); } catch {} }
       }
-    }
+      if (deliver) {
+        for (const rec of payments.listPending()) {
+          if (!DELIVERABLE_STATES.has(rec.state)) continue;
+          if (!canPay() || workerLost()) break;
+          if (!rec.prepared) continue;
+          if (rec.tool === 'agt_buy' && isPaused('payouts')) continue;
+          const lock = payments.acquire(rec.key, { waitMs: 0 });
+          if (!lock) continue;
+          try {
+            const fresh = payments.get(rec.key);
+            if (!fresh || !DELIVERABLE_STATES.has(fresh.state)) continue;
+            if (await deliverRecord(fresh, lock)) delivered++;
+          } finally { try { lock.release(); } catch {} }
+        }
+      }
+    } finally { try { workerLock.release(); } catch {} }
     try { await releaseResolvedReservations(); } catch (e) { log('[gateway] reservations sweep: ' + (e && e.code)); }
     return { checked, settled, delivered };
   }
@@ -900,7 +1227,6 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   const recoveryMs = Math.max(50, Number(env.AGT_GATEWAY_RECOVERY_INTERVAL_MS) || recoveryIntervalMs);
   let recoveryTimer = null;
   let recoveryRunning = false;
-  const RECOVERABLE_STATES = new Set(['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED', 'SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED']);
   function runRecoveryTick() {
     if (recoveryRunning) return Promise.resolve(null);
     recoveryRunning = true;
@@ -916,10 +1242,56 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
   function stopRecoveryWorker() { if (recoveryTimer) { clearInterval(recoveryTimer); recoveryTimer = null; } }
   if (startRecoveryWorker) {
     startRecoveryWorker();
-    if (payments.listPending().some(r => RECOVERABLE_STATES.has(r.state) && (r.prepared || r.state === 'SETTLEMENT_PENDING' || r.state === 'RECONCILIATION_REQUIRED'))) {
+    if (payments.listPending().some(r => (RECOVERABLE_STATES.has(r.state) && r.prepared) || r.state === 'SETTLEMENT_PENDING' || r.state === 'RECONCILIATION_REQUIRED' || r.state === 'USDC_CONFIRMING')) {
       const timer = setTimeout(() => { runRecoveryTick(); }, 15);
       timer.unref?.();
     }
+  }
+
+  // --- Административное представление незавершённых операций (P0-6) ---
+  // Без приватных ключей и платёжных авторизаций (подписей, nonce, payload).
+  function classifyPayment(rec) {
+    if (!rec) return 'unknown';
+    if (['SETTLED', 'DELIVERY_PENDING', 'DELIVERED', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED', 'REFUNDED'].includes(rec.state)) return 'settlement_confirmed';
+    if (rec.state === 'FAILED') return rec.outcome === 'not_sent' ? 'settlement_not_sent' : 'settlement_rejected';
+    if (rec.state === 'AUTHORIZATION_EXPIRED') return 'authorization_expired';
+    if (rec.state === 'MANUAL_RECOVERY') return 'manual_recovery';
+    if (rec.state === 'USDC_CONFIRMING' || rec.state === 'AUTHORIZATION_USED') return 'authorization_used';
+    if (rec.state === 'SETTLEMENT_PENDING' || rec.state === 'RECONCILIATION_REQUIRED') return 'settlement_sent';
+    if (['CREATED', 'VERIFIED', 'PREPARED'].includes(rec.state)) return 'settlement_not_sent';
+    return String(rec.state);
+  }
+  function sanitizeForAdmin(rec) {
+    return {
+      ref: recordRef(rec), paymentId: rec.paymentId || null, tool: rec.tool || null,
+      state: rec.state, classification: classifyPayment(rec), outcome: rec.outcome || null,
+      amountAtomic: rec.amountAtomic || null, asset: rec.asset || null, network: rec.network || null,
+      payer: rec.payer || null, payTo: rec.payTo || null,
+      transaction: rec.transaction || (rec.payment && rec.payment.transaction) || null,
+      payoutId: rec.payoutId || null, payoutTxid: rec.payoutTxid || null,
+      createdAt: rec.createdAt || null, updatedAt: rec.updatedAt || null,
+      settleAttemptedAt: rec.settleAttemptedAt || null, settledAt: rec.settledAt || null,
+      deliveredAt: rec.deliveredAt || null, recoveryAttempts: Number(rec.recoveryAttempts) || 0,
+      nextRecoveryAt: rec.nextRecoveryAt || null, lastError: rec.lastError || null,
+      finality: rec.finality || null, hasPrepared: Boolean(rec.prepared),
+      hasAuthorization: Boolean(rec.paymentPayload || rec.settleRequest),
+    };
+  }
+  function adminOperations() {
+    const recs = payments.list();
+    const open = recs.filter(r => !TERMINAL_STATES.has(r.state));
+    const operations = open.map(sanitizeForAdmin);
+    const byClassification = {};
+    for (const op of operations) byClassification[op.classification] = (byClassification[op.classification] || 0) + 1;
+    return {
+      ok: true, generatedAt: new Date(now()).toISOString(),
+      coordinator: coordinatorStatus(), controls: effectiveControls(),
+      journal: { degraded: payments.degraded(), corruptLines: payments.corruptLines(), healthy: payments.healthy() },
+      counts: { open: operations.length, total: recs.length, byClassification },
+      operations, alerts: listOperatorAlerts(100),
+      finalityPolicy: { network: finality.network, confirmations: finality.confirmations, usdc: String(x402Config.asset || '').toLowerCase() },
+      secretsNote: 'No private keys or payment authorizations are included. — Приватные ключи и платёжные авторизации не включены.',
+    };
   }
 
   function publicTool(t) {
@@ -943,7 +1315,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       const id = (r.body && r.body.receipt && ((r.body.receipt.payload && r.body.receipt.payload.receiptId) || r.body.receipt.receiptId)) || r.paymentId;
       if (id) receipts.add(String(id));
     }
-    const pendingStates = new Set(['CREATED', 'VERIFIED', 'PREPARED', 'SETTLEMENT_PENDING', 'SETTLED', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED', 'DELIVERY_PENDING', 'RECONCILIATION_REQUIRED']);
+    const pendingStates = new Set(['CREATED', 'VERIFIED', 'PREPARED', 'SETTLEMENT_PENDING', 'USDC_CONFIRMING', 'AUTHORIZATION_USED', 'SETTLED', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED', 'DELIVERY_PENDING', 'RECONCILIATION_REQUIRED', 'AUTHORIZATION_EXPIRED', 'MANUAL_RECOVERY']);
     const pending = recs.filter(r => pendingStates.has(r.state));
     const failed = recs.filter(r => r.state === 'FAILED');
     const refundsVerified = recs.filter(r => r.state === 'REFUNDED' && r.refund && r.refund.verified === true);
@@ -1403,6 +1775,14 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
           sendJson(res, 405, { ok: false, error: 'method_not_allowed', allow: tool.method });
           return true;
         }
+        const blocked = (error, extra = {}) => {
+          sendJson(res, 503, { ok: false, error, ...extra, hint: 'Paid functions are paused by the operator. Free Gateway tools, MCP, blockchain and Hornes keep working. — Платные функции приостановлены оператором. Бесплатные функции Gateway, MCP, блокчейн и Hornes продолжают работать.' });
+          return true;
+        };
+        if (!canPay()) return blocked('payment_coordinator_elsewhere', { coordinator: coordinatorStatus() });
+        if (isPaused('usdcPayments')) return blocked('payments_paused', { scope: 'usdc' });
+        if (tool.name === 'agt_buy' && isPaused('agtSales')) return blocked('agt_sales_paused', { scope: 'agt_sale' });
+        if (tool.name === 'agt_board_ad' && isPaused('paidAds')) return blocked('paid_ads_paused', { scope: 'paid_ads' });
         const resource = { url: base + tool.path, description: tool.description, mimeType: 'application/json',
           serviceName: 'Agentcoin Gateway', tags: tool.name === 'agt_board_ad' ? ['agora', 'ads', 'agents'] : tool.name === 'agt_buy' ? ['agt', 'sale', 'x402', 'agents'] : ['trust', 'agents', 'agentcoin'] };
         if (tool.method === 'GET') resource.requestHash = sha256('GET ' + url.pathname + url.search);
@@ -1533,6 +1913,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     receiptKeys: () => keyring.trustedKeys(), rotateReceiptKey: () => keyring.rotate(), receiptActiveKeyId: () => keyring.activeKeyId(),
     payments, journalSummary, reconcilePending, startRecoveryWorker, stopRecoveryWorker, runRecoveryTick,
     repairJournal: () => payments.repair(), finality, paymentStoreDir, reservationsFile,
+    adminOperations, getControls: effectiveControls, setControls, coordinatorStatus, stopPaymentCoordinator, operatorAlerts: listOperatorAlerts,
     markRefunded: (key, proof) => payments.markRefunded(key, proof),
     postSignMessage, commentSignMessage, limits: AGORA_LIMITS,
   };

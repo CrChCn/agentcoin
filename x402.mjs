@@ -150,7 +150,8 @@ function cloneJson(v) {
   catch { return null; }
 }
 
-export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = null, onPaymentFail = null, onReplay = null, onQuote = null, onAttempt = null, store = null, reconcilePayment = null } = {}) {
+export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = null, onPaymentFail = null, onReplay = null, onQuote = null, onAttempt = null, store = null, reconcilePayment = null, verifyFinality = null, probeChain = null, onOperatorAlert = null } = {}) {
+  const notify = (code, record, extra = {}) => { try { if (typeof onOperatorAlert === 'function') onOperatorAlert({ code, record: record || {}, extra }); } catch {} };
   const cfg = config || loadX402Config({});
   const localLocks = new Set();
 
@@ -190,9 +191,46 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
     return null;
   }
 
-  /* charge(): 402 → verify → prepare → settle → commit → 200.
-     prepare() не меняет состояние (кроме безопасного резервирования, отменяемого abort()).
-     commit() вызывается только после успешного расчёта в сети. */
+  const lockLost = (lock) => Boolean(lock && typeof lock.isLost === 'function' && lock.isLost());
+
+  // Обязательная проверка финальности USDC. Без неё платёж не становится SETTLED
+  // и услуга/выплата AGT не выдаётся.
+  async function checkFinality(record, tx) {
+    if (typeof verifyFinality !== 'function') return { final: false, reason: 'finality_verifier_missing', rpcAvailable: false };
+    try {
+      const r = await verifyFinality(record, tx);
+      return r && typeof r === 'object' ? r : { final: false, reason: 'finality_error' };
+    } catch (e) {
+      return { final: false, reason: 'finality_error', detail: String((e && e.message) || e).slice(0, 120) };
+    }
+  }
+
+  async function probeActual(record) {
+    if (typeof probeChain === 'function') {
+      try {
+        const p = await probeChain(record);
+        if (p && typeof p === 'object') return p;
+      } catch { /* неизвестно */ }
+      return null;
+    }
+    if (typeof reconcilePayment === 'function') {
+      try {
+        const rr = await reconcilePayment({ record, paymentPayload: record.paymentPayload, requirement: record.requirement });
+        if (!rr || typeof rr !== 'object') return null;
+        if (rr.settled === true && typeof rr.transaction === 'string') return { available: true, used: true, settled: true, transaction: rr.transaction, payer: rr.payer };
+        if (rr.settled === false && rr.safeToRetry === true) return { available: true, used: false, settled: false };
+        if (rr.settled === false && rr.used === false) return { available: true, used: false, settled: false };
+        if (rr.settled === false && rr.used === true) return { available: true, used: true, settled: false, transaction: rr.transaction || null, pending: Boolean(rr.pending), confirmations: rr.confirmations || 0 };
+        return { available: false, used: null, settled: false };
+      } catch { return null; }
+    }
+    return null;
+  }
+
+  /* charge(): 402 → verify → prepare → SETTLEMENT_PENDING → settle →
+     USDC_CONFIRMING → обязательная проверка финальности в Base → SETTLED →
+     DELIVERY_PENDING → DELIVERED. Ни один путь (запрос, повтор, воркер) не
+     переводит платёж в SETTLED без verifyFinality. */
   async function charge({ req, res, tool, amountAtomic, resource, bazaar, prepare, commit, abort, sendJson, extraHeaders, reconcile }) {
     const runAbort = async (prepared) => { try { if (typeof abort === 'function') await abort(prepared); } catch {} };
     const noteFail = (stage, reason) => { try { if (typeof onPaymentFail === 'function') onPaymentFail({ tool, stage, reason: sanitizeReason(reason || stage), at: nowIso() }); } catch {} };
@@ -204,6 +242,16 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
       const headers = { ...baseHeaders, 'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(body)).toString('base64') };
       return sendJson(res, 402, body, headers);
     };
+
+    function logJournalError(t, stage, e) {
+      try { console.error(`[x402] journal write failed tool=${t} stage=${stage}: ${e && e.code || e}`); } catch {}
+    }
+    function sendReplay(rec) {
+      const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(rec.settleResponse || { success: true, transaction: rec.payment && rec.payment.transaction, network: rec.network || cfg.network })).toString('base64'), 'X-Idempotent-Replay': '1' };
+      try { if (typeof onReplay === 'function') onReplay({ tool, paymentKey: rec.key, paymentId: rec.paymentId, state: rec.state }); } catch {}
+      return sendJson(res, 200, rec.body, headers);
+    }
+
     if (!cfg.enabled) {
       return sendJson(res, 503, { ok: false, error: 'x402_not_configured', hint: 'Enable AGT_X402_ENABLED=1 and set AGT_X402_PAYTO on the node. — Включите AGT_X402_ENABLED=1 и задайте AGT_X402_PAYTO на ноде.' }, baseHeaders);
     }
@@ -229,7 +277,10 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
     if (!lock) {
       return sendJson(res, 409, { ok: false, error: 'payment_in_progress', hint: 'The same payment is being processed; retry with the same PAYMENT-SIGNATURE. — Тот же платёж уже обрабатывается.' }, baseHeaders);
     }
-
+    const sendLockLost = (rec) => sendJson(res, 409, {
+      ok: false, error: 'payment_lock_lost', state: (rec && rec.state) || 'RECOVERING', paymentKey: id.paymentKey,
+      recoverable: true, hint: 'This process lost the payment lock and stopped. Do not pay again; the operation is kept for automatic recovery. — Процесс потерял блокировку платежа и остановился. Не платите заново; операция сохранена для автоматического восстановления.',
+    }, baseHeaders);
     const paymentFromRecord = (rec) => ({
       rail: 'x402', network: rec.network || cfg.network,
       transaction: String(rec.transaction || (rec.settleResponse && rec.settleResponse.transaction) || ''),
@@ -243,7 +294,73 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
       authorizationId: rec.authorizationId || id.authorizationId,
     });
 
-    async function deliver(rec, prepared, payment, stateBefore) {
+    function sendConfirming(rec, payment, finality) {
+      return sendJson(res, 202, {
+        ok: false, error: 'payment_confirming', stage: 'finality', paymentKey: rec.key || id.paymentKey,
+        state: 'USDC_CONFIRMING', recoverable: true,
+        transaction: payment && payment.transaction || null,
+        confirmations: finality && finality.confirmations != null ? finality.confirmations : null,
+        requiredConfirmations: finality && finality.required != null ? finality.required : null,
+        reason: (finality && finality.reason) || 'confirming',
+        hint: 'USDC settlement is sent and waits for Base finality. Do not pay again; the result is delivered automatically. — Расчёт USDC отправлен и ждёт финальности Base. Не платите заново; результат будет доставлен автоматически.',
+      }, baseHeaders);
+    }
+
+    // Финальная проверка USDC_CONFIRMING → SETTLED → доставка.
+    async function verifyAndSettle(rec, prepared, lockRef) {
+      if (lockLost(lockRef)) return sendLockLost(rec);
+      const payment = rec.payment || paymentFromRecord(rec);
+      payment.transaction = String(rec.transaction || payment.transaction || '');
+      if (!/^0x[0-9a-fA-F]{64}$/.test(payment.transaction)) {
+        try { rec = persist({ ...rec, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'transaction_missing' }); } catch {}
+        notify('payment_manual_recovery_required', rec, { reason: 'transaction_missing' });
+        return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', state: 'RECONCILIATION_REQUIRED', paymentKey: rec.key, hint: 'Do not pay again; operator reconciliation is required. — Не платите заново; требуется сверка оператором.' }, baseHeaders);
+      }
+      const fin = await checkFinality(rec, payment.transaction);
+      if (lockLost(lockRef)) return sendLockLost(rec);
+      if (fin && fin.final === true) {
+        const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
+        try {
+          rec = persist({
+            ...rec, state: 'SETTLED', transaction: payment.transaction, payment, settleResponse,
+            settledAt: rec.settledAt || nowIso(), finality: { confirmations: fin.confirmations, required: fin.required, blockNumber: fin.blockNumber, blockHash: fin.blockHash, checks: fin.checks || null },
+            outcome: 'settlement_confirmed', lastError: null,
+          });
+        } catch (e) {
+          logJournalError(tool, 'SETTLED', e);
+          return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'settled', payment, paymentKey: rec.key, state: 'USDC_CONFIRMING', recoverable: true, hint: 'USDC settlement is confirmed. Do not pay again; retry with the same PAYMENT-SIGNATURE. — Расчёт USDC подтверждён; не платите заново.' }, baseHeaders);
+        }
+        try { if (typeof onPaid === 'function') onPaid({ tool, ...payment, at: nowIso() }); } catch {}
+        return await deliver(rec, prepared, payment, 'SETTLED', lockRef);
+      }
+      if (fin && fin.permanent === true) {
+        try { rec = persist({ ...rec, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: sanitizeReason(fin.reason || 'finality_failed'), finality: { reason: fin.reason || null }, nextRecoveryAt: null }); } catch {}
+        noteFail('finality_failed', fin.reason || 'finality_failed');
+        notify('payment_finality_mismatch', rec, { reason: fin.reason || 'finality_failed', transaction: payment.transaction });
+        return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', state: 'RECONCILIATION_REQUIRED', paymentKey: rec.key, transaction: payment.transaction, reason: fin.reason || 'finality_failed', recoverable: true, hint: 'The Base transaction does not match this payment. Do not pay again; operator reconciliation is required. — Транзакция в Base не совпала с платежом. Не платите заново; нужна сверка оператором.' }, baseHeaders);
+      }
+      return sendConfirming(rec, payment, fin);
+    }
+
+    // Сохранение USDC_CONFIRMING и переход к финальной проверке.
+    async function confirmingAndVerify(base, prepared, payment, settleResponseRaw, lockRef) {
+      if (lockLost(lockRef)) return sendLockLost(base);
+      let rec;
+      try {
+        rec = persist({
+          ...base, state: 'USDC_CONFIRMING', transaction: payment.transaction, payment,
+          settleResponse: { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer },
+          settleResponseRaw: settleResponseRaw || null, usdcConfirmingAt: nowIso(), outcome: 'settlement_sent', lastError: null,
+        });
+      } catch (e) {
+        logJournalError(tool, 'USDC_CONFIRMING', e);
+        return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'confirming', payment, paymentKey: base.key, state: 'SETTLEMENT_PENDING', recoverable: true, hint: 'USDC settlement was sent. Do not pay again; keep the transaction hash. — Расчёт USDC отправлен; не платите заново.' }, baseHeaders);
+      }
+      return verifyAndSettle(rec, prepared, lockRef);
+    }
+
+    async function deliver(rec, prepared, payment, stateBefore, lockRef) {
+      if (lockLost(lockRef)) return sendLockLost(rec);
       let current = null;
       try { current = await getRecord(rec.key); } catch {}
       if (current && current.state === 'DELIVERED' && current.body) return sendReplay(current);
@@ -255,36 +372,29 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         logJournalError(tool, 'DELIVERY_PENDING', e);
         return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'delivery_pending', paymentKey: id.paymentKey, payment }, baseHeaders);
       }
+      // Необратимое действие (выплата AGT/публикация): только под действующей блокировкой.
+      if (lockLost(lockRef)) return sendLockLost(rec);
       let final;
       try {
         final = commit ? await commit(prepared, payment) : prepared;
       } catch (e) {
         const code = (e && e.code) || 'commit_failed';
         const status = Number(e && e.status) || 500;
-        try { persist({ ...saved, state: 'DELIVERY_PENDING', lastError: code }); } catch (we) { logJournalError(tool, 'DELIVERY_PENDING', we); }
+        if (!lockLost(lockRef)) { try { persist({ ...saved, state: 'DELIVERY_PENDING', lastError: code }); } catch (we) { logJournalError(tool, 'DELIVERY_PENDING', we); } }
         return sendJson(res, status, { ok: false, error: code, payment, paymentKey: id.paymentKey, state: 'DELIVERY_PENDING', recoverable: true, hint: 'Service is paid and not yet delivered. Retry with the same PAYMENT-SIGNATURE to recover; do not pay again. — Услуга оплачена, но не доставлена. Повторите с тем же PAYMENT-SIGNATURE; платить заново не нужно.' }, baseHeaders);
       }
+      if (lockLost(lockRef)) return sendLockLost(rec);
       const settleResponse = rec.settleResponse || { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
       const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(settleResponse)).toString('base64') };
       const result = final && typeof final === 'object' && !Array.isArray(final) ? final : { result: final };
       const body = { ok: true, tool, ...result, payment };
       try {
-        persist({ ...saved, state: 'DELIVERED', body, settleResponse, payment, deliveredAt: nowIso() });
+        persist({ ...saved, state: 'DELIVERED', body, settleResponse, payment, deliveredAt: nowIso(), outcome: 'delivered' });
       } catch (e) {
         logJournalError(tool, 'DELIVERED', e);
         return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'delivered', payment, paymentKey: id.paymentKey, state: 'DELIVERY_PENDING', recoverable: true }, baseHeaders);
       }
       return sendJson(res, 200, body, headers);
-    }
-
-    function logJournalError(t, stage, e) {
-      try { console.error(`[x402] journal write failed tool=${t} stage=${stage}: ${e && e.code || e}`); } catch {}
-    }
-
-    function sendReplay(rec) {
-      const headers = { ...baseHeaders, 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(rec.settleResponse || { success: true, transaction: rec.payment && rec.payment.transaction, network: rec.network || cfg.network })).toString('base64'), 'X-Idempotent-Replay': '1' };
-      try { if (typeof onReplay === 'function') onReplay({ tool, paymentKey: rec.key, paymentId: rec.paymentId || id.paymentId, state: rec.state }); } catch {}
-      return sendJson(res, 200, rec.body, headers);
     }
 
     try {
@@ -302,10 +412,8 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         if (stored.authorizationId !== id.authorizationId) return conflict('authorization_mismatch');
         // Точное совпадение подписанной авторизации, которую facilitator проверил до settle.
         if (stored.authorizationSignatureHash !== id.authSignatureHash) return conflict('authorization_signature_mismatch');
-        // Для возобновления/повтора срок действия авторизации может быть уже истёк;
-        // подлинность доказывается точным совпадением ранее проверенной подписи.
         if (stored.state === 'FAILED' && !stored.retryable) {
-          return sendJson(res, 402, { ok: false, error: 'payment_previously_failed', errorReason: stored.errorReason || 'failed', paymentKey: stored.key }, baseHeaders);
+          return sendJson(res, 402, { ok: false, error: 'payment_previously_failed', errorReason: stored.errorReason || 'failed', paymentKey: stored.key, state: 'FAILED', outcome: stored.outcome || 'rejected', hint: 'This authorization was finally rejected and USDC was not taken. — Авторизация окончательно отклонена, USDC не списаны.' }, baseHeaders);
         }
         if (stored.state === 'FAILED' && stored.retryable) {
           // Проверка/подготовка не дошли до settle — можно повторить с той же авторизацией.
@@ -321,40 +429,75 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         if (['SETTLED', 'DELIVERY_PENDING', 'PAYOUT_SENT', 'PAYOUT_CONFIRMED'].includes(stored.state)) {
           const payment = stored.payment || paymentFromRecord(stored);
           if (!stored.prepared) {
-            try { persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'prepared_missing' }); } catch {}
-            return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, payment }, baseHeaders);
+            try { persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'prepared_missing' }); } catch {}
+            return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, payment, hint: 'Do not pay again; operator reconciliation is required. — Не платите заново; нужна сверка оператором.' }, baseHeaders);
           }
-          return await deliver(stored, stored.prepared, payment, stored.state);
+          return await deliver(stored, stored.prepared, payment, stored.state, lock);
         }
-        if (stored.state === 'SETTLEMENT_PENDING' || stored.state === 'RECONCILIATION_REQUIRED') {
+        if (stored.state === 'USDC_CONFIRMING') {
+          const prepared = stored.prepared;
+          if (!prepared) {
+            try { persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'prepared_missing' }); } catch {}
+            return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', hint: 'Do not pay again; operator reconciliation is required.' }, baseHeaders);
+          }
+          return await verifyAndSettle(stored, prepared, lock);
+        }
+        if (stored.state === 'AUTHORIZATION_EXPIRED' || stored.state === 'MANUAL_RECOVERY') {
+          return sendJson(res, 409, {
+            ok: false,
+            error: stored.state === 'AUTHORIZATION_EXPIRED' ? 'authorization_expired' : 'payment_manual_recovery_required',
+            state: stored.state, paymentKey: stored.key, transaction: stored.transaction || null,
+            hint: stored.state === 'AUTHORIZATION_EXPIRED'
+              ? 'The authorization expired without USDC settlement. Do not pay again; operator review is required. — Авторизация истекла без расчёта USDC. Не платите заново; нужна проверка оператором.'
+              : 'Payment requires operator recovery. Do not pay again. — Платёж требует ручного восстановления. Не платите заново.',
+          }, baseHeaders);
+        }
+        if (['SETTLEMENT_PENDING', 'RECONCILIATION_REQUIRED', 'AUTHORIZATION_USED'].includes(stored.state)) {
+          const validBefore = Number(stored.validBefore || auth.validBefore || 0);
+          const expired = validBefore > 0 && nowSec >= validBefore;
           const recon = typeof (reconcile || reconcilePayment) === 'function' ? (reconcile || reconcilePayment) : null;
           if (recon) {
             let rr = null;
             try { rr = await recon({ record: stored, paymentPayload, requirement }); } catch (e) { rr = null; }
+            if (lockLost(lock)) return sendLockLost(stored);
             const rrOk = rr && rr.settled === true && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction)
               && (!rr.payer || !stored.payer || String(rr.payer).toLowerCase() === String(stored.payer).toLowerCase());
             if (rrOk) {
               const payment = { ...paymentFromRecord(stored), transaction: String(rr.transaction), payer: rr.payer || stored.payer };
-              const settleResponse = { success: true, transaction: String(rr.transaction), network: payment.network, payer: payment.payer };
-              try {
-                stored = persist({ ...stored, state: 'SETTLED', transaction: payment.transaction, payment, settleResponse, settleResponseRaw: rr.raw || null, settledAt: nowIso() });
-              } catch (e) { logJournalError(tool, 'SETTLED', e); return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'settled', payment, paymentKey: id.paymentKey }, baseHeaders); }
-              try { if (typeof onPaid === 'function') onPaid({ tool, ...payment, at: nowIso() }); } catch {}
-              return await deliver(stored, stored.prepared, payment, 'SETTLED');
+              const prepared = stored.prepared || null;
+              if (!prepared) {
+                try { persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'prepared_missing' }); } catch {}
+                return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', hint: 'Do not pay again.' }, baseHeaders);
+              }
+              return await confirmingAndVerify(stored, prepared, payment, rr.raw || null, lock);
+            }
+            if (rr && rr.settled === false && typeof rr.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(rr.transaction) && stored.prepared) {
+              // Транзакция найдена в цепи, но ещё не финальна: сохраняем и ждём подтверждений.
+              const payment = { ...paymentFromRecord(stored), transaction: String(rr.transaction), payer: rr.payer || stored.payer };
+              return await confirmingAndVerify(stored, stored.prepared, payment, null, lock);
             }
             if (rr && rr.settled === false && rr.safeToRetry === true) {
-              try { stored = persist({ ...stored, state: 'PREPARED', reconcileSafeToRetry: true }); } catch {}
-              // безопасный повтор settle разрешён только явным доверенным reconcile
+              if (expired) {
+                try { stored = persist({ ...stored, state: 'AUTHORIZATION_EXPIRED', outcome: 'authorization_expired', lastError: 'authorization_expired' }); } catch {}
+                return sendJson(res, 409, { ok: false, error: 'authorization_expired', state: 'AUTHORIZATION_EXPIRED', paymentKey: stored.key, hint: 'The authorization expired without USDC settlement. Do not pay again; operator review is required. — Авторизация истекла без расчёта USDC. Не платите заново.' }, baseHeaders);
+              }
+              // Безопасный повтор settle разрешён только явным доверенным reconcile.
+              try { stored = persist({ ...stored, state: 'PREPARED', reconcileSafeToRetry: true, outcome: 'settlement_not_sent' }); } catch {}
             } else {
-              if (stored.state !== 'RECONCILIATION_REQUIRED') { try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settlement_unknown' }); } catch {} }
-              return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', transaction: stored.transaction || null, hint: 'Payment state is being reconciled; do not pay again. — Состояние платежа сверяется; повторно платить не нужно.' }, baseHeaders);
+              if (expired) {
+                // Срок истёк и факт расчёта не подтверждён: не повторяем settle.
+                if (stored.state !== 'RECONCILIATION_REQUIRED') { try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'authorization_expired_unknown' }); } catch {} }
+                return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', hint: 'The authorization expired and settlement is unconfirmed. Do not pay again; operator reconciliation is required. — Авторизация истекла, расчёт не подтверждён. Не платите заново; нужна сверка оператором.' }, baseHeaders);
+              }
+              if (stored.state !== 'RECONCILIATION_REQUIRED') { try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown', lastError: 'settlement_unknown' }); } catch {} }
+              return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', transaction: stored.transaction || null, recoverable: true, hint: 'Payment state is being reconciled; do not pay again. — Состояние платежа сверяется; повторно платить не нужно.' }, baseHeaders);
             }
           } else {
-            if (stored.state !== 'RECONCILIATION_REQUIRED') { try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settlement_unknown' }); } catch {} }
-            return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', transaction: stored.transaction || null, hint: 'The facilitator settlement result is unknown. Do not pay again; the operation is kept for reconciliation. — Результат расчёта неизвестен; повторно платить не нужно.' }, baseHeaders);
+            if (stored.state !== 'RECONCILIATION_REQUIRED') { try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown', lastError: 'settlement_unknown' }); } catch {} }
+            return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', transaction: stored.transaction || null, recoverable: true, hint: 'The facilitator settlement result is unknown. Do not pay again; the operation is kept for reconciliation. — Результат расчёта неизвестен; повторно платить не нужно.' }, baseHeaders);
           }
         }
-        // VERIFIED/PREPARED/CREATED — продолжаем с сохранённого этапа.
+        // VERIFIED/PREPARED/CREATED/FAILED(retryable) — продолжаем с сохранённого этапа.
       } else {
         // Новая операция требует действующей авторизации.
         const full = validatePaymentPayload(paymentPayload, requirement, nowSec);
@@ -363,6 +506,7 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
           key: id.paymentKey, state: 'CREATED', tool, amountAtomic: String(amountAtomic),
           payTo: cfg.payTo, asset: cfg.asset, network: cfg.network,
           payer: id.payer, payee: id.payTo, nonce: id.nonce,
+          validAfter: String(auth.validAfter), validBefore: String(auth.validBefore),
           requestHash, resource: resource && resource.url ? String(resource.url) : '',
           authorizationId: id.authorizationId, authorizationSignatureHash: id.authSignatureHash, paymentId: id.paymentId,
           createdAt: nowIso(),
@@ -377,25 +521,27 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         let vr;
         try { vr = await facilitatorPost('/verify', verifyReq); }
         catch (e) {
+          if (lockLost(lock)) return sendLockLost(stored);
           noteFail('verify_unavailable', e.message);
-          try { stored = persist({ ...stored, state: 'FAILED', retryable: true, errorReason: 'verify_unavailable' }); } catch {}
+          try { stored = persist({ ...stored, state: 'FAILED', retryable: true, outcome: 'not_sent', errorReason: 'verify_unavailable' }); } catch {}
           return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'verify', detail: String(e.message || e).slice(0, 160), retryable: true }, baseHeaders);
         }
+        if (lockLost(lock)) return sendLockLost(stored);
         if (!vr.ok) {
           if (vr.status >= 400 && vr.status < 500) {
             const reason = (vr.json && (vr.json.invalidReason || vr.json.error)) || 'invalid';
             noteFail('verify_rejected', reason);
-            try { persist({ ...stored, state: 'FAILED', retryable: false, errorReason: reason }); } catch {}
+            try { persist({ ...stored, state: 'FAILED', retryable: false, outcome: 'rejected', errorReason: reason }); } catch {}
             return send402(`payment rejected: ${reason}`, reason);
           }
           noteFail('verify_failed', 'upstream_' + vr.status);
-          try { persist({ ...stored, state: 'FAILED', retryable: true, errorReason: 'upstream_' + vr.status }); } catch {}
+          try { persist({ ...stored, state: 'FAILED', retryable: true, outcome: 'not_sent', errorReason: 'upstream_' + vr.status }); } catch {}
           return sendJson(res, 502, { ok: false, error: 'facilitator_verify_failed', upstreamStatus: vr.status, retryable: true }, baseHeaders);
         }
         if (!vr.json || vr.json.isValid !== true) {
           const reason = vr.json && (vr.json.invalidReason || vr.json.errorReason || vr.json.error);
           noteFail('verify_invalid', reason || 'rejected');
-          try { persist({ ...stored, state: 'FAILED', retryable: false, errorReason: sanitizeReason(reason || 'rejected') }); } catch {}
+          try { persist({ ...stored, state: 'FAILED', retryable: false, outcome: 'rejected', errorReason: sanitizeReason(reason || 'rejected') }); } catch {}
           return send402(`payment invalid: ${reason || 'rejected'}`, reason);
         }
         try { stored = persist({ ...stored, state: 'VERIFIED', verified: true, verifyResponse: vr.json, verifiedAt: nowIso() }); }
@@ -408,51 +554,81 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         try { prepared = await prepare({ paymentPayload, requirement, paymentKey: stored.key, record: stored }); }
         catch (e) {
           await runAbort(null);
+          if (lockLost(lock)) return sendLockLost(stored);
           const status = Number(e && e.status) || 400;
           const code = (e && e.code) || 'bad_request';
-          try { persist({ ...stored, state: 'FAILED', retryable: status >= 500, errorReason: code }); } catch {}
+          try { persist({ ...stored, state: 'FAILED', retryable: status >= 500, outcome: 'not_sent', errorReason: code }); } catch {}
           return sendJson(res, status, { ok: false, error: code, ...(e && e.max ? { max: e.max } : {}), ...(e && e.scope ? { scope: e.scope } : {}), ...(e && e.retryAfterSec ? { retryAfterSec: e.retryAfterSec } : {}), ...(e && e.available !== undefined ? { available: e.available } : {}) }, baseHeaders);
         }
-        try { stored = persist({ ...stored, state: 'PREPARED', prepared: cloneJson(prepared), preparedAt: nowIso() }); }
+        if (lockLost(lock)) return sendLockLost(stored);
+        try { stored = persist({ ...stored, state: 'PREPARED', prepared: cloneJson(prepared), preparedAt: nowIso(), outcome: 'settlement_not_sent' }); }
         catch (e) { await runAbort(prepared); logJournalError(tool, 'PREPARED', e); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'prepared' }, baseHeaders); }
       }
 
       // 3. Расчёт в сети: SETTLEMENT_PENDING фиксируется ДО необратимого /settle.
+      // Истёкшая авторизация не может быть использована для нового settle.
+      const validBefore = Number(stored.validBefore || auth.validBefore || 0);
+      if (validBefore > 0 && nowSec >= validBefore) {
+        // Срок истёк до отправки settle: расчёт не отправлялся, USDC не списаны.
+        try { stored = persist({ ...stored, state: 'AUTHORIZATION_EXPIRED', outcome: 'authorization_expired', lastError: 'authorization_expired', nextRecoveryAt: null }); } catch {}
+        notify('payment_authorization_expired', stored, { reason: 'expired_before_settlement' });
+        await runAbort(prepared);
+        return sendJson(res, 409, { ok: false, error: 'authorization_expired', state: 'AUTHORIZATION_EXPIRED', paymentKey: stored.key, hint: 'The authorization expired before settlement; USDC was not taken and no AGT was paid. — Авторизация истекла до расчёта; USDC не списаны.' }, baseHeaders);
+      }
       const settleReq = { x402Version: 2, paymentPayload, paymentRequirements: requirement };
       if (stored.state === 'RECONCILIATION_REQUIRED' && !stored.reconcileSafeToRetry) {
-        return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED' }, baseHeaders);
+        return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', hint: 'Do not pay again.' }, baseHeaders);
       }
-      if (stored.reconcileSafeToRetry) {
-        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: stored.settleAttemptedAt || nowIso(), lastSettleAttemptAt: nowIso(), paymentPayload, requirement, reconcileSafeToRetry: false }); }
-        catch (e) { await runAbort(prepared); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'settlement_pending' }, baseHeaders); }
-      } else {
-        try { stored = persist({ ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: stored.settleAttemptedAt || nowIso(), lastSettleAttemptAt: nowIso(), paymentPayload, requirement }); }
-        catch (e) { await runAbort(prepared); logJournalError(tool, 'SETTLEMENT_PENDING', e); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'settlement_pending' }, baseHeaders); }
-      }
+      if (lockLost(lock)) return sendLockLost(stored);
+      try {
+        stored = persist({
+          ...stored, state: 'SETTLEMENT_PENDING', settleAttemptedAt: stored.settleAttemptedAt || nowIso(), lastSettleAttemptAt: nowIso(),
+          paymentPayload, requirement, outcome: 'settlement_sent',
+          ...(stored.reconcileSafeToRetry ? { reconcileSafeToRetry: false } : {}),
+        });
+      } catch (e) { await runAbort(prepared); logJournalError(tool, 'SETTLEMENT_PENDING', e); return sendJson(res, 503, { ok: false, error: 'payment_journal_unavailable', stage: 'settlement_pending' }, baseHeaders); }
+      if (lockLost(lock)) return sendLockLost(stored);
       let sr;
       try { sr = await facilitatorPost('/settle', settleReq); }
       catch (e) {
+        if (lockLost(lock)) return sendLockLost(stored);
         noteFail('settle_unavailable', e.message);
-        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settle_uncertain', uncertain: true, lastSettleAt: nowIso() }); } catch {}
+        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown', lastError: 'settle_uncertain', uncertain: true, lastSettleAt: nowIso() }); } catch {}
         return sendJson(res, 502, { ok: false, error: 'facilitator_unavailable', stage: 'settle', detail: String(e.message || e).slice(0, 160), paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement result is unknown. The payment is kept for automatic reconciliation; do not pay again. — Результат расчёта неизвестен; платёж сохранён для автоматической сверки, не платите заново.' }, baseHeaders);
       }
+      if (lockLost(lock)) return sendLockLost(stored);
       const settled = sr.json;
       const uncertainStatus = sr.status >= 500 || sr.status === 408 || sr.status === 429 || sr.status === 0;
       const settledOk = sr.ok && settled && settled.success === true && typeof settled.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(settled.transaction);
       if (!settledOk) {
         // HTTP 500/502/503/504, обрыв, таймаут или нечитаемый ответ после /settle —
-        // результат неопределён: НЕ FAILED, а RECONCILIATION_REQUIRED без повторной оплаты.
+        // результат не определён: НЕ FAILED, а RECONCILIATION_REQUIRED без повторной оплаты.
         if (uncertainStatus || !settled || typeof settled !== 'object') {
           noteFail('settle_uncertain', 'upstream_' + sr.status);
-          try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settle_uncertain', detail: 'upstream_' + sr.status, lastSettleAt: nowIso() }); } catch {}
+          try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown', lastError: 'settle_uncertain', detail: 'upstream_' + sr.status, lastSettleAt: nowIso() }); } catch {}
           return sendJson(res, sr.status >= 500 ? 502 : 503, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', upstreamStatus: sr.status, paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement result is unknown. The payment is kept for automatic reconciliation; do not pay again. — Результат расчёта неизвестен; платёж сохранён для автоматической сверки, не платите заново.' }, baseHeaders);
         }
-        // Явный отказ 4xx: расчёт не выполнен.
-        await runAbort(prepared);
+        // Явный отказ (HTTP 4xx или success:false). НЕ считать его доказательством
+        // отсутствия расчёта: проверить фактическое состояние в цепи.
         const reason = (settled && (settled.errorReason || settled.errorMessage || settled.error)) || (`upstream_${sr.status}`);
-        noteFail('settle_failed', reason);
-        try { persist({ ...stored, state: 'FAILED', retryable: false, errorReason: sanitizeReason(reason) }); } catch {}
-        return send402(`settlement failed: ${reason}`, reason);
+        const probe = await probeActual(stored);
+        if (lockLost(lock)) return sendLockLost(stored);
+        if (probe && probe.settled === true && typeof probe.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(probe.transaction)) {
+          // Расчёт фактически выполнен, несмотря на HTTP-ошибку.
+          const payment = { ...paymentFromRecord(stored), transaction: String(probe.transaction), payer: probe.payer || stored.payer };
+          return await confirmingAndVerify(stored, prepared, payment, settled, lock);
+        }
+        if (probe && probe.available === true && probe.used === false) {
+          // Цепь подтвердила: авторизация не использована, расчёта нет.
+          await runAbort(prepared);
+          noteFail('settle_rejected', reason);
+          try { persist({ ...stored, state: 'FAILED', retryable: false, outcome: 'rejected', errorReason: sanitizeReason(reason), upstreamStatus: sr.status }); } catch {}
+          return sendJson(res, 402, { ok: false, error: 'settlement_failed', errorReason: sanitizeReason(reason), paymentKey: stored.key, state: 'FAILED', outcome: 'rejected', hint: 'USDC settlement was rejected and the authorization was not used. — Расчёт USDC отклонён, авторизация не использована.' }, baseHeaders);
+        }
+        // Состояние платежа в цепи не подтверждено — сохраняем неопределённость.
+        noteFail('settle_uncertain', 'verify_state_' + sr.status);
+        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown', lastError: 'settlement_unknown_after_' + sr.status, detail: sanitizeReason(reason), lastSettleAt: nowIso() }); } catch {}
+        return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', upstreamStatus: sr.status, paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'The facilitator returned an error, but the payment state is not confirmed. Do not pay again; the operation is kept for reconciliation. — Фасилитатор вернул ошибку, но состояние платежа не подтверждено. Не платите заново; операция сохранена для сверки.' }, baseHeaders);
       }
       // Проверяем соответствие получателя, плательщика, актива, сети и суммы.
       const payerOk = !settled.payer || String(settled.payer).toLowerCase() === String(auth.from || '').toLowerCase();
@@ -462,9 +638,11 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
       const payToOk = !settled.payTo || String(settled.payTo).toLowerCase() === String(cfg.payTo).toLowerCase();
       if (!(payerOk && networkOk && amountOk && assetOk && payToOk)) {
         noteFail('settle_mismatch', 'settlement_mismatch');
-        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', lastError: 'settlement_mismatch', lastSettleAt: nowIso() }); } catch {}
+        try { stored = persist({ ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'settlement_mismatch', lastSettleAt: nowIso(), nextRecoveryAt: null }); } catch {}
+        notify('payment_finality_mismatch', stored, { reason: 'settlement_mismatch', transaction: String(settled.transaction || '') });
         return sendJson(res, 502, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'Settlement response does not match the payment; automatic reconciliation is required. Do not pay again. — Ответ расчёта не совпал с платежом; нужна сверка, не платите заново.' }, baseHeaders);
       }
+      // Успешный ответ фасилитатора — ещё не финальность: USDC_CONFIRMING → проверка Base.
       const payment = {
         rail: 'x402', network: settled.network || cfg.network,
         transaction: String(settled.transaction), payer: settled.payer || auth.from,
@@ -474,15 +652,7 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         requestHash: stored.requestHash || '',
         paymentKey: stored.key, paymentId: stored.paymentId, authorizationId: stored.authorizationId,
       };
-      const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
-      try {
-        stored = persist({ ...stored, state: 'SETTLED', transaction: payment.transaction, payment, settleResponse, settledAt: nowIso() });
-      } catch (e) {
-        logJournalError(tool, 'SETTLED', e);
-        return sendJson(res, 500, { ok: false, error: 'payment_journal_write_failed', stage: 'settled', payment, paymentKey: stored.key, state: 'SETTLEMENT_PENDING', hint: 'USDC settlement was performed. Keep the transaction and retry with the same PAYMENT-SIGNATURE; do not pay again. — Расчёт USDC выполнен; сохраните транзакцию и повторите с тем же PAYMENT-SIGNATURE.' }, baseHeaders);
-      }
-      try { if (typeof onPaid === 'function') onPaid({ tool, ...payment, at: nowIso() }); } catch {}
-      return await deliver(stored, prepared, payment, 'SETTLED');
+      return await confirmingAndVerify(stored, prepared, payment, settled, lock);
     } finally {
       try { lock.release(); } catch {}
     }

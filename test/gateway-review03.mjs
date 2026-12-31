@@ -374,10 +374,12 @@ async function testThreeProcesses() {
       pay(g3.port, 'GET', TRUST_PATH, undefined, payload),
     ]);
     const ok = rs.filter(r => r.status === 200);
-    const busy = rs.filter(r => r.status === 409);
-    assert.ok(ok.length >= 1, rs.map(r => r.status + ':' + r.text.slice(0, 80)).join(' | '));
+    const busy = rs.filter(r => r.status === 409 || r.status === 503);
+    // Единый платёжный координатор (RELEASE-GATE P0-5): платёж принимает только один
+    // процесс-координатор; остальные отказывают и не отправляют settle.
+    assert.equal(ok.length, 1, rs.map(r => r.status + ':' + r.text.slice(0, 80)).join(' | '));
     assert.equal(ok.length + busy.length, 3, rs.map(r => r.status).join(','));
-    for (const r of busy) assert.equal(r.json.error, 'payment_in_progress');
+    for (const r of busy) assert.ok(['payment_in_progress', 'payment_coordinator_elsewhere'].includes(r.json.error), r.text.slice(0, 120));
     assert.equal(w.fac.settle, 1, 'three independent processes settle once');
     const j = createPaymentJournal({ dir: path.join(w.dir, 'gateway'), log: () => {} });
     const recs = j.list().filter(r => r.key);

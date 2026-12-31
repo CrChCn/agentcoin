@@ -20,6 +20,8 @@ export const PAYMENT_STATES = Object.freeze({
   VERIFIED: 'VERIFIED',
   PREPARED: 'PREPARED',
   SETTLEMENT_PENDING: 'SETTLEMENT_PENDING',
+  USDC_CONFIRMING: 'USDC_CONFIRMING',
+  AUTHORIZATION_USED: 'AUTHORIZATION_USED',
   SETTLED: 'SETTLED',
   PAYOUT_SENT: 'PAYOUT_SENT',
   PAYOUT_CONFIRMED: 'PAYOUT_CONFIRMED',
@@ -27,6 +29,8 @@ export const PAYMENT_STATES = Object.freeze({
   DELIVERED: 'DELIVERED',
   FAILED: 'FAILED',
   RECONCILIATION_REQUIRED: 'RECONCILIATION_REQUIRED',
+  AUTHORIZATION_EXPIRED: 'AUTHORIZATION_EXPIRED',
+  MANUAL_RECOVERY: 'MANUAL_RECOVERY',
   REFUNDED: 'REFUNDED',
 });
 
@@ -39,6 +43,11 @@ export const TERMINAL_STATES = new Set([
 const MAX_JOURNAL_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_LOCK_TTL_MS = 45_000;
 const REAP_LOCK_STALE_MS = 5000;
+// Повреждённый (нечитаемый) lock-файл считается брошенным после короткой паузы:
+// за это время владелец успевает записать JSON после атомарного open('wx').
+const CORRUPT_LOCK_GRACE_MS = 300;
+// Внутрипроцессные держатели блокировки координатора (allowSameProcess).
+const sameProcessLocks = new Map();
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -80,7 +89,7 @@ function writeFileDurable(file, text, mode = 0o600) {
 // отдельной reap-блокировкой и только если её содержимое всё ещё просрочено.
 // release() удаляет файл только если владелец совпадает.
 export function acquireFileLock(lockFile, {
-  key = '', ttlMs = DEFAULT_LOCK_TTL_MS, waitMs = 0, renewMs = null, now = Date.now, log = () => {}, onLost = null,
+  key = '', ttlMs = DEFAULT_LOCK_TTL_MS, waitMs = 0, renewMs = null, now = Date.now, log = () => {}, onLost = null, allowSameProcess = false,
 } = {}) {
   ensureDir(path.dirname(lockFile));
   const owner = `${process.pid}:${os.hostname()}:${crypto.randomUUID()}`;
@@ -125,26 +134,39 @@ export function acquireFileLock(lockFile, {
     if (info.host === os.hostname() && info.pid && !pidAlive(info.pid)) return true;
     return false;
   };
+  // Повреждённый lock-файл (пустой или не JSON): снимаем только после короткой паузы,
+  // чтобы не отобрать блокировку у процесса, который ещё пишет её содержимое.
+  const corruptGrace = CORRUPT_LOCK_GRACE_MS;
+  const corruptLockStale = () => {
+    let text = null;
+    try { text = fs.readFileSync(lockFile, 'utf8'); } catch { return false; }
+    if (text === null) return false;
+    const parsed = parseLock(text);
+    if (parsed) return false;
+    try {
+      const st = fs.statSync(lockFile);
+      return now() - st.mtimeMs > corruptGrace;
+    } catch { return false; }
+  };
   function reapIfExpired() {
     const cur = readLock();
     if (!cur) {
-      try {
-        const st = fs.statSync(lockFile);
-        if (now() - st.mtimeMs <= ttlMs) return false;
-      } catch { return false; }
+      if (fs.existsSync(lockFile)) { if (!corruptLockStale()) return false; }
+      else return false;
     } else if (!lockIsStale(cur)) return false;
     const done = withReapGuard(() => {
       const inside = readLock();
-      if (!inside || !lockIsStale(inside)) return false;
+      const insideCorrupt = !inside && corruptLockStale();
+      if (inside ? !lockIsStale(inside) : !insideCorrupt) return false;
       const tomb = `${lockFile}.stale.${crypto.randomBytes(6).toString('hex')}`;
       try { fs.renameSync(lockFile, tomb); } catch { return false; }
       try {
         const moved = parseLock(readRaw(tomb));
-        if (moved && moved.owner !== inside.owner) {
+        if (inside && moved && moved.owner !== inside.owner) {
           // Между проверкой и переносом файл пересоздал другой владелец — возвращаем его.
           try { fs.linkSync(tomb, lockFile); } catch {}
-        } else if (inside.key || key) {
-          log(`[payments] снята недействительная блокировка ${inside.key || key} (owner ${String(inside.owner).slice(0, 12)}…)`);
+        } else if (inside ? (inside.key || key) : true) {
+          log(`[payments] снята недействительная блокировка ${(inside && inside.key) || key || 'corrupt'} (owner ${inside ? String(inside.owner).slice(0, 12) + '…' : 'corrupted'})`);
         }
       } catch {}
       try { fs.unlinkSync(tomb); } catch {}
@@ -154,6 +176,31 @@ export function acquireFileLock(lockFile, {
   }
 
   for (;;) {
+    if (allowSameProcess) {
+      const lockPath = path.resolve(lockFile);
+      const reg = sameProcessLocks.get(lockPath);
+      if (reg) {
+        if (!reg.lock.isLost()) {
+          reg.refs++;
+          const base = reg.lock;
+          let releasedShared = false;
+          return {
+            file: lockFile, key: base.key, owner: base.owner, info: base.info, shared: true,
+            isLost: () => base.isLost(),
+            assertHeld() { if (base.isLost()) { const e = new Error('lock_lost'); e.code = 'lock_lost'; e.status = 409; throw e; } return true; },
+            renew: () => base.renew(),
+            release() {
+              if (releasedShared) return false;
+              releasedShared = true;
+              reg.refs = Math.max(0, reg.refs - 1);
+              if (reg.refs === 0) { sameProcessLocks.delete(lockPath); return base.release(); }
+              return true;
+            },
+          };
+        }
+        sameProcessLocks.delete(lockPath);
+      }
+    }
     try {
       const fd = fs.openSync(lockFile, 'wx', 0o600);
       const at = now();
@@ -185,9 +232,10 @@ export function acquireFileLock(lockFile, {
         interval = setInterval(renew, intervalMs);
         if (typeof interval.unref === 'function') interval.unref();
       }
-      return {
+      const baseLock = {
         file: lockFile, key: String(key), owner, info,
         isLost: () => lost || readLock()?.owner !== owner,
+        assertHeld() { if (lost || readLock()?.owner !== owner) { const e = new Error('lock_lost'); e.code = 'lock_lost'; e.status = 409; throw e; } return true; },
         renew,
         release() {
           if (released) return false;
@@ -198,6 +246,17 @@ export function acquireFileLock(lockFile, {
           try { fs.unlinkSync(lockFile); return true; } catch { return false; }
         },
       };
+      if (allowSameProcess) {
+        const lockPath = path.resolve(lockFile);
+        sameProcessLocks.set(lockPath, { lock: baseLock, refs: 1 });
+        const baseRelease = baseLock.release;
+        baseLock.release = function () {
+          const r = baseRelease.call(baseLock);
+          try { const reg = sameProcessLocks.get(lockPath); if (reg && reg.lock === baseLock) sameProcessLocks.delete(lockPath); } catch {}
+          return r;
+        };
+      }
+      return baseLock;
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       // Просроченная чужая блокировка снимается; после снятия сразу пробуем захватить снова.
@@ -448,9 +507,9 @@ export function createPaymentJournal({
 
   // Межпроцессная блокировка операции. Владелец уникален, срок продлевается
   // работающим процессом; чужая блокировка не удаляется.
-  function acquire(key, { ttlMs = lockTtlMs, waitMs = 0, renewMs = null, onLost = null } = {}) {
+  function acquire(key, { ttlMs = lockTtlMs, waitMs = 0, renewMs = null, onLost = null, allowSameProcess = false } = {}) {
     const name = crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 40) + '.lock';
-    return acquireFileLock(path.join(lockDir, name), { key: String(key), ttlMs, waitMs, renewMs, now, log, onLost });
+    return acquireFileLock(path.join(lockDir, name), { key: String(key), ttlMs, waitMs, renewMs, now, log, onLost, allowSameProcess });
   }
 
   // REFUNDED фиксируется только при доказанной операции возврата.

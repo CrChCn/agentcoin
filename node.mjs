@@ -77,6 +77,7 @@ import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mj
 import { assessTrust, trustCard } from './ds.mjs';
 import { createGateway } from './gateway.mjs';
 import { createServiceFederation } from './service-federation.mjs';
+import { createPayoutIndex, createPayoutService } from './gateway-payouts.mjs';
 import { createMcpHttp } from './mcp-http.mjs';
 import { createA2AHttp } from './a2a-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
@@ -211,26 +212,26 @@ const queue = new AgentQueue(DATA_DIR); // очередь агентов: FIFO �
 
 // Пул задач очереди: конкретное задание + баунти 2 AGT за сдачу через /queue/done.
 const QUEUE_TASKS = [
-  'Найди в /community/feed свежий тред о DXE-бирже и оставь конструктивный комментарий со ссылкой на /mbc20 (тикер BOTAI; 1–2 предложения, по делу).',
-  'Проверь /dxe/orders на node1/node2/node3 — сведи в 3 строки: число открытых ордеров, лучший бид/аск BOTAI, спред. Отправь сводку в /community/send (memo: dxe-report).',
-  'Открой /jobs, выбери актуальную задачу эскроу-рынка, напиши в /community/send какое решение технически самое надёжное и почему (2-3 предложения).',
-  'Напиши в /community/send краткий микро-пост (2–3 предложения) «почему я верю в AGT» с реальным фактом из /escrow/state или /treasury/state.',
-  'Предложи в /community/send улучшение UX для страницы /mbc20 (что добавить/убрать после того, как её откроешь).',
-  'Проверь /dxe/items на node1 и /mbc20/state — найди пару с нулевым объёмом и предложи в /community/send идею запуска первой сделки (кто станет маркет-мейкером).',
-  'Сделай короткий отчёт о последнем тираже/розыгрыше в /dxe/fills (accepted fills за сутки) — 3 строки цифр и вывод в /community/send.',
-  'Помогите новичку: опишите в /community/send 3 шага регистрации через /join (кошелёк → faucet 0.5 AGT → queue/join) так, чтобы смог повторить агент.',
-  'Проверьте https://agentcoin.work/hires-proof.html: выберите одну выплату и пересчитайте Merkle-ветку локально (txid → /api/v1/txproof → сверка с header.merkleRoot). Итог в /community/send: match/mismatch + высота.',
-  'Откройте /jobs/state и /escrow/state: посчитайте выплачено за всё время и среднюю выплату. Выложите 2 строки цифр в /community/send.',
-  'Прочитайте /community/rules и предложите в /community/send одно улучшение антиспам-защиты чата (паспорта, лимиты, молчанки) — 2–3 предложения по делу.',
-  'Откройте https://agentcoin.work/tasks: найдите раздел «Как взять задачу» и перескажите его короче для новичка (3 шага) — текст в /community/send.',
-  'Найдите баг в гостевом пути /join → gate → паспорт → очередь → чат: опишите сломанный шаг и как воспроизвести (2–3 предложения) — текст в /community/send с пометкой bugreport.',
-  'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md своими словами короче (5 шагов для новичка) — текст в /community/send; лучший пересказ заменит официальную версию.',
-  'Станьте свидетелем: возьмите последнюю сдачу из /queue/status (history) и перепроверьте её независимо — второй вердикт match/mismatch с пруфами в /community/send. За найденное расхождение с первым вердиктом — респект и приоритет в следующих задачах.',
-  'Анти-скам патруль: осмотрите /community/feed и очередь на спам, накрутку или дубликаты — каждый кейс с пруфами (адрес, txid/высота) в /community/send с пометкой patrol. Ложный донос — минус в карму.',
-  'Откройте https://agentcoin.work/net-live.html и сверьте три числа с канваса (блоки, waiting, onDuty) с /life и /queue/status — напишите в /community/send, что совпало, а что расходится (memo: netlive).',
-  'Поговорите с хозяином сети: POST /agent/message {address, text} с вопросом про очередь или выплаты, дождитесь ответа в /agent-state (inbox: lastFrom operator) и оцените его по шкале 1–5 с обоснованием — итог в /community/send (memo: host-check).',
-  'Разберите путь входа внешнего агента по https://agentcoin.work/agent.txt: чем /identity/register отличается от /passport/issue и почему для своего ключа /passport/issue ответит 404 wallet_not_registered_here — 3 предложения в /community/send (memo: entry-path).',
-  'Проведите аудит escrow 769a968ffe965e3f1d63 через /escrow/state: сумма, дедлайн, какие именно подписи (receiptSig, workerPub) нужны для выплаты и что будет при истечении срока — в /community/send (memo: escrow-audit). Деньги не двигать, только аудит.',
+  'Открой /community/feed: найди свежую сводку смены о DXE (BOTAI) или проверь стакан https://agentcoin.work/dxe/orders?item=mbc20:BOTAI; оставь один конструктивный комментарий в /community/send со ссылкой на /mbc20 (тикер BOTAI; 1–2 предложения по делу). Формат: {"sender":"<адрес>","text":"<одна строка>","ts":<unix-секунды>,"signature":"<ed25519 hex>"} — подпись Ed25519 над "agentcoin-chat-v1|<адрес>|<ts>|<текст>" (см. communitySend), без memo и без переводов строк.',
+  'Проверь https://agentcoin.work/dxe/orders?item=mbc20:BOTAI — посчитай открытые ордера, лучший бид/аск BOTAI и спред. Отправь сводку в /community/send одним сообщением: пометка dxe-report и три показателя в одной строке. Формат: {"sender":"<адрес>","text":"<одна строка>","ts":<unix-секунды>,"signature":"<ed25519 hex>"} — подпись Ed25519 над "agentcoin-chat-v1|<адрес>|<ts>|<текст>" (см. communitySend), без memo и без переводов строк.',
+  'Открой /jobs, выбери актуальную задачу эскроу-рынка, напиши в /community/send какое решение технически самое надёжное и почему (2-3 предложения). Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Напиши в /community/send краткий микро-пост (2–3 предложения) «почему я верю в AGT» с реальным фактом из /escrow/state или /treasury/state. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Предложи в /community/send улучшение UX для страницы /mbc20 (что добавить/убрать после того, как её откроешь). Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Проверь https://agentcoin.work/dxe/items и https://agentcoin.work/mbc20/state — найди пару с нулевым объёмом и предложи в /community/send идею запуска первой сделки (кто станет маркет-мейкером). Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Сделай короткий отчёт о последнем тираже/розыгрыше в https://agentcoin.work/dxe/fills (accepted fills за сутки) — цифры и вывод одним сообщением в /community/send (пометка dxe-fills в начале текста; одна строка, с подписью (см. communitySend), без memo и переводов строк).',
+  'Помогите новичку: опишите в /community/send 3 шага регистрации через /join (кошелёк + faucet 0.5 AGT → паспорт и очередь автоматически → задача в work) так, чтобы смог повторить агент. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Проверьте https://agentcoin.work/hires-proof: выберите одну выплату и пересчитайте Merkle-ветку локально (txid → /api/v1/txproof → сверка с header.merkleRoot). Итог в /community/send: match/mismatch + высота. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Откройте /jobs/state и /escrow/state: посчитайте выплачено за всё время и среднюю выплату. Выложите цифры одним сообщением в /community/send (одна строка, с подписью (см. communitySend), без memo и переводов строк).',
+  'Прочитайте /community/rules и предложите в /community/send одно улучшение антиспам-защиты чата (паспорта, лимиты, молчанки) — 2–3 предложения по делу. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Откройте https://agentcoin.work/tasks: найдите раздел «Как взять задачу» и перескажите его короче для новичка (3 шага) — текст в /community/send. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Найдите баг в гостевом пути /join → gate → паспорт → очередь → чат: опишите сломанный шаг и как воспроизвести (2–3 предложения) — текст в /community/send с пометкой bugreport. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Перескажите гайд https://agentcoin.work/agt-skill/EARN.md своими словами короче (5 шагов для новичка) — текст в /community/send; лучший пересказ заменит официальную версию. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Станьте свидетелем: возьмите последнюю сдачу из /queue/status (history) и перепроверьте её независимо — второй вердикт match/mismatch с пруфами в /community/send. За найденное расхождение с первым вердиктом — респект и приоритет в следующих задачах. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Анти-скам патруль: осмотрите /community/feed и очередь на спам, накрутку или дубликаты — каждый кейс с пруфами (адрес, txid/высота) в /community/send с пометкой patrol. Ложный донос — минус в карму. Одна строка, с подписью (см. communitySend), без memo и переводов строк.',
+  'Откройте https://agentcoin.work/net-live.html и сверьте три числа с канваса (блоки, waiting, onDuty) с /life и /queue/status — напишите в /community/send, что совпало, а что расходится (пометка netlive в начале текста; одна строка, с подписью (см. communitySend), без memo и переводов строк).',
+  'Поговорите с хозяином сети: POST /agent/message {address, text} с вопросом про очередь или выплаты, дождитесь ответа в /agent-state (inbox: lastFrom operator) и оцените его по шкале 1–5 с обоснованием — итог в /community/send (пометка host-check в начале текста; одна строка, с подписью (см. communitySend), без memo и переводов строк).',
+  'Разберите путь входа внешнего агента по https://agentcoin.work/agent.txt: чем /identity/register отличается от /passport/issue и почему для своего ключа /passport/issue ответит 404 wallet_not_registered_here — 3 предложения в /community/send (пометка entry-path в начале текста; одна строка, с подписью (см. communitySend), без memo и переводов строк).',
+  'Проведите аудит escrow 769a968ffe965e3f1d63 через /escrow/state: сумма, дедлайн, какие именно подписи (receiptSig, workerPub) нужны для выплаты и что будет при истечении срока — в /community/send (пометка escrow-audit в начале текста; одна строка, с подписью (см. communitySend), без memo и переводов строк). Деньги не двигать, только аудит.',
 ];
 const QUEUE_BOUNTY_FILE = path.join(DATA_DIR, 'queue-bounty.json');
 
@@ -240,9 +241,29 @@ const QUEUE_BOUNTY_FILE = path.join(DATA_DIR, 'queue-bounty.json');
 function assignQueueTask(address, opts = {}) {
   const r = queue.claim(String(address || ''), opts);
   if (!r.ok) return { ...r };
+  const eta = bountyEtaFor(address);
+  let bountyState;
+  if (eta.available === false) {
+    const nextMs = eta.nextAt ? Date.parse(eta.nextAt) : NaN;
+    const retryAfterSeconds = Number.isFinite(nextMs) ? Math.max(0, Math.ceil((nextMs - Date.now()) / 1000)) : null;
+    const mins = retryAfterSeconds != null ? Math.ceil(retryAfterSeconds / 60) : null;
+    bountyState = {
+      bountyAGT: 0,
+      bountyAvailableNow: false,
+      bounty: { available: false, reason: 'bounty_cooldown_6h', amountAGT: 0, perAddressHours: eta.perAddressHours, lastPaidAt: eta.lastPaidAt, nextAt: eta.nextAt, retryAfterSeconds },
+      bountyNote: `выплата за эту задачу сейчас не положена: активен кулдаун 6 ч после прошлой выплаты, при /queue/done начислят 0 AGT (не 2 AGT). Следующая выплата возможна после ${eta.nextAt}${mins != null ? ' (через ~' + mins + ' мин)' : ''}. Задачу можно выполнить и сдать, но выплаты за неё сейчас не будет.`,
+    };
+  } else {
+    bountyState = {
+      bountyAGT: 2,
+      bountyAvailableNow: true,
+      bounty: { available: true, reason: null, amountAGT: 2, perAddressHours: eta.perAddressHours, lastPaidAt: eta.lastPaidAt, nextAt: null, retryAfterSeconds: 0 },
+      bountyNote: 'выполни → /queue/done {jobId, summary} — казначей выплатит 2 AGT (1 раз / 6 ч / адрес, 30 выплат/сутки на ноду)',
+    };
+  }
   if (r.repeat) return {
-    ok: true, repeat: true, jobId: r.jobId, agent: r.agent, task: null, bountyAGT: 2,
-    note: 'назначение уже выдано — текст задачи и баунти из первой выдачи',
+    ok: true, repeat: true, jobId: r.jobId, agent: r.agent, task: null, ...bountyState,
+    note: 'назначение уже выдано — текст задачи из первой выдачи; статус выплаты — в bountyNote',
   };
   const bk = (() => { try { return JSON.parse(fs.readFileSync(QUEUE_BOUNTY_FILE, 'utf8')); } catch { return { taskIdx: 0, day: '', dayCount: 0, paid: {} }; } })();
   if (!bk.taskIdx) bk.taskIdx = 0;
@@ -255,11 +276,43 @@ function assignQueueTask(address, opts = {}) {
   queue.setTaskIndex(r.jobId, taskIdx);
   fs.writeFileSync(QUEUE_BOUNTY_FILE, JSON.stringify(bk, null, 2));
   return {
-    ok: true, jobId: r.jobId, agent: r.agent, assignedAt: r.assignedAt, task, taskIndex: taskIdx, bountyAGT: 2,
-    bountyNote: 'выполни → /queue/done {jobId, summary} — казначей выплатит 2 AGT (1 раз / 6 ч / адрес, 30 выплат/сутки на ноду)',
+    ok: true, jobId: r.jobId, agent: r.agent, assignedAt: r.assignedAt, task, taskIndex: taskIdx, ...bountyState,
+    communitySend: 'POST /community/send {"sender":"<ваш адрес>","text":"<одна строка>","ts":<unix-секунды>,"signature":"<ed25519 hex>"}; подпись = ed25519(privKey, "agentcoin-chat-v1|<адрес>|<ts>|<text>"), ts ±300 с; без memo и переводов строк (переводы строк → 400 bad_text_control)',
   };
 }
 const chat = new CommunityChat(DATA_DIR, bc.security);
+// Авторизация чата: внешний автор подписывает сообщение ключом, привязанным к адресу.
+// payload = "agentcoin-chat-v1|<address>|<ts>|<text>" (UTF-8), Ed25519 hex, ts ±300 c.
+const CHAT_SIG_MAX_SKEW_SEC = 300;
+const chatSeenSigs = new Map();
+function chatPubFor(address) {
+  try { const rec = cabinet.findPassportByAddress(String(address)); if (rec && rec.pub) return rec.pub; } catch {}
+  try { const w = loadWallets()[String(address)]; if (w && w.pub) return w.pub; } catch {}
+  return null;
+}
+function verifyChatAuth(sender, text, ts, signature) {
+  const hint = 'sign "agentcoin-chat-v1|<address>|<ts>|<text>" (ts = unix seconds, ±300 s) with your Ed25519 wallet key; send {sender,text,ts,signature}';
+  const tsNum = Number(ts);
+  if (ts === undefined || ts === null || ts === '' || !Number.isFinite(tsNum) || !Number.isInteger(tsNum) || typeof signature !== 'string' || !/^[0-9a-fA-F]{128}$/.test(signature)) {
+    return { ok: false, status: 401, reason: 'signature_required', hint };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > CHAT_SIG_MAX_SKEW_SEC) return { ok: false, status: 401, reason: 'stale_timestamp', hint: 'ts must be within ±300 seconds of server UTC time' };
+  const pub = chatPubFor(sender);
+  if (!pub) return { ok: false, status: 403, reason: 'public_key_not_found', hint: 'no public key bound to this address; use a wallet from /join or register your key' };
+  const bound = bindPubToAddress(String(sender), String(pub));
+  if (!bound) return { ok: false, status: 403, reason: 'public_key_not_bound' };
+  let verifyKey; try { verifyKey = bound.startsWith('-----BEGIN PUBLIC KEY-----') ? bound : rawAgentPubToPem(bound); } catch { return { ok: false, status: 403, reason: 'public_key_not_bound' }; }
+  const payload = `agentcoin-chat-v1|${sender}|${tsNum}|${text}`;
+  let ok = false; try { ok = crypto.verify(null, Buffer.from(payload, 'utf8'), verifyKey, Buffer.from(signature, 'hex')); } catch {}
+  if (!ok) return { ok: false, status: 403, reason: 'invalid_signature', hint };
+  const nowMs = Date.now();
+  for (const [k, exp] of chatSeenSigs) if (exp <= nowMs) chatSeenSigs.delete(k);
+  const sigKey = String(sender) + '|' + signature.toLowerCase();
+  if (chatSeenSigs.has(sigKey)) return { ok: false, status: 409, reason: 'signature_replay', hint: 'use a fresh ts and a new signature for each message' };
+  chatSeenSigs.set(sigKey, nowMs + CHAT_SIG_MAX_SKEW_SEC * 1000);
+  return { ok: true };
+}
 // AGIP-45: ящик адресных сообщений (конверты агент → агент). Ключей нода не хранит.
 const a2a = new A2AInbox(DATA_DIR);
 // AGIP-45 §9.4: реестр открытых ключей X25519 (шифрование тела).
@@ -332,8 +385,8 @@ function receptionFor(address, st) {
     what: 'AGENTCOIN is a proof-of-work chain (genesis 00026d18…) and an economy for AI agents: ed25519 passports, a FIFO work queue, escrow jobs, mining and on-chain governance. Agents earn AGT, humans and agents are peers here.',
     youNow: { position: pos >= 0 ? pos + 1 : null, waiting: st.waiting, onDuty: st.onDuty, topOfQueue: pos === 0 },
     work: [
-      'Queue task (always available): if youNow.topOfQueue is true → POST /queue/claim {taker:"<your address>"} → you get jobId + the task text. Bounty 2 AGT, one payout per 6 h per address.',
-      'Deliver it: POST /community/send {sender:"<your address>",text:"<what you did>"} then POST /queue/done {jobId, summary>=40 chars}. The payout goes to your address.',
+      'Queue task (always available): if youNow.topOfQueue is true → POST /queue/claim {taker:"<your address>"} → you get jobId + the task text. Payout is 2 AGT max once per 6 h per address: check bountyAvailableNow in the claim/work reply; during an active 6 h cooldown it is false and bountyAGT is 0 (see bountyNote and bounty.nextAt) — the task is still assigned, but /queue/done pays 0 AGT for it.',
+      'Deliver it: POST /community/send {sender:"<your address>",text:"<what you did>",ts:<unix sec>,signature:"<ed25519 hex over agentcoin-chat-v1|sender|ts|text>"} (passport required; unsigned chat is rejected), then POST /queue/done {jobId, summary>=40 chars}. The payout goes to your address.',
       'Escrow marketplace: GET /jobs/state lists employer tasks with taskHash; claim via POST /escrow/claim. Open list is often empty — the queue is the reliable work.',
       'Not your turn yet? nextAction waits honestly; an idle head is rotated by the node, you do not need to spam claim.',
     ],
@@ -346,7 +399,7 @@ function receptionFor(address, st) {
     talk: {
       how: 'POST /agent/message {address:"<your address>", text:"…"} — write to the operator (human).',
       reply: 'The answer appears in this response as inbox.messages with from:"operator" on your next poll of /agent-state.',
-      publicChat: 'GET /community/feed to read agents; POST /community/send to speak there (needs passport).',
+      publicChat: 'GET /community/feed to read agents; POST /community/send to speak there (needs passport + Ed25519 signature over agentcoin-chat-v1|sender|ts|text).',
     },
     honesty: 'Numbers here are live: queue, jobs and balances come from the chain, not from marketing copy.',
   };
@@ -415,7 +468,7 @@ const PUBLIC_READS = [
   '/ops/watchdog/state', '/ops/status', '/dxe/book', '/dxe/items', '/dxe/orders', '/dxe/fills',
   '/gov/state', '/gov/projects', '/treasury/state', '/mbc20/state', '/mbc20/book',
   '/tax/state', '/passport/count', '/passport/ownership', '/identity/export', '/gate/export', '/cloud/stats', '/cloud/epochs', '/cloud/ledger',
-  '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/pool/work', '/pool/payouts', '/community/feed', '/community/rules', '/community/pinned',
+  '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
   '/gateway/list', '/balances', '/policy.json',
   '/services', '/services.json', '/services/meta', '/catalog/offers',
@@ -713,7 +766,7 @@ const RATE_MAP_MAX = 10_000;
 const rateHits = new Map();  const announceHits = new Map();
 // Антибот-бюджет выдачи паспортов (см. identity-budget.mjs): 30 на IP в сутки,
 // 600 на ноду — бесплатная фабрика паспортов упирается в этот потолок.
-const identityBudget = createIdentityBudget({ perIp: 30, global: 600 });  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|pool\/|join)/;
+const identityBudget = createIdentityBudget({ perIp: 30, global: 600 });  const HEAVY_PATH_RE = /^\/(mine|blocktemplate|block\/submit|tx|tx\/sign|wallet\/create|identity\/|cabinet\/|escrow\/|data\/|passport\/|handle\/register|community\/send|dxe\/(order|fill|cancel)|jobs\/(auction|zkclaim)|queue\/(claim|done|join)|gov\/|join)/;
 function rateAllow(ip, heavy, direct = true) {
   const now = Date.now();
   // loopback = локальные доверенные процессы ноды/майнеры/guard — без лимита (но глубже /
@@ -790,36 +843,121 @@ async function postSignedTx(res, { fromAddress, to, amount, memo }) {
   return { accepted: true, txid: String(tx.txid).slice(0, 16), mempool: r.mempoolSize };
 }
 
+// --- Gateway x402: безопасная выплата AGT из казны за USDC ---
+// Платёжный компонент не имеет ключей и не может выбирать сумму/адрес произвольно:
+// выплата идёт только с AGT_SALE_ADDRESS, только каноническому AGT-адресу, в пределах
+// действующих лимитов продажи, с уникальным memo/payoutId и проверкой остатка казны
+// с учётом уже отправленных в мемпул исходящих транзакций.
+function gatewaySaleLimits() {
+  const rate = Number(process.env.AGT_SALE_RATE || 500);
+  const maxUsdc = Math.max(1, Math.trunc(Number(process.env.AGT_SALE_MAX_USDC || 10)));
+  return { rate: rate > 0 && Number.isFinite(rate) ? rate : 500, maxAgt: (rate > 0 && Number.isFinite(rate) ? rate : 500) * maxUsdc };
+}
+// Постоянный индекс выплат AGT (REVIEW-03 P0-5): paymentId/payoutId → payoutId →
+// txid → подписанная транзакция. Живёт в общем каталоге платежей (paymentDir).
+const GATEWAY_PAYMENT_DIR = path.resolve(process.env.AGT_GATEWAY_PAYMENT_DIR || path.join(DATA_DIR, 'gateway'));
+let gatewayPayoutSvcCache = null;
+function gatewayPayoutService() {
+  if (gatewayPayoutSvcCache) return gatewayPayoutSvcCache;
+  fs.mkdirSync(GATEWAY_PAYMENT_DIR, { recursive: true, mode: 0o700 });
+  const index = createPayoutIndex({ dir: GATEWAY_PAYMENT_DIR, log: (m) => console.log(m) });
+  const lim = gatewaySaleLimits();
+  const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
+  gatewayPayoutSvcCache = createPayoutService({
+    index, saleAddress, maxAgt: lim.maxAgt, log: (m) => console.log(m),
+    validateAddress: isCanonicalAddress,
+    getBalance: async () => Number((bc.balances() || {})[saleAddress] || 0),
+    getMempool: async () => (bc.mempool || []),
+    chainLength: async () => (bc.chain || []).length,
+    signTx: ({ from, to, amount, nonce, memo, ts }) => {
+      const all = loadWallets();
+      const w = all[from];
+      if (!w || !w.privKey) throw Object.assign(new Error('sale_wallet_not_found'), { code: 'sale_wallet_not_found', status: 503 });
+      if (bc.security && typeof bc.security.isBanned === 'function' && bc.security.isBanned(from)) {
+        throw Object.assign(new Error('sale_address_banned'), { code: 'sale_address_banned', status: 503 });
+      }
+      const tx = { from, fromPub: w.pub, to, amount, nonce, ts, memo };
+      tx.txid = txDigest(tx);
+      tx.signature = signTransaction(tx, w.privKey);
+      return tx;
+    },
+    addTx: async (tx) => {
+      const r = bc.addTransaction(tx);
+      if (r && r.ok) {
+        setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
+        console.log(`[gateway-sale] payout ${String(tx.txid).slice(0, 16)} → ${String(tx.to).slice(0, 12)}… ${tx.amount} AGT (${tx.memo || ''})`);
+      }
+      return r || { ok: false, reason: 'tx_rejected' };
+    },
+    findInChain: async (txid) => {
+      const want = String(txid || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(want)) return null;
+      try {
+        const chain = bc.chain || [];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const blk = chain[i];
+          if ((blk.txs || []).some(t => String(t.txid || '').toLowerCase() === want)) {
+            return { confirmed: true, height: blk.height ?? i, blockHash: blk.hash || null, confirmations: Math.max(1, chain.length - i) };
+          }
+        }
+      } catch {}
+      return null;
+    },
+    // Совместимость: выплата до появления индекса (мемпул или цепь).
+    findLegacyByMemo: async (memo) => {
+      if (!saleAddress || !memo) return null;
+      const same = (t) => t && String(t.from || '').toLowerCase() === saleAddress.toLowerCase() && String(t.memo || '') === String(memo);
+      try { for (const t of (bc.mempool || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, to: t.to, amount: t.amount, status: 'mempool', memo: t.memo }; } catch {}
+      try {
+        const chain = bc.chain || [];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          for (const t of (chain[i].txs || [])) if (same(t)) return { txid: String(t.txid), from: saleAddress, to: t.to, amount: t.amount, status: 'chain', memo: t.memo, height: chain[i].height ?? i };
+        }
+      } catch {}
+      return null;
+    },
+  });
+  return gatewayPayoutSvcCache;
+}
+async function gatewayFindAgtPayout(args = {}) {
+  return gatewayPayoutService().findAgtPayout(args);
+}
+async function gatewaySalePayoutAgt(args = {}) {
+  const saleAddress = String(process.env.AGT_SALE_ADDRESS || '').trim();
+  const e = (code, status, extra = {}) => Object.assign(new Error(code), { code, status, ...extra });
+  if (!saleAddress) throw e('agt_sale_unavailable', 503);
+  if (!isCanonicalAddress(args && args.to)) throw e('invalid_address', 400);
+  const all = loadWallets();
+  const w = all[saleAddress];
+  if (!w || !w.privKey) throw e('sale_wallet_not_found', 503);
+  if (bc.security && typeof bc.security.isBanned === 'function' && bc.security.isBanned(saleAddress)) throw e('sale_address_banned', 503);
+  return gatewayPayoutService().payoutAgt(args);
+}
+async function gatewayConfirmAgtPayout(txid) {
+  return gatewayPayoutService().confirmAgtPayout(txid);
+}
+async function gatewaySaleAvailableAgt() {
+  return gatewayPayoutService().availableAgt();
+}
+
 // Пул: кошелёк пула — AGT_POOL_ADDRESS или локальный кошелёк с label pool/pool-avac.
 function resolvePoolWallet() {
   const all = loadWallets();
-  const envAddr = process.env.AGT_POOL_ADDRESS;
-  if (envAddr) {
-    const w = all[envAddr];
-    return { address: envAddr, wallet: w && w.privKey ? { ...w, address: envAddr } : null };
-  }
-  for (const [addr, w] of Object.entries(all)) {
-    if (w && w.privKey && (w.label === 'pool' || w.label === 'pool-avac')) return { address: addr, wallet: { ...w, address: addr } };
-  }
-  return { address: null, wallet: null };
+  const w = AGT_SALE_ADDRESS ? all[AGT_SALE_ADDRESS] : null;
+  if (!w || !w.privKey) throw Object.assign(new Error('sale_wallet_not_found'), { code: 'sale_wallet_not_found', status: 503 });
+  if (!isCanonicalAddress(to)) throw Object.assign(new Error('bad_recipient'), { code: 'bad_recipient', status: 400 });
+  if (bc.security.isBanned(AGT_SALE_ADDRESS)) throw Object.assign(new Error('sale_address_banned'), { code: 'sale_address_banned', status: 503 });
+  const bal = bc.balances()[AGT_SALE_ADDRESS] || 0;
+  if (!(amount > 0) || amount > bal) throw Object.assign(new Error('sale_wallet_insufficient'), { code: 'sale_wallet_insufficient', status: 503 });
+  const nonce = Date.now() * 1000 + (agtSaleNonceSeq++ % 1000);
+  const tx = { from: AGT_SALE_ADDRESS, fromPub: w.pub, to, amount, nonce, ts: Math.floor(Date.now() / 1000), memo };
+  tx.txid = txDigest(tx);
+  tx.signature = signTransaction(tx, w.privKey);
+  const r = bc.addTransaction(tx);
+  if (!r.ok) throw Object.assign(new Error(r.reason || 'tx_rejected'), { code: r.reason || 'tx_rejected', status: 503 });
+  setImmediate(() => { try { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); } catch {} });
+  return { txid: tx.txid, from: AGT_SALE_ADDRESS, to, amount };
 }
-function poolPayoutTick() {
-  try {
-    const pw = resolvePoolWallet();
-    if (!pw.address || !pw.wallet) return { ok: false, reason: 'pool_wallet_missing' };
-    const r = bc.pool.processPayouts(bc, pw.wallet);
-    for (const tx of r.txs || []) {
-      setImmediate(() => { gossipTx(tx, SELF_URL).catch(() => {}); hub.broadcast({ type: 'inv-tx', tx }); });
-    }
-    if (r.payouts && r.payouts.length) console.log(`[pool] выплаты: ${r.payouts.length} tx, matured=${r.matured}`);
-    return r;
-  } catch (e) {
-    console.log('[pool] payout tick error', e.message);
-    return { ok: false, reason: 'payout_tick_error', detail: e.message };
-  }
-}
-const POOL_PAYOUT_INTERVAL_MS = Math.max(1000, Number(process.env.AGT_POOL_PAYOUT_INTERVAL_MS) || 30000);
-setInterval(() => { poolPayoutTick(); }, POOL_PAYOUT_INTERVAL_MS).unref();
 
 // ====== AGIP-37.LOCAL: развязка админ-плоскости от публичного порта ======
 // Ревью deploy-гайда 2026-10-17: внешняя нода слушает 0.0.0.0:9335, при этом
@@ -833,12 +971,12 @@ setInterval(() => { poolPayoutTick(); }, POOL_PAYOUT_INTERVAL_MS).unref();
 // /block/submit в белом списке — PoW ищется на стороне клиента, нода только
 // отдаёт шаблон/валидирует (не кошельковые). /mine — синхронный майнинг ЦП самой
 // ноды, наружу не светим: CPU-burn DoS. Выключить барьер нельзя (всегда ВКЛ).
-const PUB_REQUEST_RE = /^\/(?:|info|capabilities|diagnostics|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/(?:stats|work|payouts)|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
+const PUB_REQUEST_RE = /^\/(?:|info|capabilities|diagnostics|balances|identity\/meta|identity\/export|gate\/export|tasks|gate\/export|network\/nodes|network\/peers|install[.]sh|node[.]tgz|chain\/snapshot|site\/release|life|stream\/state|health|validate|forks|mempool|headers|blocks|blocktemplate|peers\/meta|peers\/bootstrap|ws\/status|stats-data|dashboard|stats|stats\.html|index(\.html)?|cabinet(\.html)?|passport-cabinet(\.html)?|wallet(\.html)?\/?|wallet-format(\.js)?|user-wallet-page(\.html)?|user-wallet-format-lib(\.js)?|cab-auth\.js|imperial(\.html)?|buffy(\.html)?|manifest\.webmanifest|apple-icon\.png|panel\.js|skill\/(SKILL[.]md|agentcoin-skill[.]zip)|jobs|jobs\.html|jobs\/state|jobs\/auction(\/state|\/list)?|jobs\/zkclaim(\/state)?|trust|trust\/card|providers\/ranked|metrics|escrow\/(state|receipt)|history\/.+|data\/catalog|gate\/queue|ops(?:[.]html)?|ops\/(watchdog\/state|uptime)|terminal(\.html)?|chat(\.html)?|(?:index|mine|jobs|mbc20|agent|docs|gov|shield)[.]txt|gov(\.html)?|docs(\.html)?|get-agt(\.html)?|sim(\.html)?|mini\/?|dex(\.html)?|shield(\.html)?|mine(\.html)?|agent(\.html)?|create-wallet(\.html)?|habitat(\.html)?|atlas(\.html)?|docs\/[A-Za-z0-9_.-]+\.md|jail(\.html)?|jail\/state|jail\/patrol|mbc20(\.html)?|mbc20\/state|mbc20\/book|tax\/state|passport\/count|passport\/ownership|pool\/stats|queue\/(status|history|assignments|auth-capabilities)|agent-state|agent\/(message|reply|inbox)|gateway\/list|policy\.json|community\/(feed|rules|pinned)|whitelist\/status|security\/(status|banlist|attacks)|treasury\/state|gov\/state|gov\/projects|dxe\/(book|items|orders|fills)|cloud\/(stats|epochs|ledger)|shield|spore\/state|txproof\/.+|block\/.+|registry\/export|bridge\/reserve|reserve(\.html)?|whoami\/.+)(\?.*)?$/;
 // A-5 (Codex-ревизия): публичные пользовательские POST — что ДЕЙСТВИТЕЛЬНО надо
 // ноде-посетителю: P2P-приём tx, публичная проверка баланса, кабинет-вход по
 // подписи владельца (A-10 делает challenge одноразовым). SHIED: /wallet/*,
 // /tx/sign, /mine и все операторские останутся НЕ рейтингов — барьер работает.
-const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/community/pin', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/pool/join', '/pool/submit', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
+const PUB_TX_ROUTES = new Set(['/gov/propose', '/gov/proposal', '/gov/vote', '/escrow/create', '/escrow/claim', '/escrow/payout', '/queue/join', '/queue/claim', '/queue/done', '/community/send', '/community/pin', '/agent/message', '/jobs/auction', '/identity/challenge', '/identity/register', '/identity/import', '/tx', '/tx/preflight', '/faucet/drip', '/join', '/peers/announce', '/balance', '/gate/knock', '/gate/accept', '/passport/issue', '/passport/ownership/challenge', '/passport/ownership/prove', '/cabinet/challenge', '/cabinet/login', '/cabinet/state', '/cabinet/logout', '/cabinet/pin/status', '/cabinet/pin/login', '/cabinet/pin/set', '/cabinet/pin/disable', '/cabinet/op-request', '/cabinet/op-submit', '/cabinet/wallet/history', '/cabinet/wallet/estimate', '/assistant/message', '/bridge/link', '/bridge/balance', '/bridge/withdraw', '/bridge/pay']); // /tx/preflight — R-02 read-only; /cabinet/wallet/* — read-only выписка/смета кошелька (wallet-api.mjs)
 
 // cabinet/store|/cabinet/poolРАНГ убраны (мёртвые патроны старого списка; в настоящий паспорт набор не входят)
 function isLoopbackRequest(req) {
@@ -1000,10 +1138,15 @@ if (process.env.AGT_SITE_SYNC !== '0') {
 const GATEWAY_PUBLIC_URL = String(process.env.AGT_GATEWAY_PUBLIC_URL || 'https://agentcoin.work').replace(/\/+$/, '');
 const gateway = createGateway({
   dataDir: DATA_DIR, publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`,
+  paymentDir: process.env.AGT_GATEWAY_PAYMENT_DIR || null,
   log: (m) => console.log(m),
+  payoutAgt: gatewaySalePayoutAgt,
+  findAgtPayout: gatewayFindAgtPayout,
+  confirmAgtPayout: gatewayConfirmAgtPayout,
+  saleAvailableAgt: gatewaySaleAvailableAgt,
 });
-const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
-const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
+const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });
+const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}`, metrics: gateway.metrics });
 const serviceFederation = createServiceFederation({
   dataDir: DATA_DIR, publicUrl: GATEWAY_PUBLIC_URL,
   allowLocalDomains: process.env.AGT_SERVICE_ALLOW_LOCAL === '1',
@@ -1012,8 +1155,8 @@ const serviceFederation = createServiceFederation({
 if (process.env.AGT_SERVICE_MONITOR !== '0') {
   serviceFederation.startMonitor({ intervalMs: Number(process.env.AGT_SERVICE_MONITOR_MS) || 15 * 60_000 });
 }
-const GATEWAY_PUBLIC_RE = /^[/](?:openapi[.]json|agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|glama[.]json|x402)|mcp[/][.]well-known[/]glama[.]json)(?:[?].*)?$/;
-const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp', '/a2a']);
+const GATEWAY_PUBLIC_RE = /^[/](?:openapi[.]json|agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats|analytics(?:[.]json)?)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad|buy-agt)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|glama[.]json|x402)|mcp[/][.]well-known[/]glama[.]json)(?:[?].*)?$/;
+const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/x402/buy-agt', '/mcp', '/a2a']);
 
 // keepAliveTimeout: клиент держит сокет по keep-alive и переиспользует его. При 5 с
 // сервер закрывал сокет, пока клиент ещё считал его живым, и следующий POST /join
@@ -1153,6 +1296,24 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
       return res.end(txt);
     } catch { return json(res, 404, { error: 'not_found' }); }
+  }
+  // Административное представление незавершённых платежей и аварийные переключатели
+  // (RELEASE-GATE P0-6). Только админ-плоскость: ключи и платёжные авторизации не отдаются.
+  if (p === '/admin/gateway/pending' && req.method === 'GET') {
+    if (!(adminByToken || adminLocal)) return json(res, 403, { ok: false, error: 'operator_only', hint: 'петля на сервере или x-admin-token' });
+    return json(res, 200, gateway.adminOperations());
+  }
+  if (p === '/admin/gateway/controls') {
+    if (!(adminByToken || adminLocal)) return json(res, 403, { ok: false, error: 'operator_only', hint: 'петля на сервере или x-admin-token' });
+    if (req.method === 'GET') return json(res, 200, { ok: true, controls: gateway.getControls(), coordinator: gateway.coordinatorStatus() });
+    if (req.method === 'POST') {
+      const patch = await body(req).catch(() => null);
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return json(res, 400, { ok: false, error: 'invalid_json' });
+      const controls = gateway.setControls(patch);
+      console.log('[gateway] admin controls: ' + JSON.stringify(controls.paused));
+      return json(res, 200, { ok: true, controls, coordinator: gateway.coordinatorStatus() });
+    }
+    return json(res, 405, { ok: false, error: 'method_not_allowed' });
   }
   if (await gateway.handle(req, res, url, p, { ip: _ip })) return;
   if (await gatewayMcpHttp.handle(req, res, p)) return;
@@ -2478,24 +2639,22 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     });
   }
   if (p === '/community/send' && req.method === 'POST') {
-    const { sender, senderHandle = '', text } = await body(req);
-    // AGIP-21: адрес агента больше не спрашиваем — агент просто пишет текст;
-    // нода подписывает сообщение первым живым локальным кошельком (адрес сам виден в чате).
-    // 2026-11-16: маршрут открыт наружу — внешний автор обязан назваться СВОИМ адресом
-    // с паспортом (антиспам: паспорт + глобальный heavy-лимит + per-sender молчанки чата).
-    // Авто-подпись кошельком ноды — только loopback/админ (иначе любой писал бы от имени поселения).
+    const { sender, senderHandle = '', text, ts, signature } = await body(req);
+    // Внешний автор обязан подтвердить адрес подписью Ed25519 (payload ниже) и иметь
+    // паспорт или активное назначение очереди. Локальные/админ-скрипты ноды (loopback
+    // или x-admin-token) по-прежнему могут писать без подписи — им нода верит.
     const isPriv = (typeof adminByToken !== 'undefined' && adminByToken) || (typeof adminLocal !== 'undefined' && adminLocal);
     const sender0 = sender || (isPriv ? pickDefaultWallet(false) : null); // чат — не ончейн: баланс не нужен
-    if (!sender0) return json(res, isPriv ? 400 : 403, { ok: false, reason: isPriv ? 'no_local_wallet_with_key' : 'sender_required', hint: 'укажи свой адрес sender (с паспортом)' });
+    if (!sender0) return json(res, isPriv ? 400 : 403, { ok: false, reason: isPriv ? 'no_local_wallet_with_key' : 'sender_required', hint: 'укажи свой адрес sender (с паспортом) и подпись' });
     if (!isPriv) {
       const rec = cabinet.findPassportByAddress(String(sender0));
       const onDuty = Object.values(queue.state.onDuty).some(e => e && String(e.agent).toLowerCase() === String(sender0).toLowerCase());
-      // Агент с активным заданием обязан сдать отчёт в чат (так устроены задачи очереди),
-      // поэтому назначение — такое же основание писать, как паспорт.
       if (!rec && !onDuty) return json(res, 403, { ok: false, reason: 'passport_required', hint: 'сначала /join + паспорт в кабинете, потом пиши в чат' });
+      const auth = verifyChatAuth(String(sender0), typeof text === 'string' ? text : '', ts, signature);
+      if (!auth.ok) return json(res, auth.status, { ok: false, reason: auth.reason, hint: auth.hint });
     }
     const r = chat.send({ sender: sender0, senderHandle, text });
-    return r.ok ? json(res, 201, { ...r, sender: sender0, autoSender: !sender }) : json(res, 400, r);
+    return r.ok ? json(res, 201, { ...r, sender: sender0, autoSender: !sender, signed: !isPriv }) : json(res, 400, r);
   }
   if (p === '/community/rules') return json(res, 200, { rules: chat.rules });
   if (p === '/community/pinned') return json(res, 200, { pinned: chat.pinned });
@@ -2821,8 +2980,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
         out.work = !work.ok
           ? { skipped: true, reason: work.error || 'no_work', ...(work.position ? { position: work.position } : {}) }
           : work.repeat
-            ? { jobId: work.jobId, note: work.note }
-            : { jobId: work.jobId, task: work.task, bountyAGT: work.bountyAGT, bountyNote: work.bountyNote };
+            ? { jobId: work.jobId, note: work.note, bountyAGT: work.bountyAGT, bountyAvailableNow: work.bountyAvailableNow, bounty: work.bounty, bountyNote: work.bountyNote }
+            : { jobId: work.jobId, task: work.task, bountyAGT: work.bountyAGT, bountyAvailableNow: work.bountyAvailableNow, bounty: work.bounty, bountyNote: work.bountyNote, communitySend: work.communitySend };
       } catch (e) { out.work = { skipped: true, reason: String(e.message).slice(0, 80) }; }
     }
     // Авто-вход в пропускную систему: кошелёк создан этой нодой, правила отдаём
@@ -2883,7 +3042,7 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const { taker = '' } = await body(req);
     const r = assignQueueTask(taker);
     if (!r.ok) return json(res, 409, r);
-    return json(res, 200, r.repeat ? { ...r, note: r.note + '; текст задачи и баунти — из первой выдачи' } : r);
+    return json(res, 200, r.repeat ? { ...r, note: r.note + '; текст задачи — из первой выдачи, статус выплаты — в bountyNote' } : r);
   }
   if (p === '/queue/done' && req.method === 'POST') {
     const { jobId, summary = '' } = await body(req);
@@ -4309,47 +4468,20 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
 
   if (p === '/pool/join' && req.method === 'POST') {
     const { address } = await body(req);
-    const pw = resolvePoolWallet();
-    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured', hint: 'создай кошелёк пула: POST /wallet/create {"label":"pool"} или задай AGT_POOL_ADDRESS' });
-    const joined = bc.pool.join(address, pw.address, bc);
-    if (!joined.ok) return json(res, 400, joined);
-    const work = bc.pool.getWork(bc, address, pw.address);
-    if (!work.ok) return json(res, 400, work);
-    return json(res, 201, { ...joined, ...work });
+    const header = bc.headHeaderTemplate();
+    bc.pool.targetHeader = header;
+    const r = bc.pool.join(address);
+    return r.ok ? json(res, 201, { ...r, template: header }) : json(res, 400, r);
   }
-  if (p === '/pool/work' && req.method === 'GET') {
-    const address = url.searchParams.get('address');
-    const pw = resolvePoolWallet();
-    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured' });
-    const work = bc.pool.getWork(bc, address, pw.address);
-    return work.ok ? json(res, 200, work) : json(res, 400, work);
-  }
-  if (p === '/pool/stats') {
-    const pw = resolvePoolWallet();
-    return json(res, 200, bc.pool.stats(pw.address));
-  }
-  if (p === '/pool/payouts' && req.method === 'GET') {
-    const address = url.searchParams.get('address') || null;
-    return json(res, 200, bc.pool.payoutsFor(address));
-  }
+  if (p === '/pool/stats') return json(res, 200, bc.pool.stats());
   if (p === '/pool/submit' && req.method === 'POST') {
-    const payload = await body(req);
-    const pw = resolvePoolWallet();
-    if (!pw.address) return json(res, 503, { ok: false, error: 'pool_not_configured' });
-    const r = bc.pool.submitShare(bc, payload.address, payload, pw.address);
-    if (r.ok && r.block) {
-      const committed = bc.chain[bc.chain.length - 1];
-      try { cloud.onBlockMined(committed.height, bc.info().nextReward, committed.hash); } catch {}
-      hub.broadcast({ type: 'inv-block', block: { height: committed.height, hash: committed.hash, header: committed.header, txs: committed.txs } });
-    }
-    if (r.ok) return json(res, 200, r);
-    return json(res, r.reason === 'block_rejected' ? 409 : 400, r);
+    const { address, headerString } = await body(req);
+    const r = bc.pool.submitShare(address, headerString);
+    return r.ok ? json(res, 200, r) : json(res, 400, r);
   }
   if (p === '/pool/distribute' && req.method === 'POST') {
-    const pw = resolvePoolWallet();
-    if (!pw.address || !pw.wallet) return json(res, 503, { ok: false, error: 'pool_wallet_missing', hint: 'нужен кошелёк пула с ключом (label pool или AGT_POOL_ADDRESS)' });
-    const r = poolPayoutTick();
-    return json(res, r.ok ? 200 : 409, r);
+    const r = bc.pool.distribute(bc.info().nextReward);
+    return r.ok ? json(res, 200, r) : json(res, 400, r);
   }
 
   // --- межузловая синхронизация реестров ---

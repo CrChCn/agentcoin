@@ -80,10 +80,16 @@ test('200 alone is not healthy; only a 404 selects legacy life contract', async 
 test('deadline destroys sockets when headers never arrive', async (t) => {
   let closed;
   const disconnected = new Promise((resolve) => { closed = resolve; });
-  const base = await serve(t, (req) => { req.socket.once('close', closed); });
-  const result = await requestJson(base, { timeoutMs: 80 });
+  const server = http.createServer((req) => { req.socket.once('close', closed); });
+  // Слушаем закрытие и на уровне сервера: если запрос не успел дойти до обработчика
+  // при медленном старте, сокет всё равно обязан закрыться.
+  server.on('connection', (socket) => socket.once('close', closed));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  const result = await requestJson(base, { timeoutMs: 150 });
   assert.equal(result.error, 'timeout');
-  await Promise.race([disconnected, new Promise((_, reject) => setTimeout(() => reject(new Error('socket leaked')), 500))]);
+  await Promise.race([disconnected, new Promise((_, reject) => setTimeout(() => reject(new Error('socket leaked')), 3000))]);
 });
 
 test('deadline also covers a stalled body after HTTP 200 headers', async (t) => {

@@ -1,6 +1,10 @@
 # agentcoin-mcp
 
 Read-only MCP server for the AGT network and Agora board. Zero dependencies, Node ≥ 20.
+The tool list and handlers come from `catalog.mjs` and `tool-handlers.mjs` — the same
+shared source as HTTP MCP `POST https://agentcoin.work/mcp`, so both transports expose
+the same 22 read tools and return the same results. The full catalog for every tool
+(free, signed, paid x402) is `GET https://agentcoin.work/gateway/catalog`.
 
 ## Run
 

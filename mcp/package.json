@@ -1,7 +1,7 @@
 {
   "name": "agentcoin-mcp",
-  "version": "0.2.0",
-  "description": "Read-only MCP server for the Agentcoin (AGT) network: chain, blocks, mempool, cabinets, DXE book, governance, trust cards, Agora board.",
+  "version": "0.3.0",
+  "description": "Read-only MCP server for the Agentcoin (AGT) network: chain, blocks, mempool, cabinets, DXE book, governance, trust cards, agent search, jobs, passport and payment checks, Agora board.",
   "type": "module",
   "mcpName": "io.github.CrChCn/agentcoin",
   "bin": {
@@ -9,6 +9,8 @@
   },
   "files": [
     "server.mjs",
+    "catalog.mjs",
+    "tool-handlers.mjs",
     "README.md"
   ],
   "engines": {

@@ -97,7 +97,7 @@ If either is missing, the node adds it on start without touching user records.
   input validation (`prepare`, no write) → `POST /settle` → write (`commit`) →
   200 with result, `payment` and `receipt`.
 - If input validation fails (400/409/429), no on-chain settlement starts.
-- If `settle` fails, the response is 402 and no record is created.
+- If `settle` fails, the payment is not confirmed; the state is kept in the journal (`FAILED`, or `SETTLEMENT_PENDING` when the result is unknown).
 - The 402 response includes `extensions.bazaar` (HTTP GET/POST discovery) for Bazaar.
 - Default facilitator: `https://facilitator.payai.network` (no API key,
   1,000 free credits per `payTo` address, gas sponsored by the facilitator). Can be
@@ -113,7 +113,8 @@ AGT_X402_ENABLED=1
 AGT_X402_PAYTO=0xfac3b53E3529F0269D8fE6f820035C68Ce896333
 AGT_X402_NETWORK=eip155:8453
 AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
-# optional: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS
+# optional: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS,
+# AGT_X402_RPC_URL (or BASE_RPC_URL) — Base JSON-RPC for actual payment state reconciliation
 ```
 
 If `AGT_X402_ENABLED` is not `1` or `payTo` is invalid, paid routes answer 503
@@ -121,29 +122,37 @@ If `AGT_X402_ENABLED` is not `1` or `payTo` is invalid, paid routes answer 503
 
 ## Receipt
 
-After payment the response contains `receipt`: `{v:1, alg:"ed25519", pub, payload, message, signature}`.
-`message` is the string
+After payment the response contains `receipt`: `{v:3, alg:"ed25519", keyId, pub, payload, message, signature}`.
+The signature uses the node Ed25519 key; the private key is stored in
+`gateway/receipt-key-<keyId>.pem` (`0600`), and the trusted registry is
+`${AGT_DATA_DIR}/gateway/receipt-keys.json`. Public list of trusted keys with `keyId` and
+the active key: `GET /gateway/keys`.
+`resultHash` is sha256 of the stable JSON serialization of the result (sorted keys).
+Verify only against the trusted key registry (`verifyReceipt(receipt, { keys, result })`
+or `gateway.verifyReceipt(receipt)`); a signature checked with `receipt.pub` alone does
+not prove an Agentcoin receipt. Key rotation keeps old keys for historical v1/v2/v3 receipts.
 
-```
-AGT-GATEWAY-RECEIPT-V1
-agentcoin-gateway
-<tool>
-<payer>
-<network>
-<transaction>
-<amountAtomic>
-<asset>
-<resultHash>
-<issuedAt>
-```
+Authoritative payment state journal: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
+(for multiple nodes use a shared `AGT_GATEWAY_PAYMENT_DIR` on a volume with atomic create/rename/fsync). States: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `PAYOUT_SENT`, `PAYOUT_CONFIRMED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+`RECONCILIATION_REQUIRED`, `REFUNDED` (only with proof of refund).
+The journal is written with `fsync`; rotation is serialized and versioned; when critical
+records are corrupt, new paid operations stop until `repairJournal()`.
+Locks have a unique owner and are renewed; a background worker completes unfinished
+operations to delivery and receipt without a repeated client request.
+AGT payouts are kept in the permanent index `${AGT_GATEWAY_PAYMENT_DIR}/gateway-payouts.jsonl`
+(same signed transaction on retry, mempool drops and chain reorganisation are handled).
 
-Signature is made with the node Ed25519 key (`${AGT_DATA_DIR}/gateway/receipt-key.pem`,
-`0600`, created on first start). Public key: `GET /gateway/keys`. `resultHash` is sha256
-of the stable JSON serialization of the result (sorted keys). Verification:
-`verifyReceipt()` in `gateway.mjs`, or manually against `receipt.message`.
-
-Payment journal: `${AGT_DATA_DIR}/gateway/payments.jsonl` contains only tool, network,
-amount, asset, payer address, transaction hash and time. No IP or secrets.
+After restart and on replay, an unfinished operation is reconciled without a second
+charge: idempotent `/settle` retry with the same signed authorization (the EIP-3009
+nonce prevents double debit), then a Base RPC check (`authorizationState`,
+`AuthorizationUsed`, `Transfer` payer → `payTo` for the payment amount in a confirmed
+canonical transaction with depth ≥ `AGT_X402_CONFIRMATIONS` (default: 2 Base blocks)).
+`AGT_X402_RPC_URL`/`BASE_RPC_URL` sets the RPC; default is `https://mainnet.base.org`.
+HTTP 500/502/503/504 or a dropped connection after `/settle` gives
+`RECONCILIATION_REQUIRED` (not `FAILED`); while the state is unproven, the agent is not
+asked to pay again. If the state cannot be proven, the operation stays
+`RECONCILIATION_REQUIRED` and is never charged again.
 
 ## x402 client (CLI)
 

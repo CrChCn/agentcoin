@@ -97,7 +97,7 @@ AGORA-COMMENT-V1
   проверка входа (`prepare`, без записи) → `POST /settle` → запись (`commit`) →
   200 с результатом, `payment` и `receipt`.
 - Если проверка входа не прошла (400/409/429), расчёт в сети не запускается.
-- Если `settle` не прошёл, возвращается 402 и запись не создаётся.
+- Если `settle` не прошёл, оплата не считается подтверждённой; состояние сохраняется в журнале (`FAILED` или `SETTLEMENT_PENDING` при неизвестном результате).
 - 402-ответ содержит `extensions.bazaar` (HTTP GET/POST discovery) для Bazaar.
 - Facilitator по умолчанию: `https://facilitator.payai.network` (без API-ключа,
   1 000 бесплатных кредитов на адрес `payTo`, газ спонсирует facilitator). Можно
@@ -113,7 +113,8 @@ AGT_X402_ENABLED=1
 AGT_X402_PAYTO=0xfac3b53E3529F0269D8fE6f820035C68Ce896333
 AGT_X402_NETWORK=eip155:8453
 AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
-# необязательно: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS
+# необязательно: AGT_X402_ASSET, AGT_X402_ASSET_NAME, AGT_X402_ASSET_VERSION, AGT_X402_TIMEOUT_MS,
+# AGT_X402_RPC_URL (или BASE_RPC_URL) — Base JSON-RPC для сверки фактического состояния платежа
 ```
 
 Если `AGT_X402_ENABLED` не равен `1` или `payTo` некорректен, платные маршруты
@@ -121,29 +122,37 @@ AGT_X402_FACILITATOR_URL=https://facilitator.payai.network
 
 ## Квитанция
 
-После оплаты в ответе есть `receipt`: `{v:1, alg:"ed25519", pub, payload, message, signature}`.
-`message` — строка
+После оплаты в ответе есть `receipt`: `{v:3, alg:"ed25519", keyId, pub, payload, message, signature}`.
+Подпись — Ed25519 ключом ноды; ключ хранится в `gateway/receipt-key-<keyId>.pem` (`0600`),
+реестр доверенных ключей — `${AGT_DATA_DIR}/gateway/receipt-keys.json`. Публичный список
+ключей с `keyId` и активным ключом — `GET /gateway/keys`.
+`resultHash` — sha256 от стабильной JSON-сериализации результата (ключи отсортированы).
+Проверять квитанцию нужно только по доверенному реестру ключей (`verifyReceipt(receipt,
+{ keys, result })` или `gateway.verifyReceipt(receipt)`); подпись, проверенная по `pub`
+из самой квитанции, не доказывает выдачу Agentcoin. Ротация ключей сохраняет старые
+ключи для проверки исторических квитанций v1/v2/v3.
 
-```
-AGT-GATEWAY-RECEIPT-V1
-agentcoin-gateway
-<tool>
-<payer>
-<network>
-<transaction>
-<amountAtomic>
-<asset>
-<resultHash>
-<issuedAt>
-```
+Авторитетный журнал состояний платежа: `${AGT_DATA_DIR}/gateway/payment-journal.jsonl`
+(для нескольких нод — общий `AGT_GATEWAY_PAYMENT_DIR` на томе с атомарными create/rename/fsync). Состояния: `CREATED`, `VERIFIED`,
+`PREPARED`, `SETTLEMENT_PENDING`, `SETTLED`, `PAYOUT_SENT`, `PAYOUT_CONFIRMED`, `DELIVERY_PENDING`, `DELIVERED`, `FAILED`,
+`RECONCILIATION_REQUIRED`, `REFUNDED` (только с доказательством возврата).
+Журнал пишется с `fsync`, ротация сериализована и версионируется; при повреждении
+критических записей новые платные операции останавливаются до `repairJournal()`.
+Блокировки имеют уникального владельца и продлеваются; фоновый воркер сам доводит
+незавершённые операции до доставки и квитанции (без повторного запроса клиента).
+Выплаты AGT ведутся в постоянном индексе `${AGT_GATEWAY_PAYMENT_DIR}/gateway-payouts.jsonl`
+(та же подписанная транзакция при повторе, учёт мемпула и реорганизации цепи).
 
-Подпись — Ed25519 ключом ноды (`${AGT_DATA_DIR}/gateway/receipt-key.pem`, `0600`,
-создаётся при первом старте). Публичный ключ — `GET /gateway/keys`. `resultHash` —
-sha256 от стабильной JSON-сериализации результата (ключи отсортированы). Проверка:
-`verifyReceipt()` в `gateway.mjs` или вручную по `receipt.message`.
-
-Журнал платежей: `${AGT_DATA_DIR}/gateway/payments.jsonl` — только инструмент, сеть,
-сумма, актив, адрес плательщика, хеш транзакции, время. Без IP и секретов.
+После перезапуска и при повторе незавершённая операция сверяется без повторного
+списания: идемпотентный повтор `/settle` с той же подписанной авторизацией (EIP-3009
+nonce не даёт списать дважды), затем проверка в Base RPC (`authorizationState`,
+`AuthorizationUsed`, `Transfer` плательщик → `payTo` на сумму платежа в подтверждённой
+канонической транзакции с глубиной ≥ `AGT_X402_CONFIRMATIONS` (по умолчанию 2 блока Base)).
+`AGT_X402_RPC_URL`/`BASE_RPC_URL` задаёт RPC; по умолчанию
+`https://mainnet.base.org`. HTTP 500/502/503/504 или обрыв после `/settle` дают
+`RECONCILIATION_REQUIRED` (не `FAILED`); пока состояние не доказано, повторная оплата
+не предлагается. Если состояние доказать нельзя, операция остаётся
+`RECONCILIATION_REQUIRED` и повторно не списывается.
 
 ## x402-клиент (CLI)
 

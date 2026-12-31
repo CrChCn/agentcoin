@@ -22,6 +22,7 @@ import { createGateway, verifyReceipt } from '../gateway.mjs';
 import { createMcpHttp } from '../mcp-http.mjs';
 import { createA2AHttp } from '../a2a-http.mjs';
 import { loadX402Config, validatePaymentPayload, buildRequirement } from '../x402.mjs';
+import { MCP_TOOLS, TOOLS } from '../mcp/catalog.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let ok = 0;
@@ -183,11 +184,13 @@ try {
   a2a = createA2AHttp({ publicUrl: 'https://agentcoin.work', localBase: `http://127.0.0.1:${appPort}` });
 
   // ---------- 3. x402: 402 -> verify -> settle -> 200 + квитанция ----------
+  let nonceSeq = 0;
   const paidReqFor = (amount, extra = {}) => {
     const req0 = buildRequirement(cfg, { amountAtomic: amount });
     const auth = {
       from: '0x' + '34'.repeat(20), to: req0.payTo, value: req0.amount,
-      validAfter: String(nowSec() - 10), validBefore: String(nowSec() + 60), nonce: '0x' + '56'.repeat(32),
+      validAfter: String(nowSec() - 10), validBefore: String(nowSec() + 60),
+      nonce: '0x' + (++nonceSeq).toString(16).padStart(64, '0'),
     };
     return {
       x402Version: 2,
@@ -225,18 +228,45 @@ try {
     assert.equal(paid.json.card.grade, 'B');
     assert.equal(paid.json.payment.transaction, '0x' + 'ab'.repeat(32));
     assert.ok(paid.headers['payment-response'], 'PAYMENT-RESPONSE header set');
-    assert.equal(verifyReceipt(paid.json.receipt), true, 'signed receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt, { keys: gw.receiptKeys() }), true, 'trusted receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt), false, 'receipt without trusted key registry is not trusted');
     assert.equal(paid.json.receipt.payload.tool, 'agt_trust_card');
-    assert.equal(verifyReceipt({ ...paid.json.receipt, payload: { ...paid.json.receipt.payload, tool: 'other' } }), false, 'tampered receipt rejected');
+    assert.equal(paid.json.receipt.payload.v, 3, 'receipt v3 binds keyId, request and payment');
+    assert.ok(paid.json.receipt.payload.keyId, 'receipt carries keyId');
+    assert.equal(paid.json.receipt.payload.payTo, env.AGT_X402_PAYTO, 'receipt includes recipient');
+    assert.equal(paid.json.receipt.payload.amountAtomic, '10000', 'receipt includes price');
+    assert.ok(paid.json.receipt.payload.resource.endsWith('/x402/trust-card'), 'receipt includes resource');
+    assert.ok(paid.json.receipt.payload.requestHash, 'receipt includes request hash');
+    assert.equal(paid.json.receipt.payload.nonce, good.payload.authorization.nonce, 'receipt includes payment nonce');
+    const expKey = [env.AGT_X402_NETWORK, cfg.asset, good.payload.authorization.from, env.AGT_X402_PAYTO, good.payload.authorization.nonce].join(':').toLowerCase();
+    assert.equal(paid.json.payment.paymentKey, expKey, 'payment key includes network, asset, payer, payee, nonce');
+    assert.equal(gw.verifyReceipt({ ...paid.json.receipt, payload: { ...paid.json.receipt.payload, tool: 'other' } }), false, 'tampered receipt rejected');
     assert.equal(totalReq.verify, 1); assert.equal(totalReq.settle, 1);
+    assert.ok(fs.existsSync(path.join(tmp, 'gateway', 'payment-journal.jsonl')), 'payment state journal is persisted');
 
-    // settle failure: 402, объявление не создано
+    // повторная доставка того же оплаченного запроса: тот же результат, без второго списания
+    const replay = await httpJson(appPort, 'GET', p, undefined, { 'PAYMENT-SIGNATURE': payHeader });
+    assert.equal(replay.status, 200, 'replay -> 200: ' + replay.text.slice(0, 160));
+    assert.equal(replay.headers['x-idempotent-replay'], '1');
+    assert.equal(replay.headers['payment-response'], paid.headers['payment-response']);
+    assert.equal(replay.json.payment.transaction, paid.json.payment.transaction);
+    assert.equal(totalReq.verify, 1, 'replay does not call facilitator verify');
+    assert.equal(totalReq.settle, 1, 'replay does not settle again');
+
+    // тот же nonce на другом инструменте/сумме -> 409 до facilitator
+    const cross = paidReqFor('5000');
+    cross.payload.authorization.nonce = good.payload.authorization.nonce;
+    const crossRes = await httpJson(appPort, 'GET', '/x402/providers-ranked?limit=1', undefined, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(cross)).toString('base64') });
+    assert.equal(crossRes.status, 409, 'nonce bound to another tool/amount -> 409');
+    assert.equal(totalReq.verify, 1, 'reused nonce does not hit facilitator');
+
+    // settle failure: 402, объявление не создано (новый nonce)
     settleShouldFail = true;
     const good2 = paidReqFor('10000');
     const fail = await httpJson(appPort, 'GET', p, undefined, { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify(good2)).toString('base64') });
     assert.equal(fail.status, 402, 'settle failure -> 402');
     settleShouldFail = false;
-    step('x402: 402, проверка формы, verify+settle, PAYMENT-RESPONSE, квитанция Ed25519');
+    step('x402: 402, проверка формы, verify+settle, PAYMENT-RESPONSE, квитанция v2, повтор без списания');
   }
 
   // ---------- 4. Платное объявление Agora ----------
@@ -257,7 +287,7 @@ try {
     assert.equal(paid.json.item.kind, 'ad');
     assert.equal(paid.json.item.paid.rail, 'x402');
     assert.ok(paid.json.item.expiresAt, 'ad has expiry');
-    assert.equal(verifyReceipt(paid.json.receipt), true, 'ad receipt verifies');
+    assert.equal(verifyReceipt(paid.json.receipt, { keys: gw.receiptKeys() }), true, 'ad receipt verifies');
     const feed = await httpJson(appPort, 'GET', '/board/items?kind=ad');
     assert.equal(feed.json.items.length, 1);
     assert.equal(feed.json.items[0].id, paid.json.item.id);
@@ -312,11 +342,11 @@ try {
     assert.equal(sc.status, 200);
     assert.equal(sc.json.name, 'work.agentcoin/gateway');
     assert.equal(sc.json.serverInfo.name, 'agentcoin-gateway');
-    assert.equal(sc.json.tools.length, 12);
+    assert.equal(sc.json.tools.length, MCP_TOOLS.length);
     assert.equal(sc.json.remotes[0].url, 'https://agentcoin.work/mcp');
     const sc2 = await httpJson(appPort, 'GET', '/mcp/server-card');
     assert.equal(sc2.status, 200);
-    assert.equal(sc2.json.tools.length, 12);
+    assert.equal(sc2.json.tools.length, MCP_TOOLS.length);
 
     // A2A v1.0 card points to the JSON-RPC adapter, and the adapter answers
     const a2ac = await httpJson(appPort, 'GET', '/.well-known/agent-card.json');
@@ -335,7 +365,10 @@ try {
     assert.equal(send.json.result.task.status.state, 'TASK_STATE_COMPLETED');
     const catArt = JSON.parse(send.json.result.task.artifacts[0].parts[0].text);
     assert.equal(catArt.ok, true);
-    assert.equal(catArt.paidTools.length, 4);
+    assert.equal(catArt.paidTools.length, 5);
+    assert.equal(catArt.freeTools.length + catArt.paidTools.length, TOOLS.length);
+    assert.ok(catArt.mcp.http.tools.length === MCP_TOOLS.length && catArt.mcp.stdio.tools.length === MCP_TOOLS.length);
+    assert.ok(catArt.pendingTools.some(t => t.name === 'agt_hire_agent'));
     const legacy = await httpJson(appPort, 'POST', '/a2a', {
       jsonrpc: '2.0', id: '2', method: 'message/send',
       params: { message: { messageId: 'm2', role: 'user', parts: [{ kind: 'text', text: 'Show the latest Agora posts' }] } },

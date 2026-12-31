@@ -135,7 +135,10 @@ handle /services {
 }
 ```
 
-и сохраняет резервную копию `Caddyfile.bak-services-*`. Запуск на node1:
+и добавляет публичные API-пути Service Network (`/services.json`, `/services/meta`,
+`/services/functions`, `/services/register`, `/services/*`, `/catalog/offers`)
+в матчер `@agora_gateway` (прокси на ноду `127.0.0.1:9335`). Скрипт сохраняет
+резервную копию `Caddyfile.bak-services-*`. Запуск на node1:
 
 ```
 python3 deploy/caddy-services-route.py

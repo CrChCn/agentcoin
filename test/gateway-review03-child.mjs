@@ -28,6 +28,18 @@ if (mode === 'gateway') {
     if (!res.headersSent) { res.writeHead(404, { 'content-type': 'application/json' }); res.end('{}'); }
   });
   server.listen(args.port, '127.0.0.1', () => { process.stdout.write('READY\n'); });
+  // Ответ на запрос статуса координатора из теста R03-4: строка «STATUS {json}».
+  process.stdin.setEncoding('utf8');
+  let stdinBuf = '';
+  process.stdin.on('data', (chunk) => {
+    stdinBuf += chunk;
+    let idx;
+    while ((idx = stdinBuf.indexOf('\n')) >= 0) {
+      const line = stdinBuf.slice(0, idx).trim();
+      stdinBuf = stdinBuf.slice(idx + 1);
+      if (line === 'status') process.stdout.write('STATUS ' + JSON.stringify(gw.coordinatorStatus()) + '\n');
+    }
+  });
   const stop = () => {
     try { gw.stopRecoveryWorker(); } catch {}
     try { server.closeAllConnections(); } catch {}

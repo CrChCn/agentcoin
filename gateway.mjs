@@ -827,11 +827,15 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     rpcUrl: String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || 'https://mainnet.base.org').trim(),
     preferChain: Boolean(String(env.AGT_X402_RPC_URL || env.BASE_RPC_URL || '').trim()),
     fetchFn, timeoutMs: x402Config.timeoutMs, now, log, confirmations: finality.confirmations,
+    servicePolicy: finality.servicePolicy, payoutPolicy: finality.payoutPolicy,
   });
   const customReconcile = typeof reconcilePayment === 'function';
   const resolvedReconcile = customReconcile ? reconcilePayment : builtinReconciler;
+  // Политика финальности по типу операции (P0.3): необратимая выплата AGT — finalized,
+  // дешёвые цифровые услуги — политика servicePolicy (по умолчанию l2 + 2 подтверждения).
+  const defaultPolicyFor = (record) => (record && record.tool === 'agt_buy' ? finality.payoutPolicy : finality.servicePolicy);
   const resolvedVerifyFinality = typeof verifyFinality === 'function'
-    ? verifyFinality
+    ? (record, tx, opts = {}) => verifyFinality(record, tx, opts)
     : customReconcile
       ? async (record, tx) => {
         try {
@@ -842,7 +846,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
           return { final: false, reason: (rr && rr.reason) || 'reconcile_not_final' };
         } catch { return { final: false, reason: 'verify_error' }; }
       }
-      : (record, tx) => builtinReconciler.verifyFinality(record, tx);
+      : (record, tx, opts = {}) => builtinReconciler.verifyFinality(record, tx, { policy: (opts && opts.policy) || defaultPolicyFor(record) });
   const resolvedProbe = customReconcile && typeof verifyFinality !== 'function'
     ? async (record) => {
       try {
@@ -853,7 +857,26 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         return { available: false, used: null, settled: false };
       } catch { return null; }
     }
-    : (record) => builtinReconciler.checkChain(record);
+    : (record, opts) => builtinReconciler.checkChain(record, opts || {});
+  // P0.2: запись для повторной проверки перед выплатой AGT.
+  function finalityRecord(rec, payment = {}) {
+    const r = rec || {};
+    const p = payment || {};
+    return {
+      tool: 'agt_buy',
+      network: p.network || r.network,
+      asset: p.asset || r.asset,
+      payer: p.payer || r.payer,
+      payTo: p.payTo || r.payTo,
+      nonce: p.nonce || r.nonce,
+      amountAtomic: String(p.amount != null ? p.amount : (r.amountAtomic != null ? r.amountAtomic : '')),
+      transaction: String(p.transaction || r.transaction || (r.payment && r.payment.transaction) || ''),
+    };
+  }
+  async function payoutFinalityCheck(rec, payment = {}) {
+    const r = finalityRecord(rec, payment);
+    return await resolvedVerifyFinality(r, r.transaction, { policy: finality.payoutPolicy });
+  }
   const x402 = createX402({
     config: x402Config, fetchFn, now, store, reconcilePayment: resolvedReconcile,
     verifyFinality: resolvedVerifyFinality, probeChain: resolvedProbe,
@@ -896,6 +919,14 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     // Автоматические выплаты — отдельный аварийный переключатель и только координатор.
     if (!canPay()) throw fail('payment_coordinator_elsewhere', 503, { recoverable: true });
     if (isPaused('payouts')) throw fail('payouts_paused', 503, { recoverable: true });
+    // P0.2: перед необратимой выплатой AGT — повторная проверка транзакции USDC:
+    // наличие, канонический blockHash, сумма, плательщик, получатель, политика finalized.
+    const recheck = await payoutFinalityCheck(null, payment);
+    if (!recheck || recheck.final !== true) {
+      const reason = String((recheck && recheck.reason) || 'finality_check_failed');
+      const code = recheck && recheck.permanent ? 'payment_finality_mismatch' : 'payment_not_final';
+      throw fail(code, 409, { recoverable: true, policy: finality.payoutPolicy, reason });
+    }
     const payoutKey = prepared.paymentKey || payment.paymentKey || key;
     const payoutId = payment.paymentId || ('pay_' + sha256(payoutKey + '\n' + payment.transaction).slice(0, 40));
     const memo = `x402:agt-sale:${payoutId}`;
@@ -971,6 +1002,30 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       try {
         rec = payments.save({ ...rec, settleResponse: { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer } });
       } catch (e) { if (e && e.code === 'payment_journal_corrupt') return false; }
+    }
+    // P0.2: перед выплатой AGT повторная проверка USDC-транзакции и политики finalized.
+    // После паузы выплат, перезапуска, восстановления или долгой задержки доставки
+    // транзакция могла исчезнуть или блок мог стать неканоническим.
+    if (rec.tool === 'agt_buy') {
+      if (guardLost()) return false;
+      const fin = await payoutFinalityCheck(rec, payment);
+      if (guardLost()) return false;
+      if (!fin || fin.final !== true) {
+        const permanent = Boolean(fin && fin.permanent);
+        const reason = String((fin && fin.reason) || 'finality_check_failed').slice(0, 80);
+        try {
+          rec = payments.save({
+            ...rec, state: 'RECONCILIATION_REQUIRED',
+            outcome: permanent ? 'manual_recovery' : 'settlement_unknown',
+            lastError: 'payout_precheck_' + reason,
+            finality: { policy: (fin && fin.policy) || finality.payoutPolicy, level: (fin && fin.level) || null, reason, confirmations: fin && fin.confirmations != null ? fin.confirmations : null },
+            ...(permanent ? { nextRecoveryAt: null } : {}),
+          });
+        } catch (e) { log('[gateway] payout precheck write: ' + (e && (e.code || e.message))); return false; }
+        alertRecord(rec, permanent ? 'payment_finality_mismatch' : 'payment_payout_precheck_failed', { reason, transaction: payment.transaction, policy: finality.payoutPolicy });
+        log(`[gateway] payout precheck blocked tool=agt_buy key=${String(rec.key).slice(0, 12)} reason=${reason}`);
+        return false;
+      }
     }
     if (rec.state === 'PAYOUT_SENT' && typeof confirmAgtPayout === 'function' && rec.payoutTxid) {
       try {
@@ -1066,7 +1121,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       return { changed: true, pending: true, attempts: n };
     };
 
-    const settleFinal = (tx, raw) => {
+    const settleFinal = (tx, raw, fin = null) => {
       const payment = fresh.payment ? { ...fresh.payment, transaction: String(tx), payer: fresh.payer } : {
         rail: 'x402', network: fresh.network, transaction: String(tx), payer: fresh.payer,
         amount: String(fresh.amountAtomic), asset: fresh.asset, payTo: fresh.payTo, nonce: fresh.nonce,
@@ -1074,8 +1129,13 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         paymentId: fresh.paymentId, authorizationId: fresh.authorizationId,
       };
       const settleResponse = { success: true, transaction: payment.transaction, network: payment.network, payer: payment.payer };
+      const finInfo = fin ? {
+        policy: fin.policy || defaultPolicyFor(fresh), level: fin.level || null,
+        confirmations: fin.confirmations != null ? fin.confirmations : null, required: fin.required != null ? fin.required : null,
+        blockNumber: fin.blockNumber != null ? fin.blockNumber : null, blockHash: fin.blockHash || null,
+      } : (fresh.finality || null);
       const next = save({
-        state: 'SETTLED', transaction: payment.transaction, payment, settleResponse,
+        state: 'SETTLED', transaction: payment.transaction, payment, settleResponse, finality: finInfo,
         settledAt: fresh.settledAt || new Date(now()).toISOString(), reconciledAt: new Date(now()).toISOString(),
         reconcileRaw: raw || null, outcome: 'settlement_confirmed', nextRecoveryAt: null, lastError: null,
       });
@@ -1087,7 +1147,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     const verifyConfirming = async (record, tx, raw) => {
       const fin = await resolvedVerifyFinality(record, tx);
       checkpoint();
-      if (fin && fin.final === true) { settleFinal(tx, raw || fin); return { changed: true, settled: true }; }
+      if (fin && fin.final === true) { settleFinal(tx, raw || fin, fin); return { changed: true, settled: true }; }
       if (fin && fin.permanent === true) {
         fresh = save({ state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: String(fin.reason || 'finality_failed').slice(0, 80), finality: { reason: fin.reason || null }, nextRecoveryAt: null });
         alertRecord(fresh, 'payment_finality_mismatch', { reason: fin.reason || null, transaction: tx });
@@ -1110,10 +1170,11 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     const payload = fresh.paymentPayload || null;
     const requirement = fresh.requirement || null;
 
-    // 2. Срок авторизации истёк: новый settle невозможен, проверяем цепь.
+    // 2. Срок авторизации истёк: новый settle невозможен, проверяем цепь в финализированном
+    // состоянии (P0.1: отсутствие nonce на текущей вершине — не доказательство).
     if (expired) {
       let chain = null;
-      try { chain = await resolvedProbe(fresh); } catch { chain = null; }
+      try { chain = await resolvedProbe(fresh, { finalized: true }); } catch { chain = null; }
       checkpoint();
       if (chain && chain.available && chain.used === false) {
         fresh = save({ state: 'AUTHORIZATION_EXPIRED', outcome: 'authorization_expired', lastError: 'authorization_expired', nextRecoveryAt: null });
@@ -1127,7 +1188,23 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
     }
 
     // 3. PREPARED после подтверждения безопасного повтора: только исходная авторизация.
+    // Сначала проверяем цепь: позднее подтверждение (P0.1) важнее повтора settle.
     if (fresh.state === 'PREPARED' && fresh.reconcileSafeToRetry) {
+      let probe = null;
+      try { probe = await resolvedProbe(fresh); } catch { probe = null; }
+      checkpoint();
+      if (probe && probe.settled === true && typeof probe.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(probe.transaction)) {
+        fresh = save({ state: 'USDC_CONFIRMING', transaction: String(probe.transaction), usdcConfirmingAt: new Date(now()).toISOString(), reconcileSafeToRetry: false });
+        return await verifyConfirming(fresh, String(probe.transaction), probe.raw || null);
+      }
+      if (probe && probe.used === true) {
+        if (typeof probe.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(probe.transaction)) {
+          fresh = save({ state: 'USDC_CONFIRMING', transaction: String(probe.transaction), usdcConfirmingAt: new Date(now()).toISOString(), reconcileSafeToRetry: false });
+          return await verifyConfirming(fresh, String(probe.transaction), probe.raw || null);
+        }
+        // Авторизация использована, транзакция ещё не найдена — повторный settle не нужен.
+        return uncertain('authorization_used_tx_pending');
+      }
       checkpoint();
       if (typeof resolvedReconcile.retrySettle === 'function' && payload && requirement) {
         fresh = save({ state: 'SETTLEMENT_PENDING', lastSettleAttemptAt: new Date(now()).toISOString(), outcome: 'settlement_sent', reconcileSafeToRetry: false });
@@ -1289,7 +1366,12 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       journal: { degraded: payments.degraded(), corruptLines: payments.corruptLines(), healthy: payments.healthy() },
       counts: { open: operations.length, total: recs.length, byClassification },
       operations, alerts: listOperatorAlerts(100),
-      finalityPolicy: { network: finality.network, confirmations: finality.confirmations, usdc: String(x402Config.asset || '').toLowerCase() },
+      finalityPolicy: {
+        network: finality.network, confirmations: finality.confirmations,
+        servicePolicy: finality.servicePolicy, payoutPolicy: finality.payoutPolicy,
+        riskNote: 'cheap digital services use the service policy (l2 confirmations, reorg risk documented); treasury AGT payouts require finalized. — дешёвые услуги: l2 с задокументированным риском реорганизации; выплаты казны: finalized.',
+        usdc: String(x402Config.asset || '').toLowerCase(),
+      },
       secretsNote: 'No private keys or payment authorizations are included. — Приватные ключи и платёжные авторизации не включены.',
     };
   }

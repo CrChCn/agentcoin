@@ -301,6 +301,8 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         transaction: payment && payment.transaction || null,
         confirmations: finality && finality.confirmations != null ? finality.confirmations : null,
         requiredConfirmations: finality && finality.required != null ? finality.required : null,
+        level: finality && finality.level != null ? finality.level : null,
+        policy: (finality && finality.policy) || null,
         reason: (finality && finality.reason) || 'confirming',
         hint: 'USDC settlement is sent and waits for Base finality. Do not pay again; the result is delivered automatically. — Расчёт USDC отправлен и ждёт финальности Base. Не платите заново; результат будет доставлен автоматически.',
       }, baseHeaders);
@@ -323,7 +325,7 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
         try {
           rec = persist({
             ...rec, state: 'SETTLED', transaction: payment.transaction, payment, settleResponse,
-            settledAt: rec.settledAt || nowIso(), finality: { confirmations: fin.confirmations, required: fin.required, blockNumber: fin.blockNumber, blockHash: fin.blockHash, checks: fin.checks || null },
+            settledAt: rec.settledAt || nowIso(), finality: { confirmations: fin.confirmations, required: fin.required, blockNumber: fin.blockNumber, blockHash: fin.blockHash, checks: fin.checks || null, policy: fin.policy || null, level: fin.level || null },
             outcome: 'settlement_confirmed', lastError: null,
           });
         } catch (e) {
@@ -364,6 +366,38 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
       let current = null;
       try { current = await getRecord(rec.key); } catch {}
       if (current && current.state === 'DELIVERED' && current.body) return sendReplay(current);
+      // P0.2: перед первой необратимой выплатой AGT повторная проверка транзакции USDC:
+      // наличие, канонический blockHash, сумма, плательщик, получатель, политика finalized.
+      // Обязательна также после паузы выплат, перезапуска, восстановления и задержки.
+      if ((rec.tool || tool) === 'agt_buy') {
+        if (!/^0x[0-9a-fA-F]{64}$/.test(String(payment.transaction || ''))) {
+          try { rec = persist({ ...rec, tool: rec.tool || tool, state: 'RECONCILIATION_REQUIRED', outcome: 'manual_recovery', lastError: 'payout_precheck_transaction_missing', nextRecoveryAt: null }); } catch {}
+          notify('payment_manual_recovery_required', rec, { reason: 'payout_precheck_transaction_missing' });
+          return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', state: 'RECONCILIATION_REQUIRED', paymentKey: rec.key, hint: 'Do not pay again; operator reconciliation is required. — Не платите заново; требуется сверка оператором.' }, baseHeaders);
+        }
+        const pre = await checkFinality({ ...rec, tool: rec.tool || tool }, payment.transaction);
+        if (lockLost(lockRef)) return sendLockLost(rec);
+        if (!pre || pre.final !== true) {
+          const permanent = Boolean(pre && pre.permanent);
+          const reason = sanitizeReason((pre && pre.reason) || 'payout_precheck_failed');
+          try {
+            rec = persist({
+              ...rec, tool: rec.tool || tool, state: 'RECONCILIATION_REQUIRED',
+              outcome: permanent ? 'manual_recovery' : 'settlement_unknown',
+              lastError: 'payout_precheck_' + reason,
+              finality: { policy: (pre && pre.policy) || null, level: (pre && pre.level) || null, reason, confirmations: pre && pre.confirmations != null ? pre.confirmations : null },
+              ...(permanent ? { nextRecoveryAt: null } : {}),
+            });
+          } catch {}
+          noteFail('payout_precheck_failed', reason);
+          notify(permanent ? 'payment_finality_mismatch' : 'payment_payout_precheck_failed', rec, { reason, transaction: payment.transaction, policy: (pre && pre.policy) || null });
+          return sendJson(res, 409, {
+            ok: false, error: 'payment_reconciliation_required', state: 'RECONCILIATION_REQUIRED', paymentKey: rec.key || id.paymentKey,
+            transaction: payment.transaction, reason, policy: (pre && pre.policy) || null, recoverable: true,
+            hint: 'USDC transaction is not confirmed by the payout finality policy. No AGT is paid; do not pay again, the operation is kept for reconciliation. — Транзакция USDC не подтверждена политикой финальности для выплаты. AGT не выплачены; не платите заново, операция сохранена для сверки.',
+          }, baseHeaders);
+        }
+      }
       // Фиксируем DELIVERY_PENDING до исполнения услуги/выплаты.
       const pending = { ...(current || rec), state: 'DELIVERY_PENDING', prepared: cloneJson(prepared), payment };
       let saved;
@@ -618,12 +652,22 @@ export function createX402({ config, fetchFn = fetch, now = Date.now, onPaid = n
           const payment = { ...paymentFromRecord(stored), transaction: String(probe.transaction), payer: probe.payer || stored.payer };
           return await confirmingAndVerify(stored, prepared, payment, settled, lock);
         }
-        if (probe && probe.available === true && probe.used === false) {
-          // Цепь подтвердила: авторизация не использована, расчёта нет.
-          await runAbort(prepared);
-          noteFail('settle_rejected', reason);
-          try { persist({ ...stored, state: 'FAILED', retryable: false, outcome: 'rejected', errorReason: sanitizeReason(reason), upstreamStatus: sr.status }); } catch {}
-          return sendJson(res, 402, { ok: false, error: 'settlement_failed', errorReason: sanitizeReason(reason), paymentKey: stored.key, state: 'FAILED', outcome: 'rejected', hint: 'USDC settlement was rejected and the authorization was not used. — Расчёт USDC отклонён, авторизация не использована.' }, baseHeaders);
+        if (probe && probe.used === false) {
+          // P0.1: отсутствие использованного nonce на текущей вершине цепи — НЕ основание
+          // для окончательного FAILED. Транзакция может появиться позже (задержка
+          // секвенирования/ретрансляция/фасилитатор). Операция остаётся неопределённой:
+          // резерв не освобождается, подготовка сохраняется, состояние сверяется
+          // воркером и в финализированной цепи после истечения авторизации.
+          noteFail('settle_rejected_unconfirmed', reason);
+          try {
+            stored = persist({
+              ...stored, state: 'RECONCILIATION_REQUIRED', outcome: 'settlement_unknown',
+              lastError: 'settle_rejected_unconfirmed', detail: sanitizeReason(reason), upstreamStatus: sr.status,
+              settleRejectedAt: nowIso(), lastSettleAt: nowIso(),
+            });
+          } catch {}
+          notify('payment_settle_rejected_unconfirmed', stored, { reason: sanitizeReason(reason), upstreamStatus: sr.status });
+          return sendJson(res, 409, { ok: false, error: 'payment_reconciliation_required', stage: 'settle', upstreamStatus: sr.status, paymentKey: stored.key, state: 'RECONCILIATION_REQUIRED', recoverable: true, hint: 'The facilitator rejected the request, but USDC settlement is not confirmed. Do not pay again; the payment is kept for reconciliation. — Фасилитатор отклонил запрос, но расчёт USDC не подтверждён. Не платите заново; платёж сохранён для сверки.' }, baseHeaders);
         }
         // Состояние платежа в цепи не подтверждено — сохраняем неопределённость.
         noteFail('settle_uncertain', 'verify_state_' + sr.status);

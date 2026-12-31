@@ -9,18 +9,27 @@
 //    канонический блок (blockHash совпадает с блоком цепи), успешность (status=1),
 //    события AuthorizationUsed и Transfer, глубина подтверждений по политике.
 //
-// Политика подтверждения и финальности Base (BASE_FINALITY_POLICY):
-// - транзакция включена в блок с status=1 и каноническим blockHash;
-// - в логах квитанции есть AuthorizationUsed(payer, nonce) и Transfer(payer, payTo, amount)
-//   контракта USDC (asset из платёжной записи; для Base — канонический адрес USDC);
-// - глубина подтверждений (latest - block + 1) не меньше required (по умолчанию 2 блока
-//   Base; настраивается AGT_X402_CONFIRMATIONS);
-// - реорганизация глубже окна поиска (lookbackBlocks + maxChunks*logChunk) не считается
-//   подтверждённой: платёж остаётся в RECONCILIATION_REQUIRED.
-// Обоснование 2 подтверждений: Base — L2 с секвенитором и быстрыми блоками (~2 с);
-// финальность L1 наступает позже, но риск реорганизации глубиной 1 блок практически
-// покрывается 2 подтверждениями при контроле канонического blockHash в каждом запросе.
-// Для больших сумм оператор может увеличить AGT_X402_CONFIRMATIONS.
+// Политика подтверждения и финальности Base (BASE_FINALITY_POLICY, P0.3):
+// Уровни финальности:
+// - l2 — транзакция включена в L2-блок с status=1 и каноническим blockHash, глубина
+//   подтверждений (latest - block + 1) не меньше confirmations (по умолчанию 2 блока);
+// - safe — блок транзакции не выше блока `safe` цепи;
+// - finalized — блок транзакции не выше блока `finalized` цепи (консервативно).
+// Во всех уровнях проверяются: сеть (chainId), контракт USDC, плательщик, получатель,
+// сумма, nonce, хеш транзакции, канонический blockHash, status=1, события
+// AuthorizationUsed и Transfer.
+// Политики по умолчанию:
+// - servicePolicy = l2 (2 подтверждения) — только для дешёвых цифровых услуг
+//   (trust card, рейтинг, объявление). Явно принятый риск: реорганизация Base глубиной
+//   до 2 блоков может отменить такую транзакцию после выдачи услуги.
+// - payoutPolicy = finalized — для необратимых выплат AGT из казны. Выплата не
+//   выполняется, пока блок транзакции не станет finalized.
+// Настройка: AGT_X402_SERVICE_POLICY, AGT_X402_PAYOUT_POLICY (l2|safe|finalized),
+// AGT_X402_CONFIRMATIONS (1..64, глубина для уровня l2).
+// Если RPC не отдаёт блок safe/finalized, политика safe/finalized не подтверждается
+// (fail-closed: выплата не выполняется).
+// Реорганизация глубже окна поиска (lookbackBlocks + maxChunks*logChunk) не считается
+// подтверждённой: платёж остаётся в RECONCILIATION_REQUIRED.
 import { keccak256 } from './tools/keccak256.mjs';
 
 const AUTH_USED_TOPIC = '0x' + keccak256('AuthorizationUsed(address,bytes32)');
@@ -35,19 +44,34 @@ export const KNOWN_USDC = Object.freeze({
   'eip155:8453': '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', // USDC на Base
 });
 
+export const FINALITY_LEVELS = Object.freeze(['l2', 'safe', 'finalized']);
+
 export const BASE_FINALITY_POLICY = Object.freeze({
   network: 'eip155:8453',
   confirmations: 2,
+  servicePolicy: 'l2',
+  payoutPolicy: 'finalized',
   blockTimeMs: 2000,
   lookbackBlocks: 300,
   logChunk: 2000,
   maxChunks: 20,
 });
 
+function normalizePolicyLevel(value, fallback) {
+  const s = String(value || '').trim().toLowerCase();
+  return FINALITY_LEVELS.includes(s) ? s : fallback;
+}
+
 export function loadX402Finality(env = process.env) {
   const m = /^eip155:(\d+)$/.exec(String(env.AGT_X402_NETWORK || BASE_FINALITY_POLICY.network));
   const confirmations = Math.max(1, Math.min(64, Math.trunc(Number(env.AGT_X402_CONFIRMATIONS) || BASE_FINALITY_POLICY.confirmations)));
-  return { ...BASE_FINALITY_POLICY, network: m ? 'eip155:' + m[1] : BASE_FINALITY_POLICY.network, confirmations };
+  return {
+    ...BASE_FINALITY_POLICY,
+    network: m ? 'eip155:' + m[1] : BASE_FINALITY_POLICY.network,
+    confirmations,
+    servicePolicy: normalizePolicyLevel(env.AGT_X402_SERVICE_POLICY, BASE_FINALITY_POLICY.servicePolicy),
+    payoutPolicy: normalizePolicyLevel(env.AGT_X402_PAYOUT_POLICY, BASE_FINALITY_POLICY.payoutPolicy),
+  };
 }
 
 function networkChainId(network) {
@@ -58,12 +82,28 @@ function networkChainId(network) {
 export function createX402Reconciler({
   facilitatorUrl = '', rpcUrl = '', preferChain = false, fetchFn = fetch, timeoutMs = 15000, now = Date.now, log = () => {},
   confirmations = BASE_FINALITY_POLICY.confirmations,
+  servicePolicy = BASE_FINALITY_POLICY.servicePolicy,
+  payoutPolicy = BASE_FINALITY_POLICY.payoutPolicy,
 } = {}) {
   const facBase = String(facilitatorUrl || '').replace(/\/+$/, '');
   const rpc = String(rpcUrl || '').trim();
   const rpcTimeout = Math.max(1000, Math.min(Number(timeoutMs) || 15000, 8000));
   const requiredConfirmations = Math.max(1, Math.trunc(Number(confirmations) || BASE_FINALITY_POLICY.confirmations));
+  const defaultServicePolicy = normalizePolicyLevel(servicePolicy, BASE_FINALITY_POLICY.servicePolicy);
+  const defaultPayoutPolicy = normalizePolicyLevel(payoutPolicy, BASE_FINALITY_POLICY.payoutPolicy);
   let chainCache = null;
+
+  // Номер блока уровня safe/finalized. Ошибка или отсутствие тега = null (fail-closed).
+  async function levelBlock(tag) {
+    try {
+      const block = await rpcCall('eth_getBlockByNumber', [tag, false]);
+      if (!block || block.number == null) return null;
+      return Number(BigInt(block.number));
+    } catch (e) {
+      log(`[gateway] finality ${tag} block: ` + (e.message || e));
+      return null;
+    }
+  }
 
   async function rpcCall(method, params) {
     if (!rpc) throw new Error('rpc_not_configured');
@@ -88,13 +128,13 @@ export function createX402Reconciler({
     } catch (e) { log('[gateway] reconcile rpc chain: ' + (e.message || e)); return false; }
   }
 
-  async function authorizationUsed(record) {
+  async function authorizationUsed(record, blockTag = 'latest') {
     const payer = String(record.payer || '');
     const nonce = String(record.nonce || '');
     const asset = String(record.asset || '');
     if (!ADDR_RE.test(payer) || !ADDR_RE.test(asset) || !BYTES32_RE.test(nonce)) return null;
     const data = '0x' + AUTH_STATE_SELECTOR + padAddr(payer).slice(2) + nonce.toLowerCase().slice(2);
-    const result = await rpcCall('eth_call', [{ to: asset, data }, 'latest']);
+    const result = await rpcCall('eth_call', [{ to: asset, data }, blockTag]);
     if (typeof result !== 'string' || result === '0x') return null;
     try { return BigInt(result) === 1n; } catch { return null; }
   }
@@ -188,11 +228,12 @@ export function createX402Reconciler({
 
   // Фактическое состояние платежа в цепи. Никогда не бросает:
   // { available, used: true|false|null, settled, transaction?, pending?, confirmations? }
-  async function checkChain(record) {
+  async function checkChain(record, opts = {}) {
     const expectedChain = networkChainId(record.network);
     if (!(await rpcAvailable(expectedChain))) return { available: false, used: null, settled: false };
     try {
-      const used = await authorizationUsed(record);
+      // finalized:true — проверка состояния авторизации на finalized-блоке (P0.1).
+      const used = await authorizationUsed(record, opts && opts.finalized ? 'finalized' : 'latest');
       if (used === false) return { available: true, used: false, settled: false };
       if (used === true) {
         const tx = await findSettlementTx(record);
@@ -217,9 +258,11 @@ export function createX402Reconciler({
   }
 
   // Обязательная проверка финальности конкретной транзакции перед SETTLED/выплатой.
+  // opts.policy: 'l2' | 'safe' | 'finalized' (по умолчанию servicePolicy).
   // permanent:true — транзакция/данные не соответствуют платежу, ждать бессмысленно.
-  async function verifyFinality(record, txHash) {
+  async function verifyFinality(record, txHash, opts = {}) {
     const bad = (reason, extra = {}) => ({ final: false, reason, ...extra });
+    const policy = normalizePolicyLevel(opts && opts.policy, defaultServicePolicy);
     const tx = String(txHash || '').toLowerCase();
     const network = String(record.network || '');
     const expectedChain = networkChainId(network);
@@ -228,60 +271,86 @@ export function createX402Reconciler({
     const payTo = String(record.payTo || '');
     const nonce = String(record.nonce || '').toLowerCase();
     const amount = String(record.amountAtomic || '');
-    if (!BYTES32_RE.test(tx)) return bad('invalid_transaction_hash', { permanent: true });
+    if (!BYTES32_RE.test(tx)) return bad('invalid_transaction_hash', { permanent: true, policy });
     if (!ADDR_RE.test(payer) || !ADDR_RE.test(payTo) || !BYTES32_RE.test(nonce) || !/^[0-9]+$/.test(amount) || BigInt(amount) <= 0n) {
-      return bad('invalid_payment_record', { permanent: true });
+      return bad('invalid_payment_record', { permanent: true, policy });
     }
-    if (!expectedChain) return bad('unsupported_network', { permanent: true });
+    if (!expectedChain) return bad('unsupported_network', { permanent: true, policy });
     const knownAsset = KNOWN_USDC[network];
-    if (!knownAsset || asset !== knownAsset) return bad('usdc_contract_mismatch', { permanent: true });
-    if (!rpc) return bad('rpc_unavailable', { rpcAvailable: false });
+    if (!knownAsset || asset !== knownAsset) return bad('usdc_contract_mismatch', { permanent: true, policy });
+    if (!rpc) return bad('rpc_unavailable', { rpcAvailable: false, policy });
     let chainId;
     try { chainId = BigInt(await rpcCall('eth_chainId', [])).toString(); }
-    catch { return bad('rpc_unavailable', { rpcAvailable: false }); }
-    if (chainId !== expectedChain) return bad('wrong_network', { permanent: true, chainId });
+    catch { return bad('rpc_unavailable', { rpcAvailable: false, policy }); }
+    if (chainId !== expectedChain) return bad('wrong_network', { permanent: true, chainId, policy });
     let receipt, block, latest;
     try {
       receipt = await rpcCall('eth_getTransactionReceipt', [tx]);
-      if (!receipt) return bad('transaction_not_found');
-      if (!receipt.blockNumber || !receipt.blockHash) return bad('transaction_not_mined');
-      if (String(receipt.transactionHash || '').toLowerCase() !== tx) return bad('transaction_hash_mismatch', { permanent: true });
-      if (BigInt(receipt.status || 0) !== 1n) return bad('transaction_failed', { permanent: true });
+      if (!receipt) return bad('transaction_not_found', { policy });
+      if (!receipt.blockNumber || !receipt.blockHash) return bad('transaction_not_mined', { policy });
+      if (String(receipt.transactionHash || '').toLowerCase() !== tx) return bad('transaction_hash_mismatch', { permanent: true, policy });
+      if (BigInt(receipt.status || 0) !== 1n) return bad('transaction_failed', { permanent: true, policy });
       block = await rpcCall('eth_getBlockByNumber', [receipt.blockNumber, false]);
-      if (!block || !block.hash) return bad('block_not_found');
+      if (!block || !block.hash) return bad('block_not_found', { policy });
       if (String(block.hash).toLowerCase() !== String(receipt.blockHash).toLowerCase()) {
-        return bad('block_not_canonical', { permanent: true });
+        return bad('block_not_canonical', { permanent: true, policy });
       }
       latest = await rpcCall('eth_getBlockByNumber', ['latest', false]);
-      if (!latest || !latest.number) return bad('latest_block_unavailable');
+      if (!latest || !latest.number) return bad('latest_block_unavailable', { policy });
     } catch (e) {
       log('[gateway] verify finality rpc: ' + (e.message || e));
-      return bad('rpc_unavailable', { rpcAvailable: false });
+      return bad('rpc_unavailable', { rpcAvailable: false, policy });
     }
     const blockNum = Number(BigInt(receipt.blockNumber));
     const latestNum = Number(BigInt(latest.number));
-    if (blockNum > latestNum) return bad('block_not_in_canonical_chain', { permanent: true });
+    if (blockNum > latestNum) return bad('block_not_in_canonical_chain', { permanent: true, policy });
     const conf = Math.max(0, latestNum - blockNum + 1);
-    if (conf < requiredConfirmations) {
-      return bad('insufficient_confirmations', { confirmations: conf, required: requiredConfirmations, blockNumber: blockNum, blockHash: String(block.hash).toLowerCase() });
+    const blockHash = String(block.hash).toLowerCase();
+    const l2Ok = conf >= requiredConfirmations;
+    const base = { policy, confirmations: conf, required: requiredConfirmations, blockNumber: blockNum, blockHash };
+    // Уровень финальности (P0.3): l2 → safe → finalized.
+    let level = 'none';
+    let safeNum = null, finalizedNum = null;
+    if (policy === 'finalized') {
+      finalizedNum = await levelBlock('finalized');
+      if (finalizedNum == null) return bad('finality_level_unavailable', { ...base, level: l2Ok ? 'l2' : 'none' });
+      if (blockNum <= finalizedNum) { level = 'finalized'; }
+      else {
+        safeNum = await levelBlock('safe');
+        if (safeNum != null && blockNum <= safeNum) level = 'safe';
+        else if (l2Ok) level = 'l2';
+        return bad('not_finalized', { ...base, level, safeBlock: safeNum, finalizedBlock: finalizedNum });
+      }
+    } else if (policy === 'safe') {
+      safeNum = await levelBlock('safe');
+      if (safeNum == null) return bad('finality_level_unavailable', { ...base, level: l2Ok ? 'l2' : 'none' });
+      if (blockNum <= safeNum) { level = 'safe'; }
+      else {
+        if (l2Ok) level = 'l2';
+        return bad('not_safe', { ...base, level, safeBlock: safeNum });
+      }
+    } else {
+      if (!l2Ok) return bad('insufficient_confirmations', { ...base, level: 'none' });
+      level = 'l2';
     }
     const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
     const authOk = logs.some((l) => l && String(l.address || '').toLowerCase() === knownAsset
       && String(l.topics && l.topics[0] || '').toLowerCase() === AUTH_USED_TOPIC
       && String(l.topics && l.topics[1] || '').toLowerCase() === padAddr(payer)
       && String(l.topics && l.topics[2] || '').toLowerCase() === nonce);
-    if (!authOk) return bad('authorization_event_mismatch', { permanent: true });
+    if (!authOk) return bad('authorization_event_mismatch', { permanent: true, ...base, level });
     const transferOk = logs.some((l) => l && String(l.address || '').toLowerCase() === knownAsset
       && String(l.topics && l.topics[0] || '').toLowerCase() === TRANSFER_TOPIC
       && String(l.topics && l.topics[1] || '').toLowerCase() === padAddr(payer)
       && String(l.topics && l.topics[2] || '').toLowerCase() === padAddr(payTo)
       && /^0x[0-9a-fA-F]{64}$/.test(String(l.data || ''))
       && BigInt(l.data) === BigInt(amount));
-    if (!transferOk) return bad('transfer_event_mismatch', { permanent: true });
+    if (!transferOk) return bad('transfer_event_mismatch', { permanent: true, ...base, level });
     return {
-      final: true, transaction: tx, confirmations: conf, required: requiredConfirmations,
-      blockNumber: blockNum, blockHash: String(block.hash).toLowerCase(),
-      checks: { network: true, asset: true, payer: true, payTo: true, amount: true, nonce: true, transaction: true, canonicalBlock: true, status: true, authorizationUsed: true, transfer: true, confirmations: true },
+      final: true, transaction: tx, policy, level, confirmations: conf, required: requiredConfirmations,
+      blockNumber: blockNum, blockHash,
+      ...(safeNum != null ? { safeBlock: safeNum } : {}), ...(finalizedNum != null ? { finalizedBlock: finalizedNum } : {}),
+      checks: { network: true, asset: true, payer: true, payTo: true, amount: true, nonce: true, transaction: true, canonicalBlock: true, status: true, authorizationUsed: true, transfer: true, confirmations: true, policy: level },
     };
   }
 
@@ -312,6 +381,9 @@ export function createX402Reconciler({
   reconcile.verifyFinality = verifyFinality;
   reconcile.checkChain = checkChain;
   reconcile.retrySettle = async (record) => retryFacilitatorSettle(record && record.paymentPayload, record && record.requirement, record || {});
-  reconcile.policy = { network: BASE_FINALITY_POLICY.network, confirmations: requiredConfirmations };
+  reconcile.policy = {
+    network: BASE_FINALITY_POLICY.network, confirmations: requiredConfirmations,
+    servicePolicy: defaultServicePolicy, payoutPolicy: defaultPayoutPolicy, levels: FINALITY_LEVELS.slice(),
+  };
   return reconcile;
 }

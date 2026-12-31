@@ -152,9 +152,11 @@ async function createHarness({ treasuryBalance = 10000, settleDelayMs = 0, decre
         return sendRpc(res, '0x' + (s ? '1' : '0').padStart(64, '0'));
       }
       if (method === 'eth_getBlockByNumber') {
-        const latest = params[0] === 'latest';
-        // latest выше блока расчёта: политика финальности требует >= 2 подтверждений.
-        return sendRpc(res, { number: latest ? '0x65' : blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
+        const tag = String(params[0]);
+        // latest/safe/finalized выше блока расчёта: политика финальности требует >= 2 подтверждений,
+        // уровень finalized включает платёж.
+        const top = tag === 'latest' || tag === 'safe' || tag === 'finalized';
+        return sendRpc(res, { number: top ? '0x65' : blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
       }
       if (method === 'eth_getLogs') {
         const f = (params[0] && params[0].topics) || [];

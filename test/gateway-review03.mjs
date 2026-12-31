@@ -177,8 +177,10 @@ async function createWorld({ rpc = true, treasuryBalance = 10000 } = {}) {
         return sendRpc(res, '0x' + (fac.settled.has(nonce) ? '1' : '0').padStart(64, '0'));
       }
       if (method === 'eth_getBlockByNumber') {
-        const latest = params[0] === 'latest';
-        return sendRpc(res, { number: latest ? '0x65' : blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
+        const tag = String(params[0]);
+        // latest/safe/finalized выше блока расчёта (0x64): уровень finalized включает платёж.
+        const top = tag === 'latest' || tag === 'safe' || tag === 'finalized';
+        return sendRpc(res, { number: top ? '0x65' : blockNumber, hash: blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
       }
       if (method === 'eth_getLogs') {
         const f = (params[0] && params[0].topics) || [];
@@ -357,39 +359,64 @@ async function testLockHang() {
 }
 
 // 4. Три независимых процесса обрабатывают один платёж.
+// Фактический статус координатора дочернего процесса (без предположения, кто победит).
+async function childStatus(child) {
+  const before = child.out.length;
+  try { child.stdin.write('status\n'); } catch {}
+  return await waitFor(() => {
+    const text = child.out.slice(before);
+    const idx = text.indexOf('STATUS ');
+    if (idx < 0) return null;
+    const nl = text.indexOf('\n', idx);
+    if (nl < 0) return null;
+    try { return JSON.parse(text.slice(idx + 7, nl)); } catch { return null; }
+  }, { timeoutMs: 8000, stepMs: 10 });
+}
+
 async function testThreeProcesses() {
-  const w = await createWorld({ rpc: true });
-  try {
-    w.fac.delayMs = 200;
-    const [g1, g2, g3] = await Promise.all([
-      w.spawnGateway({ startRecoveryWorker: false }),
-      w.spawnGateway({ startRecoveryWorker: false }),
-      w.spawnGateway({ startRecoveryWorker: false }),
-    ]);
-    const req1 = await getRequirement(g1.port, 'GET', TRUST_PATH);
-    const payload = buildPayload(req1);
-    const rs = await Promise.all([
-      pay(g1.port, 'GET', TRUST_PATH, undefined, payload),
-      pay(g2.port, 'GET', TRUST_PATH, undefined, payload),
-      pay(g3.port, 'GET', TRUST_PATH, undefined, payload),
-    ]);
-    const ok = rs.filter(r => r.status === 200);
-    const busy = rs.filter(r => r.status === 409 || r.status === 503);
-    // Единый платёжный координатор (RELEASE-GATE P0-5): платёж принимает только один
-    // процесс-координатор; остальные отказывают и не отправляют settle.
-    assert.equal(ok.length, 1, rs.map(r => r.status + ':' + r.text.slice(0, 80)).join(' | '));
-    assert.equal(ok.length + busy.length, 3, rs.map(r => r.status).join(','));
-    for (const r of busy) assert.ok(['payment_in_progress', 'payment_coordinator_elsewhere'].includes(r.json.error), r.text.slice(0, 120));
-    assert.equal(w.fac.settle, 1, 'three independent processes settle once');
-    const j = createPaymentJournal({ dir: path.join(w.dir, 'gateway'), log: () => {} });
-    const recs = j.list().filter(r => r.key);
-    assert.equal(recs.length, 1, 'one durable payment record across processes');
-    assert.equal(recs[0].state, 'DELIVERED');
-    assert.equal(j.degraded(), false);
-    const expectedTx = w.fac.settled.get(payload.payload.authorization.nonce.toLowerCase()).transaction;
-    for (const r of ok) assert.equal(r.json.payment.transaction, expectedTx);
-    console.log('ok R03-4: три независимых процесса — единственный settle и одна запись журнала');
-  } finally { await w.close(); }
+  // R03-4 (P0.4): победитель блокировки координатора определяется фактически,
+  // затем проверяется, что только он способен принять платёж. Сценарий повторяется.
+  const ROUNDS = 5;
+  for (let round = 1; round <= ROUNDS; round++) {
+    const w = await createWorld({ rpc: true });
+    try {
+      w.fac.delayMs = 200;
+      const gs = await Promise.all([
+        w.spawnGateway({ startRecoveryWorker: false }),
+        w.spawnGateway({ startRecoveryWorker: false }),
+        w.spawnGateway({ startRecoveryWorker: false }),
+      ]);
+      const statuses = await Promise.all(gs.map(g => childStatus(g.child)));
+      const winners = gs.filter((g, i) => statuses[i] && statuses[i].active === true);
+      assert.equal(winners.length, 1, `round ${round}: exactly one coordinator wins the lock: ${JSON.stringify(statuses)}`);
+      const winner = winners[0];
+      const winnerIdx = gs.indexOf(winner);
+      for (let i = 0; i < gs.length; i++) {
+        if (i !== winnerIdx) assert.equal(statuses[i].active, false, `round ${round}: loser ${i} is not a coordinator`);
+      }
+      // Платёж отправляется всем трём процессам: принять его может только победитель.
+      const req1 = await getRequirement(winner.port, 'GET', TRUST_PATH);
+      const payload = buildPayload(req1);
+      const rs = await Promise.all(gs.map(g => pay(g.port, 'GET', TRUST_PATH, undefined, payload)));
+      for (let i = 0; i < gs.length; i++) {
+        if (i === winnerIdx) {
+          assert.equal(rs[i].status, 200, `round ${round}: winner must accept the payment: ${rs[i].text.slice(0, 160)}`);
+        } else {
+          assert.equal(rs[i].status, 503, `round ${round}: non-coordinator must refuse: ${rs[i].status} ${rs[i].text.slice(0, 120)}`);
+          assert.equal(rs[i].json.error, 'payment_coordinator_elsewhere', `round ${round}: ${rs[i].json.error}`);
+        }
+      }
+      assert.equal(w.fac.settle, 1, `round ${round}: three independent processes settle once`);
+      const j = createPaymentJournal({ dir: path.join(w.dir, 'gateway'), log: () => {} });
+      const recs = j.list().filter(r => r.key);
+      assert.equal(recs.length, 1, `round ${round}: one durable payment record across processes`);
+      assert.equal(recs[0].state, 'DELIVERED');
+      assert.equal(j.degraded(), false);
+      const expectedTx = w.fac.settled.get(payload.payload.authorization.nonce.toLowerCase()).transaction;
+      assert.equal(rs[winnerIdx].json.payment.transaction, expectedTx);
+    } finally { await w.close(); }
+  }
+  console.log(`ok R03-4: три независимых процесса ×${ROUNDS} — фактический победитель блокировки принимает единственный платёж`);
 }
 
 // 5. Нода завершилась после отправки AGT, но до сохранения результата: та же транзакция, без второй выплаты.

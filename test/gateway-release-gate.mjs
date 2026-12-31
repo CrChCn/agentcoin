@@ -1,9 +1,11 @@
-/* test/gateway-release-gate.mjs — обязательная приёмка AGT-GATEWAY-RELEASE-GATE (PR #34).
-   10 сценариев: глубина подтверждений Base (обычный платёж и восстановление),
-   HTTP 400 после фактического расчёта, некорректная/отсутствующая транзакция,
-   недоступность Base RPC, восстановление PREPARED без клиента, повреждённая
-   блокировка, потеря блокировки процессом, второй платёжный координатор,
-   отключение платных операций при работе бесплатного Gateway.
+/* test/gateway-release-gate.mjs — обязательная приёмка AGT-GATEWAY-RELEASE-GATE и
+   AGT-GATEWAY-FINAL-ACCEPTANCE (PR #34).
+   10 сценариев RELEASE-GATE + 5 сценариев FINAL-ACCEPTANCE:
+   RG-12 (P0.1) HTTP 400 → цепь не видит платёж → позднее подтверждение → авто-доставка;
+   RG-13 (P0.2) повторная проверка перед выплатой AGT после паузы и перезапуска;
+   RG-14 (P0.3) уровни финальности Base: услуга l2, выплата AGT только finalized;
+   RG-15 (защитный) RPC без finalized → выплата AGT заблокирована (fail-closed);
+   RG-16 (защитный) смена канонического blockHash до выплаты → сверка, выплаты нет.
    Только локальные заглушки facilitator/trust/cabinet/Base RPC и временные DATA_DIR. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -116,7 +118,7 @@ async function createWorld({ depth = 2, rpc = true, treasuryBalance = 10000 } = 
   const servers = [];
   const gateways = [];
   const children = [];
-  const rpcCfg = { fail: false, wrongChain: false, missingTx: false, status0: false, badTransfer: false, badAuth: false, canonicalMismatch: false, depth };
+  const rpcCfg = { fail: false, wrongChain: false, missingTx: false, status0: false, badTransfer: false, badAuth: false, canonicalMismatch: false, depth, finalizedLag: 0, safeLag: 0, noLevels: false };
   const facCfg = { delayMs: 0, nextSettleStatus: 0, noMark: false, dropNext: false, settleAuths: [] };
   const backend = { treasuryBalance };
 
@@ -185,7 +187,16 @@ async function createWorld({ depth = 2, rpc = true, treasuryBalance = 10000 } = 
         return sendRpc(res, '0x' + (fac.settled.has(nonce) ? '1' : '0').padStart(64, '0'));
       }
       if (method === 'eth_getBlockByNumber') {
-        const latest = params[0] === 'latest';
+        const tag = String(params[0]);
+        if (tag === 'safe' || tag === 'finalized') {
+          // Уровни финальности Base: блок safe/finalized отстаёт от latest на заданный лаг.
+          if (rpcCfg.noLevels) return sendRpc(res, null);
+          const latestNum = BLOCK_NUM + Math.max(0, rpcCfg.depth) - 1;
+          const lag = tag === 'safe' ? Math.max(0, Number(rpcCfg.safeLag) || 0) : Math.max(0, Number(rpcCfg.finalizedLag) || 0);
+          const num = Math.max(0, latestNum - lag);
+          return sendRpc(res, { number: hex(num), hash: BLOCK_HASH, timestamp: hex(Math.floor(Date.now() / 1000)) });
+        }
+        const latest = tag === 'latest';
         const num = latest ? BLOCK_NUM + Math.max(0, rpcCfg.depth) - 1 : Number(BigInt(params[0]));
         const hash = (!latest && rpcCfg.canonicalMismatch) ? '0x' + 'cd'.repeat(32) : BLOCK_HASH;
         return sendRpc(res, { number: hex(num), hash, timestamp: hex(Math.floor(Date.now() / 1000)) });
@@ -368,18 +379,19 @@ async function testHttp400AfterActualSettlement() {
     assert.ok(rec.payment.transaction);
     assert.equal(w.fac.settle, 1, 'no second settle after HTTP 400');
     assert.ok(tick === null || typeof tick === 'object');
-    // Явный отказ без расчёта (авторизация не использована) остаётся окончательным отказом.
+    // P0.1: явный отказ без видимого расчёта на вершине цепи — НЕ окончательный FAILED.
     const req2 = await getRequirement(g.port, 'GET', TRUST_PATH);
     const payload2 = buildPayload(req2);
     w.facCfg.noMark = true; w.facCfg.nextSettleStatus = 400;
     const rejected = await pay(g.port, 'GET', TRUST_PATH, undefined, payload2);
-    assert.equal(rejected.status, 402, rejected.text);
-    assert.equal(rejected.json.error, 'settlement_failed');
-    assert.equal(rejected.json.outcome, 'rejected');
+    assert.equal(rejected.status, 409, rejected.text);
+    assert.equal(rejected.json.error, 'payment_reconciliation_required');
+    assert.equal(rejected.json.state, 'RECONCILIATION_REQUIRED');
     const rejRec = g.gw.payments.list().find(r => r.key === rejected.json.paymentKey);
-    assert.equal(rejRec.state, 'FAILED');
-    assert.equal(rejRec.outcome, 'rejected');
-    console.log('ok RG-3: HTTP 400 после фактического расчёта — не FAILED, восстановлено; отказ без расчёта — FAILED rejected');
+    assert.equal(rejRec.state, 'RECONCILIATION_REQUIRED');
+    assert.equal(rejRec.outcome, 'settlement_unknown');
+    assert.equal(rejRec.stateHistory.some(h => h.state === 'FAILED'), false, 'chain-tip absence is not a final FAILED');
+    console.log('ok RG-3: HTTP 400 после фактического расчёта — не FAILED, восстановлено; отказ без доказательства — неопределённая операция');
   } finally { await w.close(); }
 }
 
@@ -718,7 +730,7 @@ async function testEmergencyControls() {
 async function testBackoffAndRetryLimit() {
   const w = await createWorld({ depth: 2 });
   try {
-    const g = await w.startGateway({ recoveryMaxAttempts: 3, recoveryBackoffBaseMs: 40, alertAfterAttempts: 2 });
+    const g = await w.startGateway({ recoveryMaxAttempts: 3, recoveryBackoffBaseMs: 120, alertAfterAttempts: 2 });
     const req = await getRequirement(g.port, 'GET', TRUST_PATH);
     const payload = buildPayload(req);
     w.rpcCfg.fail = true;
@@ -732,20 +744,198 @@ async function testBackoffAndRetryLimit() {
     // Немедленный повторный тик пропускается (интервал не истёк).
     await g.gw.runRecoveryTick();
     assert.equal(g.gw.payments.get(key).recoveryAttempts, 1, 'backoff blocks immediate retry');
-    await sleep(50);
+    await sleep(160);
     await g.gw.runRecoveryTick();
     rec = g.gw.payments.get(key);
     assert.equal(rec.recoveryAttempts, 2);
     const d2 = Date.parse(rec.nextRecoveryAt) - Date.parse(rec.lastRecoveryAt);
     assert.ok(d2 > d1, `backoff grows: ${d1} -> ${d2}`);
     assert.ok(w.alerts.some(a => a.code === 'payment_recovery_prolonged_uncertainty'), 'operator notified on prolonged uncertainty');
-    await sleep(120);
+    await sleep(300);
     await g.gw.runRecoveryTick();
     rec = g.gw.payments.get(key);
     assert.equal(rec.state, 'MANUAL_RECOVERY', 'attempt limit reached');
     assert.ok(w.alerts.some(a => a.code === 'payment_manual_recovery_required'));
     assert.equal(w.payout.calls, 0);
     console.log('ok RG-11: возрастающие интервалы, лимит попыток, MANUAL_RECOVERY и уведомление оператора');
+  } finally { await w.close(); }
+}
+
+// RG-12 (P0.1). HTTP 400 → RPC ещё не видит платежа → позднее транзакция подтверждается → авто-доставка.
+async function testLateConfirmationAfterHttp400() {
+  const w = await createWorld({ depth: 2 });
+  try {
+    const g = await w.startGateway({ recoveryMaxAttempts: 50, recoveryBackoffBaseMs: 5 });
+    const body = { address: BUYER, usdc: 1 };
+    const req = await getRequirement(g.port, 'POST', BUY_PATH, body);
+    const payload = buildPayload(req);
+    w.facCfg.noMark = true; w.facCfg.nextSettleStatus = 400; // расчёт ещё не виден в цепи
+    const first = await pay(g.port, 'POST', BUY_PATH, body, payload);
+    assert.equal(first.status, 409, first.text);
+    assert.equal(first.json.error, 'payment_reconciliation_required');
+    assert.equal(first.json.state, 'RECONCILIATION_REQUIRED');
+    const key = first.json.paymentKey;
+    let rec = g.gw.payments.get(key);
+    assert.equal(rec.state, 'RECONCILIATION_REQUIRED');
+    assert.equal(rec.outcome, 'settlement_unknown');
+    assert.equal(rec.stateHistory.some(h => h.state === 'FAILED'), false, 'no final FAILED while chain does not see the payment');
+    assert.equal(w.payout.calls, 0, 'no AGT payout before USDC confirmation');
+    assert.equal(w.fac.settle, 1, 'rejected settle is not repeated by the request');
+    let resv = JSON.parse(fs.readFileSync(path.join(w.dir, 'gateway', 'sale-reservations.json'), 'utf8'));
+    assert.ok(resv[key], 'reserve is kept while settlement is uncertain');
+    // Воркер: цепи пока нет платежа — операция остаётся неопределённой, не FAILED, резерв на месте.
+    await g.gw.runRecoveryTick();
+    rec = g.gw.payments.get(key);
+    assert.ok(['RECONCILIATION_REQUIRED', 'PREPARED'].includes(rec.state), 'still uncertain: ' + rec.state);
+    assert.equal(rec.stateHistory.some(h => h.state === 'FAILED'), false);
+    assert.equal(w.payout.calls, 0);
+    resv = JSON.parse(fs.readFileSync(path.join(w.dir, 'gateway', 'sale-reservations.json'), 'utf8'));
+    assert.ok(resv[key], 'reserve still kept during uncertainty');
+    // Позднее транзакция подтверждается в финализированной цепи (без второго /settle).
+    const auth = payload.payload.authorization;
+    const nonce = String(auth.nonce).toLowerCase();
+    const tx = '0x' + sha256('late-tx|' + nonce);
+    w.fac.settled.set(nonce, { transaction: tx, payer: auth.from, to: auth.to, amount: String(auth.value), blockNumber: BLOCK_NUM, blockHash: BLOCK_HASH });
+    const settleBefore = w.fac.settle;
+    g.gw.payments.save({ ...g.gw.payments.get(key), nextRecoveryAt: null });
+    await g.gw.runRecoveryTick();
+    rec = await waitFor(() => { const r = g.gw.payments.get(key); return r && r.state === 'DELIVERED' ? r : null; }, { timeoutMs: 15000 });
+    assert.equal(rec.payment.transaction, tx);
+    assert.equal(rec.body.order.agt, 500);
+    assert.equal(w.payout.calls, 1, 'AGT is paid automatically once after late confirmation');
+    assert.equal(w.fac.settle, settleBefore, 'late confirmation needs no second settle');
+    resv = JSON.parse(fs.readFileSync(path.join(w.dir, 'gateway', 'sale-reservations.json'), 'utf8'));
+    assert.ok(!resv[key], 'reserve released after resolution');
+    console.log('ok RG-12 (P0.1): HTTP 400 → цепь не видит платёж → позднее подтверждение → автоматическая доставка');
+  } finally { await w.close(); }
+}
+
+// RG-13 (P0.2). Повторная проверка USDC перед выплатой AGT после паузы выплат и перезапуска.
+async function testPayoutRecheckAfterPauseAndRestart() {
+  const w = await createWorld({ depth: 2 });
+  try {
+    const g = await w.startGateway({ recoveryMaxAttempts: 20, recoveryBackoffBaseMs: 5 });
+    const body = { address: BUYER, usdc: 1 };
+    g.gw.setControls({ payouts: true });
+    const req = await getRequirement(g.port, 'POST', BUY_PATH, body);
+    const payload = buildPayload(req);
+    const paid = await pay(g.port, 'POST', BUY_PATH, body, payload);
+    assert.equal(paid.status, 503, paid.text);
+    assert.equal(paid.json.state, 'DELIVERY_PENDING');
+    const key = paid.json.paymentKey;
+    assert.equal(w.payout.calls, 0);
+    assert.equal(g.gw.payments.get(key).state, 'DELIVERY_PENDING');
+    // Перезапуск: пауза выплат снята, но USDC-транзакция исчезла из цепи до выплаты.
+    g.gw.stopPaymentCoordinator();
+    g.gw.setControls({ payouts: false });
+    w.rpcCfg.missingTx = true;
+    const g2 = await w.startGateway({ recoveryMaxAttempts: 20, recoveryBackoffBaseMs: 5 });
+    await g2.gw.runRecoveryTick();
+    let rec = g2.gw.payments.get(key);
+    assert.equal(w.payout.calls, 0, 'no AGT payout when USDC transaction disappeared before payout');
+    assert.equal(rec.state, 'RECONCILIATION_REQUIRED');
+    assert.ok(['settlement_unknown', 'manual_recovery'].includes(rec.outcome), rec.outcome);
+    assert.ok(w.alerts.some(a => ['payment_payout_precheck_failed', 'payment_finality_mismatch', 'payment_manual_recovery_required'].includes(a.code)), 'operator alert on payout precheck failure');
+    // Транзакция снова найдена и финальна: выплата выполняется один раз, без второго settle.
+    w.rpcCfg.missingTx = false;
+    g2.gw.payments.save({ ...g2.gw.payments.get(key), nextRecoveryAt: null });
+    await g2.gw.runRecoveryTick();
+    rec = await waitFor(() => { const r = g2.gw.payments.get(key); return r && r.state === 'DELIVERED' ? r : null; }, { timeoutMs: 15000 });
+    assert.equal(rec.payment.transaction, w.fac.settled.get(String(payload.payload.authorization.nonce).toLowerCase()).transaction);
+    assert.equal(w.payout.calls, 1, 'AGT is paid once after the transaction is verified again');
+    assert.equal(w.fac.settle, 1, 'no second settle');
+    console.log('ok RG-13 (P0.2): повторная проверка перед выплатой AGT после паузы и перезапуска — исчезнувшая транзакция блокирует выплату');
+  } finally { await w.close(); }
+}
+
+// RG-14 (P0.3). Уровни финальности Base: дешёвая услуга — l2, выплата AGT — finalized.
+async function testFinalityPoliciesSplit() {
+  const w = await createWorld({ depth: 2 });
+  try {
+    w.rpcCfg.finalizedLag = 10; // L2-глубина есть, finalized ещё нет; блок уже safe
+    const g = await w.startGateway({ recoveryMaxAttempts: 20, recoveryBackoffBaseMs: 5 });
+    const req = await getRequirement(g.port, 'GET', TRUST_PATH);
+    const service = await pay(g.port, 'GET', TRUST_PATH, undefined, buildPayload(req));
+    assert.equal(service.status, 200, service.text);
+    assert.equal(service.json.card.address, A);
+    const svcRec = g.gw.payments.get(service.json.payment.paymentKey);
+    assert.equal(svcRec.finality.policy, 'l2');
+    assert.equal(svcRec.finality.level, 'l2');
+    const body = { address: BUYER, usdc: 1 };
+    const reqBuy = await getRequirement(g.port, 'POST', BUY_PATH, body);
+    const buy = await pay(g.port, 'POST', BUY_PATH, body, buildPayload(reqBuy));
+    assert.equal(buy.status, 202, buy.text);
+    assert.equal(buy.json.error, 'payment_confirming');
+    assert.equal(buy.json.state, 'USDC_CONFIRMING');
+    assert.equal(buy.json.policy, 'finalized');
+    assert.equal(buy.json.level, 'safe');
+    const key = buy.json.paymentKey;
+    assert.equal(g.gw.payments.get(key).state, 'USDC_CONFIRMING');
+    assert.equal(w.payout.calls, 0, 'no AGT payout before finalized');
+    w.rpcCfg.finalizedLag = 0;
+    g.gw.payments.save({ ...g.gw.payments.get(key), nextRecoveryAt: null });
+    await g.gw.runRecoveryTick();
+    const rec = await waitFor(() => { const r = g.gw.payments.get(key); return r && r.state === 'DELIVERED' ? r : null; }, { timeoutMs: 15000 });
+    assert.equal(rec.finality.policy, 'finalized');
+    assert.equal(rec.finality.level, 'finalized');
+    assert.equal(w.payout.calls, 1);
+    assert.equal(w.fac.settle, 2, 'service + sale: one settle each');
+    console.log('ok RG-14 (P0.3): уровни финальности Base — услуга l2 (2 подтверждения), выплата AGT только finalized');
+  } finally { await w.close(); }
+}
+
+// RG-15 (защитный). RPC без блока finalized/safe: выплата AGT не выполняется (fail-closed).
+async function testFinalizedUnavailableFailClosed() {
+  const w = await createWorld({ depth: 2 });
+  try {
+    w.rpcCfg.noLevels = true;
+    const g = await w.startGateway({ recoveryMaxAttempts: 5, recoveryBackoffBaseMs: 5, alertAfterAttempts: 1 });
+    const req = await getRequirement(g.port, 'GET', TRUST_PATH);
+    const svc = await pay(g.port, 'GET', TRUST_PATH, undefined, buildPayload(req));
+    assert.equal(svc.status, 200, svc.text);
+    const body = { address: BUYER, usdc: 1 };
+    const reqBuy = await getRequirement(g.port, 'POST', BUY_PATH, body);
+    const buy = await pay(g.port, 'POST', BUY_PATH, body, buildPayload(reqBuy));
+    assert.equal(buy.status, 202, buy.text);
+    assert.equal(buy.json.state, 'USDC_CONFIRMING');
+    assert.equal(buy.json.reason, 'finality_level_unavailable');
+    assert.equal(w.payout.calls, 0, 'no payout when finalized block is unavailable');
+    const key = buy.json.paymentKey;
+    await g.gw.runRecoveryTick();
+    assert.equal(g.gw.payments.get(key).state, 'USDC_CONFIRMING', 'worker keeps waiting without payout');
+    assert.equal(w.payout.calls, 0);
+    w.rpcCfg.noLevels = false;
+    g.gw.payments.save({ ...g.gw.payments.get(key), nextRecoveryAt: null });
+    await g.gw.runRecoveryTick();
+    await waitFor(() => { const r = g.gw.payments.get(key); return r && r.state === 'DELIVERED' ? r : null; }, { timeoutMs: 15000 });
+    assert.equal(w.payout.calls, 1);
+    console.log('ok RG-15 (защитный): RPC без блока finalized — выплата AGT заблокирована (fail-closed)');
+  } finally { await w.close(); }
+}
+
+// RG-16 (защитный). Смена канонического blockHash до выплаты: выплаты нет, операция на сверке.
+async function testPayoutRecheckReorgAfterDelay() {
+  const w = await createWorld({ depth: 2 });
+  try {
+    const g = await w.startGateway({ recoveryMaxAttempts: 5, recoveryBackoffBaseMs: 5, alertAfterAttempts: 1 });
+    g.gw.setControls({ payouts: true });
+    const body = { address: BUYER, usdc: 1 };
+    const req = await getRequirement(g.port, 'POST', BUY_PATH, body);
+    const payload = buildPayload(req);
+    const paid = await pay(g.port, 'POST', BUY_PATH, body, payload);
+    assert.equal(paid.status, 503, paid.text);
+    assert.equal(paid.json.error, 'payouts_paused');
+    const key = paid.json.paymentKey;
+    // Длительная задержка: блок с транзакцией перестал быть каноническим (реорганизация).
+    w.rpcCfg.canonicalMismatch = true;
+    g.gw.setControls({ payouts: false });
+    await g.gw.runRecoveryTick();
+    const rec = g.gw.payments.get(key);
+    assert.equal(w.payout.calls, 0, 'no AGT payout after canonical block changed');
+    assert.equal(rec.state, 'RECONCILIATION_REQUIRED');
+    assert.equal(rec.outcome, 'manual_recovery');
+    assert.ok(w.alerts.some(a => a.code === 'payment_finality_mismatch'), 'operator alert on mismatch');
+    console.log('ok RG-16 (защитный): смена канонического blockHash до выплаты — выплата заблокирована, операция на сверке');
   } finally { await w.close(); }
 }
 
@@ -761,7 +951,12 @@ try {
   await testSecondCoordinatorRefused();
   await testEmergencyControls();
   await testBackoffAndRetryLimit();
-  console.log('ALL OK: gateway-release-gate (10 acceptance + backoff)');
+  await testLateConfirmationAfterHttp400();
+  await testPayoutRecheckAfterPauseAndRestart();
+  await testFinalityPoliciesSplit();
+  await testFinalizedUnavailableFailClosed();
+  await testPayoutRecheckReorgAfterDelay();
+  console.log('ALL OK: gateway-final-acceptance (10 release-gate + 5 final acceptance + backoff)');
 } catch (e) {
   console.error(e && e.stack || e);
   process.exitCode = 1;

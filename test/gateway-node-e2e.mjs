@@ -44,8 +44,10 @@ try {
     if (method === 'eth_chainId') return sendRpc('0x2105');
     if (method === 'eth_call') return sendRpc('0x' + '1'.padStart(64, '0'));
     if (method === 'eth_getBlockByNumber') {
-      const latest = params[0] === 'latest';
-      return sendRpc({ number: latest ? '0x65' : '0x64', hash: baseRpc.blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
+      const tag = String(params[0]);
+      // latest/safe/finalized выше блока расчёта (0x64) — уровень finalized включает платёж.
+      const top = tag === 'latest' || tag === 'safe' || tag === 'finalized';
+      return sendRpc({ number: top ? '0x65' : '0x64', hash: baseRpc.blockHash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) });
     }
     if (method === 'eth_getLogs') return sendRpc([]);
     if (method === 'eth_getTransactionReceipt') {

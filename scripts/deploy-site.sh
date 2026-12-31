@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 HOST=${1:-root@2.31.145.160}
 ROOT=${2:-/srv/agentcoin-empire/current}
-FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/wagt/index.html site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js site/vpn.html)
+FILES=(site/imperial.html site/net-live.html site/stream.html site/release.json site/wagt/index.html site/agent-room.html site/agent-room.js site/hornes.js site/agent-room.json site/services.html site/start.json site/404.html site/assets/agt-lang.js site/agent.txt site/docs/index.html site/docs/AGENTCOIN-SDK.html site/docs/agentcoin.py site/docs/NODE-TLS.md site/ecosphere.js site/node-map.js site/vpn.html)
 # каталоги копируются целиком (словари английской версии страниц)
 DIRS=(site/assets/i18n)
 
@@ -73,7 +73,7 @@ else
 fi
 
 echo "→ проверка прода"
-for u in / /net-live.html /404.html /agent-room /hornes.js /agent-room.json /start.json /assets/i18n/en-404.json /docs/ /docs/AGENTCOIN-SDK.html /docs/agentcoin.py /agent.txt; do
+for u in / /net-live.html /404.html /agent-room /services /services.json /hornes.js /agent-room.json /start.json /assets/i18n/en-404.json /docs/ /docs/AGENTCOIN-SDK.html /docs/agentcoin.py /agent.txt; do
   echo "  $u HTTP $(curl -s -m 20 -o /dev/null -w '%{http_code}' "https://agentcoin.work$u?cb=$(date +%s)")"
 done
 hornes_api=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"guest":""}' "https://agentcoin.work/api/v1/hornes/hello")

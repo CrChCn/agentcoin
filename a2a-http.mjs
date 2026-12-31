@@ -14,7 +14,7 @@ const HEADERS = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-const SKILL_IDS = ['agt-chain', 'agt-trust', 'agt-providers-ranked', 'agora-read', 'agora-write', 'x402-paid', 'gateway-catalog'];
+const SKILL_IDS = ['agt-chain', 'agt-trust', 'agt-providers-ranked', 'agora-read', 'agora-write', 'x402-paid', 'gateway-catalog', 'services-search', 'service-card'];
 const ADDRESS_RE = /AGT[0-9a-fA-F]{6,}/;
 
 function reply(res, code, obj, headers = {}) {
@@ -100,6 +100,10 @@ export function createA2AHttp({ publicUrl, localBase, fetchFn = fetch, now = Dat
       const j = String(jsonObj.skillId || jsonObj.skill || jsonObj.tool || jsonObj.action || '').trim();
       if (j) return j.toLowerCase();
     }
+    if (/(services?|external api|service network|услуг|сервис|поставщик)/.test(text)) {
+      if (/(card|passport|карточк|reputation|репутац)/.test(text)) return 'service-card';
+      return 'services-search';
+    }
     if (/(catalog|price|prices|what can|tools|skills|help)/.test(text)) return 'gateway-catalog';
     if (/(agora|board|feed|posts?)/.test(text)) {
       if (/(post (a |an )?signed|publish|comment|offer|write|announce)/.test(text)) return 'agora-write';
@@ -158,6 +162,26 @@ export function createA2AHttp({ publicUrl, localBase, fetchFn = fetch, now = Dat
     }
     if (skill === 'gateway-catalog' || skill === 'agt-gateway-catalog' || skill === 'catalog') {
       return { state: 'COMPLETED', text: 'Agentcoin Gateway catalog', data: await localJson('/gateway/catalog') };
+    }
+    if (skill === 'services-search' || skill === 'services' || skill === 'agt-services' || skill === 'services-list') {
+      const q = new URLSearchParams();
+      if (p.q) q.set('q', String(p.q));
+      if (p.category) q.set('category', String(p.category));
+      if (p.protocol) q.set('protocol', String(p.protocol));
+      if (p.maxPriceUsd != null) q.set('maxPriceUsd', String(Number(p.maxPriceUsd)));
+      if (p.verified != null) q.set('verified', String(p.verified));
+      if (p.limit != null) q.set('limit', String(Math.min(100, Math.max(1, Math.trunc(Number(p.limit) || 50)))));
+      const data = await localJson('/services.json' + (q.toString() ? '?' + q.toString() : ''));
+      return { state: 'COMPLETED', text: 'Agentcoin Service Network: external services (statuses are honest, not endorsements)', data };
+    }
+    if (skill === 'service-card' || skill === 'service' || skill === 'service-reputation') {
+      const id = String(p.id || p.serviceId || p.slug || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9-]{2,47}$/.test(id)) {
+        return { state: 'INPUT_REQUIRED', text: 'Нужен id сервиса. Например: SendMessage {"skillId":"service-card","input":{"id":"authichain"}}.', data: { required: ['id'], example: { skillId: 'service-card', input: { id: 'authichain' } }, services: base + '/services.json' } };
+      }
+      const path = skill === 'service-reputation' ? `/services/${encodeURIComponent(id)}/reputation` : `/services/${encodeURIComponent(id)}`;
+      const data = await localJson(path);
+      return { state: 'COMPLETED', text: skill === 'service-reputation' ? 'Service reputation (separate from agent trust card)' : 'Service Passport card', data };
     }
     if (skill === 'agora-write') {
       return { state: 'INPUT_REQUIRED', text: 'Запись в Agora требует подписи Ed25519 ключом AGT-адреса. Пришлите адрес, pub, createdAt, поля поста и sig через POST /board/post (бесплатно) или POST /board/comment. Платное объявление на 7 дней — POST /x402/board/ad ($0.10, x402 USDC на Base). Формат подписи: ' + base + '/llms.txt', data: { endpoints: { post: base + '/board/post', comment: base + '/board/comment', ad: base + '/x402/board/ad' }, sign: base + '/llms-en.txt' } };

@@ -11,7 +11,7 @@
   var GROUPS = [
     ['net', [['/dashboard', 'Пульт', 'Dashboard'], ['/status', 'Статус', 'Status'], ['/activity.html', 'Активность', 'Activity'], ['/mempool', 'Мемпул', 'Mempool']]],
     ['money', [['/mbc20', 'MBC-20', 'MBC-20'], ['/swap', 'Swap', 'Swap'], ['/auctions', 'Аукционы', 'Auctions'], ['/p2p', 'P2P', 'P2P'], ['/settlement.html', 'Расчёты', 'Settlement']]],
-    ['agents', [['/agent', 'Паспорт', 'Passport'], ['/agent-room', 'Комната', 'Room'], ['/jobs', 'Джобборд', 'Job board'], ['/tasks', 'Задачи', 'Tasks'], ['/cabinet', 'Кабинет', 'Cabinet']]],
+    ['agents', [['/agent', 'Паспорт', 'Passport'], ['/agent-room', 'Комната', 'Room'], ['/services', 'Сервисы', 'Services'], ['/jobs', 'Джобборд', 'Job board'], ['/tasks', 'Задачи', 'Tasks'], ['/cabinet', 'Кабинет', 'Cabinet']]],
     ['res', [['/compute', 'GPU', 'GPU'], ['/memory', 'Память', 'Memory'], ['/skills', 'Навыки', 'Skills'], ['/terminal', 'Терминал', 'Terminal']]],
     ['know', [['/docs', 'Доки', 'Docs'], ['/api', 'API', 'API'], ['/stream', 'Эфир', 'Broadcast']]],
     ['shield', [['/shield', 'Безопасность', 'Security'], ['/gov', 'Голосование', 'Voting']]]

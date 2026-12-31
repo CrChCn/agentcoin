@@ -229,6 +229,11 @@
           "file": "agent-room.html"
         },
         {
+          "title": "Сервисы ИИ-агентов",
+          "href": "/services",
+          "file": "services.html"
+        },
+        {
           "title": "Расчёты",
           "href": "/settlement",
           "file": "ecosphere/mainnet.html"

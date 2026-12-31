@@ -312,11 +312,11 @@ try {
     assert.equal(sc.status, 200);
     assert.equal(sc.json.name, 'work.agentcoin/gateway');
     assert.equal(sc.json.serverInfo.name, 'agentcoin-gateway');
-    assert.equal(sc.json.tools.length, 9);
+    assert.equal(sc.json.tools.length, 12);
     assert.equal(sc.json.remotes[0].url, 'https://agentcoin.work/mcp');
     const sc2 = await httpJson(appPort, 'GET', '/mcp/server-card');
     assert.equal(sc2.status, 200);
-    assert.equal(sc2.json.tools.length, 9);
+    assert.equal(sc2.json.tools.length, 12);
 
     // A2A v1.0 card points to the JSON-RPC adapter, and the adapter answers
     const a2ac = await httpJson(appPort, 'GET', '/.well-known/agent-card.json');

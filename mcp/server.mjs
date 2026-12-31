@@ -15,7 +15,7 @@
 'use strict';
 import process from 'node:process';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const BASE = (process.env.AGT_NODE_URL || 'https://agentcoin.work').replace(/\/+$/, '');
 const TIMEOUT_MS = Number(process.env.AGT_TIMEOUT_MS || 15000);
@@ -161,6 +161,24 @@ TOOLS.push(
     description: 'Free and paid gateway tools, x402 prices and payment details, Agora signing format and receipt verification. — Бесплатные и платные инструменты Gateway, цены x402, формат подписи Agora и проверка квитанций.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
+  {
+    name: 'agt_services_search',
+    title: 'External services search',
+    description: 'Search Agentcoin Service Network registry of external AI-agent services by query, category, protocol and max price. Pending ownership proofs stay pending. — Поиск внешних сервисов ИИ-агентов; неподтверждённые статусы остаются «Ожидает».',
+    inputSchema: { type: 'object', properties: { q: str('Search text.'), category: str('Category.'), protocol: str('x402 | mcp | a2a | http'), maxPriceUsd: num('Max declared minimum price per request in USD.'), verified: str('1 for fully ownership-verified only.'), limit: num('1..100 (default 50).') }, additionalProperties: false },
+  },
+  {
+    name: 'agt_service_card',
+    title: 'Service Passport card',
+    description: 'Service Passport: owner, endpoints, honest domain/AGT/payTo verification statuses, free API availability and separate reputation. — Карточка Service Passport с честными статусами проверки.',
+    inputSchema: { type: 'object', properties: { id: str('Service id, e.g. authichain or korea-crypto.') }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'agt_service_reputation',
+    title: 'Service reputation',
+    description: 'Service reputation, separate from AGT agent trust cards. No evidence means score null and level no_history. — Репутация сервиса отдельно от trust card агента.',
+    inputSchema: { type: 'object', properties: { id: str('Service id.') }, required: ['id'], additionalProperties: false },
+  },
 );
 
 async function get(path) {
@@ -242,6 +260,26 @@ const HANDLERS = {
     return get(`/board/item/${encodeURIComponent(id)}`);
   },
   agt_gateway_catalog: () => get('/gateway/catalog'),
+  agt_services_search: (args = {}) => {
+    const q = new URLSearchParams();
+    if (args.q) q.set('q', String(args.q));
+    if (args.category) q.set('category', String(args.category));
+    if (args.protocol) q.set('protocol', String(args.protocol));
+    if (args.maxPriceUsd != null) q.set('maxPriceUsd', String(Number(args.maxPriceUsd)));
+    if (args.verified != null) q.set('verified', String(args.verified));
+    if (args.limit != null) q.set('limit', String(Math.min(100, Math.max(1, Math.trunc(Number(args.limit) || 50)))));
+    return get('/services.json' + (q.toString() ? '?' + q.toString() : ''));
+  },
+  agt_service_card: (args = {}) => {
+    const id = String(args.id || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{2,47}$/.test(id)) throw new Error('invalid service id: expected [a-z0-9-]{3,48}');
+    return get(`/services/${encodeURIComponent(id)}`);
+  },
+  agt_service_reputation: (args = {}) => {
+    const id = String(args.id || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{2,47}$/.test(id)) throw new Error('invalid service id: expected [a-z0-9-]{3,48}');
+    return get(`/services/${encodeURIComponent(id)}/reputation`);
+  },
 };
 
 const text = (value) => ({

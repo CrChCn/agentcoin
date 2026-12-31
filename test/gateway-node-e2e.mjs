@@ -131,7 +131,7 @@ try {
   assert.ok(cat.json.docs.a2a.endsWith('/a2a'));
   assert.ok(cat.json.docs.mcpServerCard.endsWith('/.well-known/mcp/server-card.json'));
   const sc = await j('GET', '/.well-known/mcp/server-card.json');
-  assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, 9);
+  assert.equal(sc.status, 200); assert.equal(sc.json.name, 'work.agentcoin/gateway'); assert.equal(sc.json.tools.length, 12);
   const scAlias = await j('GET', '/mcp/server-card');
   assert.equal(scAlias.status, 200); assert.ok(scAlias.json.remotes[0].url.endsWith('/mcp'));
   const x402m = await j('GET', '/.well-known/x402');

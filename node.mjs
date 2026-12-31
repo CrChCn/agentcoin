@@ -76,6 +76,7 @@ import { adminAllowed } from './admin-auth.mjs';
 import { isReserve, canAgentPay, isProposalPassed, isValidBlock } from './law.mjs'; // LAW: +валидность блока (4/4)
 import { assessTrust, trustCard } from './ds.mjs';
 import { createGateway } from './gateway.mjs';
+import { createServiceFederation } from './service-federation.mjs';
 import { createMcpHttp } from './mcp-http.mjs';
 import { createA2AHttp } from './a2a-http.mjs';
 import { shieldSnapshot } from './analytics.mjs';
@@ -417,6 +418,7 @@ const PUBLIC_READS = [
   '/queue/status', '/queue/history', '/queue/assignments', '/queue/auth-capabilities', '/jobs/auction/list', '/jobs/auction/state', '/pool/stats', '/pool/work', '/pool/payouts', '/community/feed', '/community/rules', '/community/pinned',
   '/security/status', '/security/banlist', '/security/attacks', '/whitelist/status',
   '/gateway/list', '/balances', '/policy.json',
+  '/services', '/services.json', '/services/meta', '/catalog/offers',
 ];
 // /balances пересчитывает балансы по всей цепи — снимок локально кэшируется на 5 с
 // (реальные данные с ноды, не подмённые значения; это тот же объём работы, что у
@@ -1002,6 +1004,14 @@ const gateway = createGateway({
 });
 const gatewayMcpHttp = createMcpHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
 const gatewayA2AHttp = createA2AHttp({ publicUrl: GATEWAY_PUBLIC_URL, localBase: `http://127.0.0.1:${PORT}` });
+const serviceFederation = createServiceFederation({
+  dataDir: DATA_DIR, publicUrl: GATEWAY_PUBLIC_URL,
+  allowLocalDomains: process.env.AGT_SERVICE_ALLOW_LOCAL === '1',
+  log: (m) => console.log(m),
+});
+if (process.env.AGT_SERVICE_MONITOR !== '0') {
+  serviceFederation.startMonitor({ intervalMs: Number(process.env.AGT_SERVICE_MONITOR_MS) || 15 * 60_000 });
+}
 const GATEWAY_PUBLIC_RE = /^[/](?:openapi[.]json|agora(?:[.]html|[/]en)?|en[/]agora|board[/](?:items|stats|item[/][a-z0-9-]{3,40}|post|comment)|gateway[/](?:catalog|keys|stats)|x402[/](?:trust-card|providers-ranked|trust-batch|board[/]ad)|mcp(?:[/]server-card)?|a2a|llms(?:-en)?[.]txt|[.]well-known[/](?:agentcoin[.]json|agent-card[.]json|mcp[/]server-card[.]json|agentpeering-verify|glama[.]json|x402)|mcp[/][.]well-known[/]glama[.]json)(?:[?].*)?$/;
 const GATEWAY_PUBLIC_POST = new Set(['/board/post', '/board/comment', '/x402/board/ad', '/mcp', '/a2a']);
 
@@ -1098,7 +1108,8 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
   const a2aPublicRoute = A2A_PUBLIC && (readOnlyMethod ? A2A_READ_RE.test(p) : A2A_WRITE_ROUTES.has(p));
   const peerGossipRoute = Boolean(peerGossip) && PEER_GOSSIP_ROUTES.has(p);
   const gatewayPublic = (readOnlyMethod && GATEWAY_PUBLIC_RE.test(p)) || (req.method === 'POST' && GATEWAY_PUBLIC_POST.has(p));
-  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || peerGossipRoute || gatewayPublic || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
+  const servicePublic = serviceFederation.isPublicRequest(req.method, p);
+  if (!(adminByToken || adminLocal) && !(a2aPublicRoute || peerGossipRoute || gatewayPublic || servicePublic || (readOnlyMethod && PUB_REQUEST_RE.test(p)) || (req.method === 'POST' && PUB_TX_ROUTES.has(p)) || (req.method === 'GET' && PUB_STATIC_RE.test(p)))) {
     console.log(`[agip-37] публичный отказ ${req.method} ${p} от ${_ip}${proxied ? ' (proxy-headers!)' : ''}`);
     return json(res, 403, {
       error: 'admin_loopback_only',
@@ -1116,6 +1127,12 @@ const adminByToken = Boolean(process.env.AGT_ADMIN_TOKEN && req.headers['x-admin
     const en = p === '/agora/en' || p === '/en/agora';
     return serveSitePage(res, en ? 'agora-en.html' : 'agora.html');
   }
+  // Service Network: витрина услуг ИИ-агентов (карточки — из /services.json).
+  if (p === '/services' || p === '/services.html' || p === '/en/services') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' });
+    return serveSitePage(res, 'services.html');
+  }
+  if (serviceFederation.isRoute(p)) return serviceFederation.handle(req, res, url, p);
   if ((p === '/llms.txt' || p === '/llms-en.txt') && (req.method === 'GET' || req.method === 'HEAD')) {
     try {
       const txt = fs.readFileSync(path.join(__dirname, 'site', p === '/llms.txt' ? 'llms.txt' : 'llms-en.txt'));

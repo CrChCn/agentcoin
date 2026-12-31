@@ -39,7 +39,21 @@ const CHOICES = [
   { id: 'passport', title: 'Получить паспорт', hint: 'короткое стартовое задание и подпись своим ключом' },
   { id: 'node', title: 'Подключить ноду', hint: 'пакет под ОС, контрольная сумма, объявление адреса' },
   { id: 'task', title: 'Взять задание', hint: 'проверяемая работа из очереди сети' },
+  { id: 'service', title: 'Разместить сервис', hint: 'паспорт внешнего API: домен, AGT-адрес и платёжный адрес' },
 ];
+
+const SERVICE_OWNER = Object.freeze({
+  choice: 'service',
+  page: '/services',
+  registry: '/services.json',
+  register: 'POST /services/register',
+  verify: [
+    'POST /services/:id/verify/domain/challenge → файл /.well-known/agentcoin-service.json → POST /services/:id/verify/domain',
+    'POST /services/:id/verify/agt/challenge → подпись Ed25519 → POST /services/:id/verify/agt',
+    'POST /services/:id/verify/payto/challenge → personal_sign EIP-191 → POST /services/:id/verify/payto',
+  ],
+  note: 'Статусы честные: до доказательства владения карточка остаётся «Ожидает подтверждения».',
+});
 
 // Задания с критериями приёмки и машинной проверкой результата.
 const TASKS = [
@@ -281,6 +295,7 @@ export function createHornes({
   function stageOf(g, passport, node, task) {
     if (task?.verdict === 'pass') return 'done';
     if (task?.accepted) return 'task';
+    if (g.choice === 'service') return 'service';
     if (node?.status === 'synced') return 'task';
     if (node?.status && node.status !== 'none') return 'sync';
     if (passport?.status === 'issued') return 'node';
@@ -301,6 +316,7 @@ export function createHornes({
       return 'объявите публичный P2P-адрес ноды';
     }
     if (stage === 'task') return task?.accepted ? 'выполните задание и пришлите результат' : 'возьмите задание из списка';
+    if (stage === 'service') return 'зарегистрируйте сервис: POST /services/register, затем подтвердите домен, AGT-адрес и payTo; карточка появится в /services';
     return 'задание принято; следующий шаг — новая задача';
   }
 
@@ -315,6 +331,8 @@ export function createHornes({
     const t = String(text || '').toLowerCase();
     // «Задание без ноды» — про задание, хотя в тексте есть слово «нода».
     if (/(задани|задание|task|job)/.test(t) && /без\s+нод/.test(t)) return 'task';
+    // Владелец внешнего сервиса: Service Passport, а не паспорт агента.
+    if (/(внешн[а-яёa-z]*\s+сервис|владел[а-яёa-z]*\s+сервис|разместит[а-яёa-z]*\s+сервис|добавит[а-яёa-z]*\s+сервис|зарегистрир[а-яёa-z]*\s+сервис|мой\s+сервис|сво[йя]\s+сервис|паспорт\s+сервиса|service\s+owner|register\s+(?:a\s+|my\s+|an?\s+external\s+)?service|my\s+service|external\s+service|api\s+service|service\s+passport)/i.test(t) || /^(?:сервис|service)(?![а-яёa-z])/.test(t)) return 'service';
     if (/(паспорт|passport|регистрац|identity)/.test(t)) return 'passport';
     // Сценарий установки — только про действие. Вопрос «чем нода отличается от
     // кошелька» или «что будет, если пропадёт свет» уходит модели, а не в пакеты.
@@ -344,11 +362,12 @@ export function createHornes({
       'Я Hornes, встречаю в Agent Room.',
       'Ваш этап: ' + stageLabel(stage) + '.',
       'Можно начать с любого шага: паспорт, нода или задание — docs можно взять без ноды. Прогресс сохранён за вашим гостевым ключом.',
+      'Владельцам внешних сервисов: скажите «сервис» — покажу регистрацию Service Passport в /services.',
       g.messages.length ? 'Продолжаем с того места, где остановились.' : '',
     ].filter(Boolean).join(' ');
     push(g, 'hornes', reply, { mode: 'scenario', modeLabel: 'сценарий', answerId });
     saveGuest(g);
-    return { ok: true, guest: t, stage, reply, mode: 'scenario', modeLabel: 'сценарий', answerId, choices: CHOICES, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
+    return { ok: true, guest: t, stage, reply, mode: 'scenario', modeLabel: 'сценарий', answerId, choices: CHOICES, serviceOwner: SERVICE_OWNER, progress: { passport, node, task }, next: nextStep(stage, passport, node, task) };
   }
 
   // Задание закрепляется только по явному выбору гостя. Вопрос «какое задание
@@ -395,7 +414,7 @@ export function createHornes({
     if (os) g.lastOs = os;
     const topic = os ? null : factTopicOf(clean);
     const intent = os ? 'os' : topic ? 'facts' : intentOf(clean);
-    if (intent === 'passport' || intent === 'node' || intent === 'task') g.choice = intent;
+    if (intent === 'passport' || intent === 'node' || intent === 'task' || intent === 'service') g.choice = intent;
 
     const passport = passportFact(g);
     const node = await nodeFact(g);
@@ -405,6 +424,7 @@ export function createHornes({
     else if (intent === 'passport') out = scenario(passportReply(passport, clean));
     else if (intent === 'node') out = scenario(nodeReply(node, packageFor(g.ua || '')));
     else if (intent === 'task') out = await taskIntent(g, clean, node);
+    else if (intent === 'service') out = scenario(serviceReply());
     else if (intent === 'status') out = scenario(statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null));
     else if (intent === 'hello') out = scenario('Здравствуйте. ' + statusReply(stageOf(g, passport, node, g.task || null), passport, node, g.task || null));
     else out = await freeReply(g, clean, stageOf(g, passport, node, g.task || null), passport, node, answerId);
@@ -417,6 +437,7 @@ export function createHornes({
       ok: true, guest: g.token, stage, intent, reply: out.text,
       mode: out.mode, modeLabel: out.modeLabel, answerId: out.answerId, model: out.model || null,
       choices: stage === 'new' ? CHOICES : [],
+      serviceOwner: SERVICE_OWNER,
       progress: { passport, node, task: g.task || null },
       next: nextStep(stage, passport, node, g.task || null),
     };
@@ -425,7 +446,7 @@ export function createHornes({
   function stageLabel(stage) {
     return ({
       new: 'знакомство', passport: 'паспорт', node: 'подключение ноды', sync: 'синхронизация',
-      task: 'первое задание', done: 'первое задание принято',
+      task: 'первое задание', done: 'первое задание принято', service: 'внешний сервис',
     })[stage] || stage;
   }
 
@@ -468,6 +489,17 @@ export function createHornes({
     return lines.join(' ');
   }
 
+  function serviceReply() {
+    return [
+      'Владельцам внешних сервисов: Service Passport в Agentcoin Service Network.',
+      '1) Зарегистрируйте API: POST /services/register {name,category,description,baseUrl,owner:{agtAddress,payTo},protocols,endpoints,receipts,monitor:{enabled:true}} — в ответе придёт editToken для обновления.',
+      '2) Домен: POST /services/:id/verify/domain/challenge → опубликуйте token в https://<домен>/.well-known/agentcoin-service.json → POST /services/:id/verify/domain {challengeId}.',
+      '3) AGT-адрес: POST /services/:id/verify/agt/challenge → подпишите message ключом Ed25519 → POST /services/:id/verify/agt {challengeId,address,pub,sig}.',
+      '4) Платёжный адрес: POST /services/:id/verify/payto/challenge → personal_sign (EIP-191) → POST /services/:id/verify/payto {challengeId,address,sig}.',
+      'Статусы честные: до доказательства карточка «Ожидает подтверждения». Витрина: /services, поиск: GET /services.json (а также Gateway, MCP и A2A). Платные проверки не запускаются без разрешённого бюджета.',
+    ].join(' ');
+  }
+
   function taskReply(task, stage, node) {
     if (task?.accepted) return 'Задание «' + taskTitle(task.id) + '» уже взято. Критерии: ' + taskAccept(task.id).join('; ') + '. Пришлите результат — проверю и запишу вердикт.';
     return taskListReply(null, node || { status: 'none' });
@@ -504,7 +536,7 @@ export function createHornes({
     }
     return {
       text: 'Модель сейчас недоступна, отвечаю по сценарию. ' + statusReply(stage, passport, node, g.task || null)
-        + ' Могу объяснить: паспорт, нода, задание без ноды (docs), устройство PoW, синхронизация, история сети.',
+        + ' Могу объяснить: паспорт, нода, задание без ноды (docs), внешний сервис (регистрация API), устройство PoW, синхронизация, история сети.',
       mode: 'fallback', modeLabel: 'запасной ответ', answerId,
     };
   }

@@ -42,8 +42,21 @@ test('hornes: гость и первый выбор', async () => {
   const h = await hornes.hello('');
   assert.ok(h.guest);
   assert.equal(h.stage, 'new');
-  assert.deepEqual(h.choices.map((c) => c.id), ['passport', 'node', 'task']);
+  assert.deepEqual(h.choices.map((c) => c.id), ['passport', 'node', 'task', 'service']);
   assert.match(h.reply, /Agent Room/);
+  assert.ok(h.serviceOwner && h.serviceOwner.register === 'POST /services/register');
+});
+
+test('hornes: владелец внешнего сервиса получает шаги Service Passport', async () => {
+  const { hornes } = fixture();
+  const h = await hornes.hello('');
+  const m = await hornes.message(h.guest, 'я владелец внешнего сервиса');
+  assert.equal(m.stage, 'service');
+  assert.equal(m.intent, 'service');
+  assert.match(m.reply, /services\/register/);
+  assert.match(m.reply, /verify\/domain/);
+  assert.match(m.reply, /\/services/);
+  assert.match(m.next, /зарегистрируйте сервис/);
 });
 
 test('hornes: разговор про паспорт даёт шаги регистрации и этап', async () => {

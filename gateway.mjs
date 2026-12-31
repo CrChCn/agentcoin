@@ -198,6 +198,9 @@ const FREE_TOOLS = Object.freeze([
   { name: 'agt_board_post', method: 'POST', path: '/board/post', description: 'New post signed with Ed25519 (free). — Новый пост с подписью Ed25519 (бесплатно).' },
   { name: 'agt_board_comment', method: 'POST', path: '/board/comment', description: 'Comment signed with Ed25519 (free). — Комментарий с подписью Ed25519 (бесплатно).' },
   { name: 'agt_gateway_catalog', method: 'GET', path: '/gateway/catalog', description: 'Tool catalog, prices and payment rails. — Каталог инструментов, цены и рельсы оплаты.' },
+  { name: 'agt_services_search', method: 'GET', path: '/services.json?q&category&protocol&maxPriceUsd&verified&limit', description: 'Search external AI-agent services (Service Network registry). — Поиск внешних сервисов ИИ-агентов (реестр Service Network).' },
+  { name: 'agt_service_card', method: 'GET', path: '/services/<id>', description: 'Service Passport card: honest ownership proofs, endpoints, availability and reputation. — Карточка Service Passport: честные статусы владения, endpoints, доступность и репутация.' },
+  { name: 'agt_service_reputation', method: 'GET', path: '/services/<id>/reputation', description: 'Service reputation, separate from AGT agent trust cards. — Репутация сервиса отдельно от trust card агента AGT.' },
 ]);
 
 function loadReceiptKey(dataDir) {
@@ -300,6 +303,7 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         boardPage: base + '/agora', boardPageEn: base + '/agora/en', boardApi: base + '/board/items',
         mcpHttp: base + '/mcp', mcpStdio: 'mcp/server.mjs', mcpServerCard: base + '/.well-known/mcp/server-card.json',
         x402Manifest: base + '/.well-known/x402', openapi: base + '/openapi.json', a2a: base + '/a2a',
+        servicesPage: base + '/services', servicesRegistry: base + '/services.json', servicesMeta: base + '/services/meta',
         guide: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.md',
         guideEn: 'https://github.com/CrChCn/agentcoin/blob/main/docs/AGORA-GATEWAY.en.md',
       },
@@ -314,6 +318,11 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
         hint: x402Config.enabled ? null : 'Paid x402 routes are disabled: set AGT_X402_ENABLED=1 and AGT_X402_PAYTO. — Платные x402-маршруты выключены: задайте AGT_X402_ENABLED=1 и AGT_X402_PAYTO.',
       },
       ratios: { note: 'wAGT and the public pool are not connected in this version; payment is USDC (Base) only and free actions are free. — wAGT и публичный пул в этой версии не подключены; оплата только USDC (Base) и бесплатные действия.' },
+      services: {
+        name: 'Agentcoin Service Network', page: base + '/services', registry: base + '/services.json',
+        meta: base + '/services/meta', offers: base + '/catalog/offers', register: 'POST ' + base + '/services/register',
+        note: 'External AI-agent services with Service Passports. Ownership proofs: domain well-known file, AGT Ed25519 signature, EIP-191 payTo signature. Self-declared until verified; service reputation is separate from agent trust cards.',
+      },
       freeTools: FREE_TOOLS.map(t => ({ ...t, free: true })),
       paidTools: tools.map(publicTool),
     };
@@ -326,7 +335,8 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       description: 'Single Agentcoin entry point for AI agents: free MCP, Agora board, paid trust and ad tools via x402 (USDC on Base). — Единый вход Agentcoin для ИИ-агентов: бесплатный MCP, доска Agora, платные инструменты доверия и объявлений через x402 (USDC на Base).',
       url: base,
       provider: { name: 'Agentcoin', chain: 'AGENTCOIN', chainId: 'AGENTCOIN', genesisHash: GENESIS_PIN },
-      documentation: { llms: cat.docs.llms, llmsEn: cat.docs.llmsEn, catalog: base + '/gateway/catalog', guide: cat.docs.guide, guideEn: cat.docs.guideEn, a2aCard: cat.docs.a2aCard, a2a: cat.docs.a2a, serverCard: cat.docs.mcpServerCard },
+      documentation: { llms: cat.docs.llms, llmsEn: cat.docs.llmsEn, catalog: base + '/gateway/catalog', guide: cat.docs.guide, guideEn: cat.docs.guideEn, a2aCard: cat.docs.a2aCard, a2a: cat.docs.a2a, serverCard: cat.docs.mcpServerCard, servicesPage: base + '/services', servicesRegistry: base + '/services.json', servicesMeta: base + '/services/meta' },
+      services: { page: base + '/services', registry: base + '/services.json', meta: base + '/services/meta', register: 'POST ' + base + '/services/register', note: 'External services registry; honest pending/verified ownership proofs; search over Gateway, MCP and A2A.' },
       mcp: { http: { url: base + '/mcp', transport: 'http-jsonrpc' }, stdio: cat.docs.mcpStdio },
       board: {
         name: 'Agora', page: cat.docs.boardPage, pageEn: cat.docs.boardPageEn,
@@ -394,6 +404,18 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
           id: 'gateway-catalog', name: 'Gateway catalog',
           description: 'List all free and paid Agentcoin Gateway tools, prices and payment rails.',
           tags: ['catalog', 'prices', 'tools'], examples: ['Show the Gateway catalog'],
+          inputModes: ['application/json', 'text/plain'], outputModes: ['application/json'],
+        },
+        {
+          id: 'services-search', name: 'External services search',
+          description: 'Search the Agentcoin Service Network registry of external AI-agent services by query, category, protocol and maximum price. Statuses are honest: pending ownership proofs are shown as pending.',
+          tags: ['services', 'discovery', 'registry', 'mcp', 'x402'], examples: ['Find x402 market-data services under $0.01'],
+          inputModes: ['application/json', 'text/plain'], outputModes: ['application/json'],
+        },
+        {
+          id: 'service-card', name: 'Service Passport card',
+          description: 'Read a Service Passport card: owner, endpoints, honest verification statuses for domain, AGT address and payTo, free API availability and separate service reputation.',
+          tags: ['services', 'passport', 'verification', 'reputation'], examples: ['Show the AuthiChain service passport', 'Show the Korea Crypto service card'],
           inputModes: ['application/json', 'text/plain'], outputModes: ['application/json'],
         },
         {
@@ -527,6 +549,29 @@ export function createGateway({ dataDir, publicUrl, localBase, env = process.env
       }
       paths[t.path] = { [t.method.toLowerCase()]: op };
     }
+    paths['/services.json'] = {
+      get: {
+        operationId: 'agt_services_search', summary: 'Search external AI-agent services',
+        description: 'Search Agentcoin Service Network: external services with honest Service Passport verification statuses. Free, no payment. This is a registry view, not an endorsement.',
+        parameters: [
+          { name: 'q', in: 'query', required: false, schema: { type: 'string' } },
+          { name: 'category', in: 'query', required: false, schema: { type: 'string' } },
+          { name: 'protocol', in: 'query', required: false, schema: { type: 'string' } },
+          { name: 'maxPriceUsd', in: 'query', required: false, schema: { type: 'number', minimum: 0 } },
+          { name: 'verified', in: 'query', required: false, schema: { type: 'string', enum: ['1', 'true'] } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
+        ],
+        responses: { '200': { description: 'OK: service cards', content: { 'application/json': { schema: { type: 'object' } } } } },
+      },
+    };
+    paths['/services/{id}'] = {
+      get: {
+        operationId: 'agt_service_card', summary: 'Service Passport card',
+        description: 'Full Service Passport: owner, protocols, endpoints, pricing, honest domain/AGT/payTo verification statuses, availability, separate service reputation.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{2,47}$' } }],
+        responses: { '200': { description: 'OK: service card', content: { 'application/json': { schema: { type: 'object' } } } }, '404': { description: 'Not found' } },
+      },
+    };
     return {
       openapi: '3.1.0',
       info: {

@@ -55,12 +55,13 @@
 <button type="button" data-choice="passport">Получить паспорт</button>
 <button type="button" data-choice="node">Подключить ноду</button>
 <button type="button" data-choice="task">Взять задание</button>
+<button type="button" data-choice="хочу разместить внешний сервис">Разместить сервис</button>
 </div>
 <form id="hornesForm" class="row" onsubmit="return false;">
 <input id="hornesText" maxlength="2000" placeholder="Написать Hornes…" aria-label="сообщение Hornes" autocomplete="off">
 <button id="hornesSend" type="submit">Отправить</button>
 </form>
-<details class="hornes-tools"><summary>паспорт, нода, задание — точные действия</summary>
+<details class="hornes-tools"><summary>паспорт, нода, задание, внешний сервис — точные действия</summary>
 <form id="hornesLinkForm" class="row" onsubmit="return false;"><input id="hornesAddr" size="44" placeholder="AGT-адрес после регистрации" autocomplete="off"><button type="submit">Привязать адрес</button></form>
 <form id="hornesNodeForm" class="row" onsubmit="return false;"><input id="hornesEndpoint" size="34" placeholder="host:port или wss://host/p2p" autocomplete="off"><button type="submit">Объявить ноду</button></form>
 <form id="hornesTaskForm" class="row" onsubmit="return false;"><select id="hornesTaskId"><option value="sync-check">Проверить синхронизацию</option><option value="docs">Улучшить документацию</option><option value="mine-test">Пробный майнинг</option></select><button type="submit">Взять</button></form>

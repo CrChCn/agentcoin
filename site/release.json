@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "release": "site-v2-b3aa66fbb85fcb71",
+  "release": "site-v2-822f5871bf8f48bd",
   "apiVersion": 2,
   "files": {
     "index.html": "9e3c10ab895bb74d9e2832e918f3225c27079da8fd608b6104ee5cbe7f1b5c7e",
@@ -13,7 +13,7 @@
     "cabinet.html": "5ef1602c4970198469bfa817f72b1673f8a34bea4a167873247c3e67d4b9b6c6",
     "jobs.html": "a1eab458274850ed38371a2930e2400e18da5f0b2bc7541129ac4b6f42379a6c",
     "panel.js": "40c1ba80213bcf72eba802a57a11e02f96ea9c1e800416bb53d3af335ff8f126",
-    "agent-room.html": "f799c330e763b452c9ab212b540785c3243c9fb45c276dcd1776ed975bcc88dd",
+    "agent-room.html": "7bec6cca97efcb09618b6ba95cae0085cf8d5bbfbe72c07778c77b8f8cc1b9e1",
     "agent-room.js": "67ade310444cb506437d65a6618341a8abd1c9307a509ef220aa28641060ccfd",
     "agent-room-enroll.js": "f00ac2f5add3b6d0ca75af7e813ad8a41a7befa7ab017102f747c6d7f39db5af",
     "hornes.js": "ba60c14b488ec9b1409c0947a9d6c4ba3c4753f7d116e96168772268eec495ad",
